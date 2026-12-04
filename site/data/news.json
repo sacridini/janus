@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v1.24.0",
+    "version": "1.24.0",
+    "date": "2026-12-04",
+    "blocks": [
+      {
+        "p": "Tab unfolds and folds the active series' dates (a stack's bands) in Layers, and the up and down arrows show the date (band) above or below on the map. A file of bands without names that are different variables no longer disappears from the map: the first band read, of a few whole values, made the whole series one of classes and the other bands were drawn transparent. A colour range typed counts at Enter (it was taken at each key and the text written over while typing), in the Display panel and the RGB composite"
+      }
+    ]
+  },
+  {
     "tag": "v1.23.1",
     "version": "1.23.1",
     "date": "2026-11-22",
