@@ -850,18 +850,22 @@ impl State {
             if w.failed_for != info.id {
                 let had = b.has_map();
                 match b.set_map(&info, around, |gw, gh, rg| gpu.create_warp_grid(gw as u32, gh as u32, rg)) {
-                    Ok(()) => {
+                    Ok(placed) => {
                         w.why.clear();
-                        dirty |= !had;
+                        dirty |= placed;
                     }
                     Err(why) => {
                         w.why = why;
                         w.failed_for = info.id;
+                        dirty |= had; // the map is gone
                     }
                 }
             }
             b.tick();
             dirty |= b.upload_ready(16, |rgba, side| gpu.create_image(side, side, rgba));
+            if let Some(d) = b.retry_in() {
+                ctx.request_repaint_after(d); // a still window has no frames
+            }
         }
         if dirty {
             self.map.dirty = true;

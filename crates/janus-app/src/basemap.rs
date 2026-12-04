@@ -204,21 +204,28 @@ impl State {
         if bm.failed_for != s.info.id {
             let had = b.has_map();
             match b.set_map(&s.info, around, |w, h, rg| gpu.create_warp_grid(w as u32, h as u32, rg)) {
-                Ok(()) => {
+                Ok(placed) => {
                     bm.why.clear();
-                    if !had {
-                        self.map.dirty = true;
+                    if placed {
+                        self.map.dirty = true; // placed anew: the picture is drawn again
                     }
                 }
                 Err(why) => {
                     bm.why = why;
                     bm.failed_for = s.info.id; // not tried again for this layer
+                    if had {
+                        self.map.dirty = true; // the map is gone
+                    }
                 }
             }
         }
         b.tick();
         if b.upload_ready(16, |rgba, side| gpu.create_image(side, side, rgba)) {
             self.map.dirty = true;
+        }
+        // a still window has no frames: wake it when a failed tile may be asked for again
+        if let Some(d) = b.retry_in() {
+            ctx.request_repaint_after(d);
         }
     }
 

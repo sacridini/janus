@@ -2473,7 +2473,9 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   depois: o valor digitado preso ao mínimo e ao máximo do raster.
 - 1.25.0: File > Build VRT... junta uma pasta de rasters, ou alguns escolhidos, num só .vrt: mosaico ou
   uma banda por arquivo (`janus_zeit::vrt_file`, `vrt_ui.rs`; também no menu do painel Files; autoteste
-  253-255).
+  253-255). O basemap de satélite não fica mais com partes borradas ou vazias depois de muito zoom e
+  arrasto: os tiles à vista não são mais descartados, e os que falharam são pedidos de novo sozinhos
+  (`janus-geo/tests/basemap_zoom.rs`, à mão).
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 

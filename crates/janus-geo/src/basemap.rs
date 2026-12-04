@@ -27,13 +27,23 @@ const MARGIN: f64 = 1.5;
 const MAX_TILES: f64 = 300.0;
 /// a tile that failed (no connection) is asked for again after
 const RETRY_MS: f64 = 15000.0;
-/// ... or after a server error (a wrong URL, key)
+/// ... or after a server error (a wrong URL, key); the wait of a failure that may pass (5xx, 408, 429, an unreadable
+/// tile) doubles from RETRY_MS at each failure of the tile, up to this
 const RETRY_HTTP_MS: f64 = 300000.0;
 static OPENED: AtomicI32 = AtomicI32::new(0);
 
 fn now_ms() -> f64 {
     static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     T0.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// How long a tile that failed for the `n`th time (http: see read_tile) waits before it is asked for again.
+fn retry_wait(http: i32, n: u32) -> f64 {
+    match http {
+        0 => RETRY_MS,
+        -1 | 408 | 429 | 500..=599 => (RETRY_MS * f64::from(1u32 << n.saturating_sub(1).min(10))).min(RETRY_HTTP_MS),
+        _ => RETRY_HTTP_MS,
+    }
 }
 
 fn tile_key(z: i32, x: i32, y: i32) -> u64 {
@@ -235,6 +245,8 @@ struct State {
     inflight: HashSet<u64>,
     /// key -> when it may be asked for again (ms)
     failed: HashMap<u64, f64>,
+    /// key -> (failures in a row, when the count is forgotten (ms)), to double the wait
+    fail_n: HashMap<u64, (u32, f64)>,
     results: Vec<TileRead>,
     /// the last server error
     error: String,
@@ -404,6 +416,13 @@ pub struct Basemap<T> {
     first_tile_ms: Option<f64>,
     frame_no: u64,
     gpu: HashMap<u64, Tile<T>>,
+    /// what update() asked for in frame `asked_frame` (z, Web Mercator box, priority), asked again by tick()
+    asked: Vec<(i32, [f64; 4], i32)>,
+    asked_frame: u64,
+    /// the view of the first update of the last frame that had one
+    first_view: Option<([f64; 4], f64)>,
+    /// the frame of the last drawing (update, for_each_visible): its tiles are not evicted
+    draw_frame: u64,
     gpu_bytes: usize,
     max_gpu_bytes: usize,
     load_ms_sum: f64,
@@ -451,6 +470,10 @@ impl<T> Basemap<T> {
             first_tile_ms: None,
             frame_no: 0,
             gpu: HashMap::new(),
+            asked: Vec::new(),
+            asked_frame: 0,
+            first_view: None,
+            draw_frame: 0,
             gpu_bytes: 0,
             max_gpu_bytes: 128 << 20,
             load_ms_sum: 0.0,
@@ -520,12 +543,14 @@ impl<T> Basemap<T> {
     pub fn release_gpu(&mut self) {
         self.gpu.clear();
         self.gpu_bytes = 0;
+        self.asked.clear();
         self.map = None;
         self.map_for = 0;
     }
 
     /// Places Web Mercator on the map: the warp grid from the active layer's pixels to the tiles (kept while the
-    /// layer stays active). Err(why) if the layer has no georeferencing or CRS. `make_grid` puts the grid on the
+    /// layer stays active). Ok(true): the map was placed anew (what is drawn changes), Ok(false): it was kept.
+    /// Err(why) if the layer has no georeferencing or CRS (the map is gone). `make_grid` puts the grid on the
     /// GPU (w, h, the uv pairs).
     ///
     /// The tiles' frame: a Web Mercator rectangle around everything the map can show (the layer and MARGIN × its
@@ -540,9 +565,12 @@ impl<T> Basemap<T> {
         a: &CubeInfo,
         around: Option<[f64; 4]>,
         make_grid: impl FnOnce(usize, usize, &[f32]) -> T,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if self.map.is_some() && self.map_for == a.id && self.around == around {
-            return Ok(());
+            return Ok(false);
+        }
+        if self.map_for != a.id {
+            self.asked.clear(); // another layer: its views are not these
         }
         self.around = around;
         self.map = None;
@@ -626,7 +654,7 @@ impl<T> Basemap<T> {
         self.map_for = a.id;
         self.placed_at = now_ms();
         self.first_tile_ms = None;
-        Ok(())
+        Ok(true)
     }
 
     /// The part of the map placed by default: the layer and MARGIN times its longer side around it (its pixels).
@@ -652,7 +680,41 @@ impl<T> Basemap<T> {
             let mut st = self.sh.m.lock().unwrap();
             st.wanted.retain(|_, &mut w| w + 120 >= f);
             st.failed.retain(|_, &mut t| now <= t);
+            st.fail_n.retain(|_, &mut (_, until)| now <= until);
         }
+        // what the views on screen still lack, asked again (renews `wanted`; picks up the failures whose wait is over)
+        let asked = std::mem::take(&mut self.asked);
+        for (z, b, priority) in &asked {
+            self.request(*z, b, *priority);
+        }
+        self.asked = asked;
+    }
+
+    /// How long until the soonest tile that failed, of the views on screen, may be asked for again (None: none
+    /// waits). The caller wakes the UI then (a still window has no frames).
+    pub fn retry_in(&self) -> Option<std::time::Duration> {
+        let now = now_ms();
+        let st = self.sh.m.lock().unwrap();
+        if st.failed.is_empty() {
+            return None;
+        }
+        let mut soonest = f64::INFINITY;
+        for (z, b, _) in &self.asked {
+            let r = tile_range(*z, b);
+            for y in r[1]..=r[3] {
+                for x in r[0]..=r[2] {
+                    let key = tile_key(*z, x, y);
+                    if let Some(&t) = st.failed.get(&key)
+                        && t > now
+                        && !self.gpu.contains_key(&key)
+                        && !st.inflight.contains(&key)
+                    {
+                        soonest = soonest.min(t - now);
+                    }
+                }
+            }
+        }
+        soonest.is_finite().then(|| std::time::Duration::from_millis(soonest.ceil() as u64 + 50))
     }
 
     /// Zoom level and Web Mercator box (x0, y0, x1, y1; y up) of a view.
@@ -699,13 +761,32 @@ impl<T> Basemap<T> {
     /// `px_per_map_px` = target pixels per map pixel. Requests the tiles it lacks at the matching zoom level (and a
     /// few of a coarser one first, a quick preview); returns that level.
     pub fn update(&mut self, view: &[f64; 4], px_per_map_px: f64) -> Option<i32> {
+        if self.asked_frame != self.frame_no {
+            self.asked.clear(); // the views of an earlier frame may be gone
+            self.asked_frame = self.frame_no;
+            // The map is placed for the view of the previous frame (the caller's pump runs before the drawing): a
+            // moved view wakes the UI once more, so that a still window places it for this one.
+            if self.first_view.is_some_and(|f| f != (*view, px_per_map_px)) {
+                (self.sh.wake)();
+            }
+            self.first_view = Some((*view, px_per_map_px));
+        }
         let (z, b) = self.view_tiles(view, px_per_map_px)?;
+        self.draw_frame = self.frame_no;
         // (a WMS renders each tile: a coarser one covers 64 times the ground, slow to draw on the server)
         if z >= 3 && self.src.service.is_empty() {
-            self.request(z - 3, &b, 0); // a coarse preview first: 1/64 of the tiles
+            self.ask(z - 3, b, 0); // a coarse preview first: 1/64 of the tiles
         }
-        self.request(z, &b, 1);
+        self.ask(z, b, 1);
         Some(z)
+    }
+
+    /// Requests the tiles and remembers them for tick().
+    fn ask(&mut self, z: i32, b: [f64; 4], priority: i32) {
+        if !self.asked.iter().any(|a| a.0 == z && a.1 == b) {
+            self.asked.push((z, b, priority));
+        }
+        self.request(z, &b, priority);
     }
 
     fn request(&mut self, z: i32, b: &[f64; 4], priority: i32) {
@@ -761,13 +842,16 @@ impl<T> Basemap<T> {
                     let mut st = sh.m.lock().unwrap();
                     match res {
                         Ok(()) => {
+                            st.fail_n.remove(&key);
                             st.results.push(TileRead { key, rgba, ms });
                             sh.offline.store(false, Ordering::Relaxed);
                             st.error.clear();
                         }
                         Err((http, error)) => {
                             st.inflight.remove(&key);
-                            st.failed.insert(key, now_ms() + if http == 0 { RETRY_MS } else { RETRY_HTTP_MS });
+                            let (n, now) = (st.fail_n.get(&key).map_or(0, |f| f.0) + 1, now_ms());
+                            st.failed.insert(key, now + retry_wait(http, n));
+                            st.fail_n.insert(key, (n, now + 2.0 * RETRY_HTTP_MS));
                             if http == 0 {
                                 sh.offline.store(true, Ordering::Relaxed);
                             } else {
@@ -815,11 +899,14 @@ impl<T> Basemap<T> {
     }
 
     fn evict(&mut self) {
-        let mut order: Vec<(u64, u64)> = self.gpu.iter().map(|(&k, t)| (t.last_used, k)).collect();
+        // oldest first; of the same age the finest level first (the coarse ones stand in while the fine load).
+        // What the last drawing used stays, even over the limit: a view asks for MAX_TILES of a level at most.
+        let mut order: Vec<(u64, std::cmp::Reverse<u64>, u64)> =
+            self.gpu.iter().map(|(&k, t)| (t.last_used, std::cmp::Reverse(k >> 44), k)).collect();
         order.sort_unstable();
         let one = (self.src.tile_size * self.src.tile_size * 4) as usize;
-        for (used, key) in order {
-            if self.gpu_bytes <= self.max_gpu_bytes * 9 / 10 || used >= self.frame_no {
+        for (used, _, key) in order {
+            if self.gpu_bytes <= self.max_gpu_bytes * 9 / 10 || used >= self.draw_frame {
                 break;
             }
             self.gpu.remove(&key);
@@ -875,6 +962,7 @@ impl<T> Basemap<T> {
 
     fn visit(&mut self, view: &[f64; 4], px_per_map_px: f64, once: bool, mut f: impl FnMut(&T, &T, &Placement)) {
         let Some((z, b)) = self.view_tiles(view, px_per_map_px) else { return };
+        self.draw_frame = self.frame_no;
         let complete = once && {
             let r = tile_range(z, &b);
             (r[1]..=r[3]).all(|y| (r[0]..=r[2]).all(|x| self.gpu.contains_key(&tile_key(z, x, y))))
@@ -899,7 +987,9 @@ impl<T> Basemap<T> {
                     let stale = self.gpu[&key].placed_for != self.map_version;
                     let placement = if stale { Some(self.place(l, x, y)) } else { None };
                     let t = self.gpu.get_mut(&key).unwrap();
-                    t.last_used = self.frame_no;
+                    if l <= z {
+                        t.last_used = self.frame_no; // (the finer level is only a stand-in while z loads)
+                    }
                     if let Some(p) = placement {
                         t.placement = p;
                         t.placed_for = self.map_version;
@@ -946,6 +1036,18 @@ mod tests {
         let xml = wms_xml(&presets()[2], "C:/cache");
         assert!(xml.contains("<ServerUrl>https://tile.openstreetmap.org/${z}/${x}/${y}.png</ServerUrl>"));
         assert!(xml.contains("<YOrigin>top</YOrigin>") && xml.contains("<TileLevel>19</TileLevel>"));
+    }
+
+    #[test]
+    fn retry_waits() {
+        assert_eq!(retry_wait(0, 1), RETRY_MS);
+        assert_eq!(retry_wait(0, 9), RETRY_MS); // no connection: the same wait every time
+        for http in [503, 429, 408, -1] {
+            assert_eq!((retry_wait(http, 1), retry_wait(http, 2), retry_wait(http, 3)), (15000.0, 30000.0, 60000.0));
+            assert_eq!(retry_wait(http, 30), RETRY_HTTP_MS);
+        }
+        assert_eq!(retry_wait(404, 1), RETRY_HTTP_MS);
+        assert_eq!(retry_wait(403, 1), RETRY_HTTP_MS);
     }
 
     #[test]
