@@ -57,6 +57,7 @@ fn entries() -> Vec<Entry> {
         flag!("Log", "Log", zeit.log.show),
         flag!("Python history", "python history window", history.show),
         flag!("Build series", "Build series", build.show),
+        flag!("Build VRT", "Build VRT", vrt.show),
         flag!("Save series as", "Save series as", save.show),
         flag!("Exports", "Exports", show_exports),
         flag!("Janus updates", "Janus updates", update.open),

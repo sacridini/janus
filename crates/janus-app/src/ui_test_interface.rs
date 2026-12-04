@@ -2487,6 +2487,78 @@ impl State {
                 }
                 self.remove_layer(k, ctx);
                 next(st, "a simple expression's Python: its dates as Janus' VRTs, in numpy");
+                None
+            }
+            // Build VRT: a folder of two tiles (no date in their names) and a .vrt of before
+            253 => {
+                let dir = std::env::temp_dir().join(format!("janus_ui_vrt_{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                let write = || -> Result<(), String> {
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let wkt = gdal::spatial_ref::SpatialRef::from_epsg(32723).and_then(|s| s.to_wkt());
+                    let wkt = wkt.map_err(|e| e.to_string())?;
+                    let drv = gdal::DriverManager::get_driver_by_name("GTiff").map_err(|e| e.to_string())?;
+                    for (name, x0, v) in [("left.tif", 600000.0, 1f32), ("right.tif", 601920.0, 2.0)] {
+                        let tile = || -> gdal::errors::Result<()> {
+                            let mut d = drv.create_with_band_type::<f32, _>(dir.join(name), 64, 64, 1)?;
+                            d.set_geo_transform(&[x0, 30.0, 0.0, 7500000.0, 0.0, -30.0])?;
+                            d.set_projection(&wkt)?;
+                            let mut buf = gdal::raster::Buffer::new((64, 64), vec![v; 64 * 64]);
+                            d.rasterband(1)?.write((0, 0), (64, 64), &mut buf)
+                        };
+                        tile().map_err(|e| e.to_string())?;
+                    }
+                    std::fs::copy(dir.join("left.tif"), dir.join("before.vrt")).map_err(|e| e.to_string())?;
+                    Ok(())
+                };
+                if let Err(e) = write() {
+                    return fail(&e);
+                }
+                self.vrt_start(vec![dir.to_string_lossy().into_owned()]);
+                st.texts = vec![dir.to_string_lossy().into_owned()];
+                next(st, "a folder of tiles given to Build VRT");
+                None
+            }
+            254 => {
+                // the headers read, the plan made by the window
+                let p = self.vrt.plan.as_ref().filter(|p| p.grid.is_some())?;
+                let g = p.grid.as_ref()?;
+                println!("    planned: {} files, {} x {} px", p.files.len(), g.w, g.h);
+                if p.files.len() != 2 || (g.w, g.h) != (128, 64) || self.vrt.inputs.len() != 3 {
+                    return fail("the two tiles ticked, the folder's .vrt not");
+                }
+                self.vrt.path =
+                    std::path::Path::new(st.texts.first()?).join("tiles.vrt").to_string_lossy().into_owned();
+                self.vrt_run(ctx);
+                next(st, "the tiles planned as one mosaic, the folder's .vrt left unticked");
+                None
+            }
+            255 => {
+                let Some(k) = self.layers.iter().position(|l| l.name == "tiles.vrt") else {
+                    let failed = |j: &crate::zeit::Job| {
+                        j.tool == "build_vrt" && j.status.lock().unwrap().state == JobState::Failed
+                    };
+                    if self.zeit.jobs.iter().any(failed) {
+                        return fail("build_vrt failed (Tools > Tasks > Log)");
+                    }
+                    return None;
+                };
+                if self.opening.is_some() || !super::loaded(self.layer_session(k)) {
+                    return None;
+                }
+                let info = self.layer_session(k)?.info.clone();
+                let px = |x: usize| janus_cube::with_thread_reader(&info, |r| r.read_pixel(0, x, 32));
+                let v = (px(10), px(100));
+                janus_cube::drop_thread_reader();
+                if (info.width, info.height) != (128, 64) || v != (Some(1.0), Some(2.0)) {
+                    return fail(&format!("one image of both tiles: {} x {} px, {v:?}", info.width, info.height));
+                }
+                self.remove_layer(k, ctx);
+                self.vrt.show = false;
+                if let Some(dir) = st.texts.first() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                next(st, "the VRT opened on the map: both tiles in one image");
                 st.stage = 260;
                 None
             }

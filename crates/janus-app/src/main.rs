@@ -128,6 +128,7 @@ mod vector_labels;
 mod vector_pick;
 mod vectors;
 mod views;
+mod vrt_ui;
 mod warp_ui;
 mod wavelet;
 mod web_layers;
@@ -256,7 +257,7 @@ Developer options:
   --calc TEXT         Tools > Raster calculator open with TEXT (statements apart by ;)
   --calc-run          and run once the layers are open: its result added as a layer
   --palette TEXT      the command palette open with TEXT typed (screenshots)
-  --window NAME,...   tool windows open once the layers are: regularize, speckle, harmonize, warp, build, save,
+  --window NAME,...   tool windows open once the layers are: regularize, speckle, harmonize, warp, build, vrt, save,
                       polygonize (the active series), rasterize, zonal (the first vector layer), areas
                       (Analysis > Areas), classification (a Random Forest on the pins, their samples
                       checked), classification-forest (its settings, the maps of the series' runs beside it, a

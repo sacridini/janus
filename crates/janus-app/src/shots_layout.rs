@@ -155,6 +155,7 @@ impl State {
             "harmonize",
             "warp",
             "build",
+            "vrt",
             "save",
             "polygonize",
             "areas",
@@ -212,6 +213,7 @@ impl State {
         self.harmonize.show = false;
         self.warp.show = false;
         self.build.show = false;
+        self.vrt.show = false;
         self.save.show = false;
         self.poly.show = false;
         self.fields.show = false;
@@ -266,6 +268,7 @@ impl State {
                 "harmonize" => self.harmonize.show = true,
                 "warp" => self.warp.show = true,
                 "build" => self.build.show = true,
+                "vrt" => self.vrt.show = true,
                 "save" => self.save.show = true,
                 "polygonize" => {
                     if let Some(id) = self.session.as_ref().map(|s| s.info.id) {

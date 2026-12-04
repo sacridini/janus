@@ -75,6 +75,7 @@ pub mod tune;
 pub mod twdtw;
 mod unmix;
 pub mod upstream;
+pub mod vrt_file;
 pub mod warp;
 pub mod zonal;
 

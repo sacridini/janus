@@ -604,6 +604,7 @@ pub struct State {
     pub roi_save: crate::roi_edit::RoiSaveUi,
     pub profiles: crate::profiles_ui::ProfilesUi,
     pub build: crate::series_ui::BuildUi,
+    pub vrt: crate::vrt_ui::VrtUi,
     pub save: crate::series_ui::SaveUi,
     pub speckle: crate::speckle_ui::SpeckleUi,
     pub harmonize: crate::harmonize_ui::HarmonizeUi,
@@ -1041,6 +1042,7 @@ impl JanusApp {
                 roi_save: Default::default(),
                 profiles: Default::default(),
                 build: Default::default(),
+                vrt: Default::default(),
                 save: Default::default(),
                 speckle: Default::default(),
                 harmonize: Default::default(),
@@ -1369,6 +1371,11 @@ impl State {
                     }
                 }
                 "build" => self.build.show = true,
+                "vrt" => {
+                    // with the active layer's files
+                    let files = self.layers.get(self.active).map(|l| l.inputs.clone()).unwrap_or_default();
+                    self.vrt_start(files);
+                }
                 "classification" => {
                     // the Random Forest on the pins, its samples' tab
                     (self.ml.open, self.ml.source, self.ml.arch, self.ml.tab) = (true, 3, crate::ml::FOREST, 0);
@@ -2156,6 +2163,16 @@ impl State {
                     .clicked()
                 {
                     self.build.show = true;
+                }
+                if ui
+                    .button("Build VRT...")
+                    .on_hover_text(
+                        "A folder of rasters, or some picked, joined into ONE .vrt: a mosaic\n\
+                         (one image) or a stack (a band a file); nothing is copied",
+                    )
+                    .clicked()
+                {
+                    self.vrt.show = true;
                 }
                 if ui
                     .add_enabled(has, egui::Button::new("Save series as..."))
@@ -2988,6 +3005,7 @@ impl eframe::App for JanusApp {
         self.state.profiles_window(&ctx);
         self.state.roi_save_window(&ctx);
         self.state.series_windows(&ctx);
+        self.state.vrt_window(&ctx);
         self.state.apply_windows(&ctx);
         self.state.class_flows_window(&ctx);
         self.state.tasks_window(&ctx);

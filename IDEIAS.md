@@ -2471,6 +2471,9 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   fazia a série inteira virar classes, e as outras bandas saíam transparentes. O que se digita no
   range de cores vale no Enter (valia a cada tecla, e o texto era reescrito no meio). Ficou para
   depois: o valor digitado preso ao mínimo e ao máximo do raster.
+- 1.25.0: File > Build VRT... junta uma pasta de rasters, ou alguns escolhidos, num só .vrt: mosaico ou
+  uma banda por arquivo (`janus_zeit::vrt_file`, `vrt_ui.rs`; também no menu do painel Files; autoteste
+  253-255).
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 

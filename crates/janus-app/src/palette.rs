@@ -64,6 +64,7 @@ pub(crate) enum Cmd {
     Harmonize,
     Warp,
     BuildSeries,
+    BuildVrt,
     SaveSeries,
     DeepLearning,
     TimeSeriesAnalysis,
@@ -310,6 +311,7 @@ impl State {
         add(Cmd::Harmonize, &prep, "Harmonize sensors...", "Landsat Sentinel-2 HLS bandpass", None);
         add(Cmd::Warp, &prep, "Reproject, resample, clip...", "", None);
         add(Cmd::BuildSeries, "File", "Build series...", "", None);
+        add(Cmd::BuildVrt, "File", "Build VRT...", "mosaic stack gdalbuildvrt", None);
         add(Cmd::SaveSeries, "File", "Save series as...", "", need(self.session.is_some(), "no series open"));
         add(
             Cmd::DeepLearning,
@@ -750,6 +752,7 @@ impl State {
             Cmd::Harmonize => self.harmonize.show = true,
             Cmd::Warp => self.warp.show = true,
             Cmd::BuildSeries => self.build.show = true,
+            Cmd::BuildVrt => self.vrt.show = true,
             Cmd::SaveSeries => self.save.show = true,
             Cmd::DeepLearning => self.ml.open = true,
             Cmd::TimeSeriesAnalysis => self.tsa.open = true,

@@ -43,6 +43,8 @@ pub enum Action {
     None,
     Open(Vec<String>),
     AddLayer(Vec<String>),
+    /// File > Build VRT with these files (or folders)
+    BuildVrt(Vec<String>),
 }
 
 pub struct FileBrowser {
@@ -261,7 +263,14 @@ impl FileBrowser {
                     *act = Action::Open(paths.clone());
                 }
                 if ui.button("Add as layer").clicked() {
-                    *act = Action::AddLayer(paths);
+                    *act = Action::AddLayer(paths.clone());
+                }
+                if ui
+                    .button("Build VRT...")
+                    .on_hover_text("The file (the selected ones) joined into one .vrt: a mosaic or a stack")
+                    .clicked()
+                {
+                    *act = Action::BuildVrt(paths);
                 }
                 if ui.button("Show in Explorer").clicked() {
                     let parent =
@@ -358,6 +367,13 @@ impl FileBrowser {
             if ui.button("Add folder as layer").clicked() {
                 *act = Action::AddLayer(vec![n.e.path.clone()]);
             }
+            if ui
+                .button("Build VRT...")
+                .on_hover_text("The rasters of this folder joined into one .vrt: a mosaic or a stack")
+                .clicked()
+            {
+                *act = Action::BuildVrt(vec![n.e.path.clone()]);
+            }
             if ui.button("Add to favorites").clicked() {
                 self.add_favorite(&n.e.path);
             }
@@ -399,6 +415,9 @@ impl FileBrowser {
                 }
                 if ui.button("Add as layer").clicked() {
                     act = Action::AddLayer(self.selected.iter().cloned().collect());
+                }
+                if n > 1 && ui.button("Build VRT...").clicked() {
+                    act = Action::BuildVrt(self.selected.iter().cloned().collect());
                 }
                 ui.weak(format!("{n} selected"));
             });
@@ -453,6 +472,7 @@ impl State {
         match act {
             Action::Open(p) if !p.is_empty() => self.open_inputs(p, true, &ctx),
             Action::AddLayer(p) if !p.is_empty() => self.open_inputs(p, !self.layers.is_empty(), &ctx),
+            Action::BuildVrt(p) if !p.is_empty() => self.vrt_start(p),
             _ => {}
         }
     }

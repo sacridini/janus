@@ -1090,10 +1090,78 @@ for label, files in dates:
     )
 }
 
+/// Build VRT (janus_zeit::vrt_file::write): the files in one VRT through `zeit.build_vrt` on the plan's grid.
+/// Empty for a stack with a file of several bands: `separate=True` takes only the first band of each file there.
+pub fn build_vrt(plan: &janus_zeit::vrt_file::VrtPlan, out: &Path) -> String {
+    use janus_zeit::vrt_file::VrtMode;
+    let Some(g) = &plan.grid else { return String::new() };
+    let stack = plan.mode == VrtMode::Stack;
+    if stack && plan.bands.len() != plan.files.len() {
+        return String::new();
+    }
+    let (x0, y1) = (g.gt[0], g.gt[3]);
+    let (x1, y0) = (x0 + g.w as f64 * g.gt[1], y1 + g.h as f64 * g.gt[5]);
+    let (rx, ry) = (g.gt[1], -g.gt[5]);
+    let files: Vec<String> = plan.files.iter().map(|f| crate::provenance::absolute(f)).collect();
+    let mut args = vec!["files".to_string(), "out".to_string()];
+    if stack {
+        args.push("separate=True".into());
+    }
+    args.push(format!("extent=({}, {}, {}, {})", num(x0), num(y0), num(x1), num(y1)));
+    args.push(format!("res={}", if rx == ry { num(rx) } else { format!("({}, {})", num(rx), num(ry)) }));
+    args.push("band_names=band_names".into());
+    let call = py_call("print(zeit.build_vrt", &args) + ")";
+    fill(
+        r#""""Build VRT as Janus @ver@ ran it: @what@ (zeit.build_vrt), on the grid of the files' extent at their finest pixel. @needs@"""
+import zeit
+
+files = @files@
+band_names = @names@
+out = @out@
+@call@
+"#,
+        &[
+            ("ver", version().into()),
+            (
+                "what",
+                if stack {
+                    "the files stacked, a band each".into()
+                } else {
+                    "the files mosaicked, the last on top".into()
+                },
+            ),
+            ("needs", NEEDS.into()),
+            ("files", py_wrapped(&files)),
+            ("names", py_wrapped(&plan.bands)),
+            ("out", py_str(&crate::provenance::absolute(&out.to_string_lossy()))),
+            ("call", call),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use janus_zeit::warp::{Format, Grid, WarpOptions};
+
+    #[test]
+    fn build_vrt_script_skips_multiband_stacks() {
+        use janus_zeit::vrt_file::{VrtMode, VrtPlan};
+        let g = Grid { wkt: String::new(), gt: [0.0, 30.0, 0.0, 120.0, 0.0, -30.0], w: 4, h: 4 };
+        let mut p = VrtPlan {
+            mode: VrtMode::Stack,
+            files: vec!["a.tif".into(), "b.tif".into()],
+            bands: vec!["a".into(), "b".into()],
+            grid: Some(g),
+            skipped: vec![],
+        };
+        let s = build_vrt(&p, Path::new("o.vrt"));
+        assert!(s.contains("separate=True") && s.contains("band_names=band_names") && s.contains("res=30.0"), "{s}");
+        p.bands.push("b_2".into());
+        assert!(build_vrt(&p, Path::new("o.vrt")).is_empty());
+        p.mode = VrtMode::Mosaic;
+        assert!(!build_vrt(&p, Path::new("o.vrt")).contains("separate"));
+    }
 
     #[test]
     fn scripts_are_python() {
