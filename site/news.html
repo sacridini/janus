@@ -50,14 +50,19 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.24.0; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.25.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.25.0">
+      <h2><a href="#v1.25.0">1.25.0</a><time datetime="2026-12-04">2026-12-04</time> <span class="rel-new">Latest</span></h2>
+      <p>File &gt; Build VRT... joins a folder of rasters, or some picked, into one .vrt, as a mosaic or with a band per file, and opens it on the map; also in the Files panel's menus. The satellite basemap no longer keeps blurred or empty parts after a while of zooming and dragging: tiles in view are kept, and the ones that failed are asked for again by themselves</p>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.25.0">Release page on GitHub</a></p>
+    </section>
     <section id="v1.24.0">
-      <h2><a href="#v1.24.0">1.24.0</a><time datetime="2026-12-04">2026-12-04</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.24.0">1.24.0</a><time datetime="2026-12-04">2026-12-04</time></h2>
       <p>Tab unfolds and folds the active series' dates (a stack's bands) in Layers, and the up and down arrows show the date (band) above or below on the map. A file of bands without names that are different variables no longer disappears from the map: the first band read, of a few whole values, made the whole series one of classes and the other bands were drawn transparent. A colour range typed counts at Enter (it was taken at each key and the text written over while typing), in the Display panel and the RGB composite</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.24.0">Release page on GitHub</a></p>
     </section>
@@ -151,18 +156,19 @@
       <p>Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1 (zonal_stats, rasterize, polygonize, build_vrt, load_raster's pixel=, window=, bands=, scale=, qa=, qa_to_fmask): the guide's LandTrendr pin in 4 lines of code (was 118), CCDC 30 -&gt; 11, zonal 100 -&gt; 17, build series without osgeo; the website's Python examples made by pixel_script and run with the guides' numbers. Fixed on the way: a multiband stack read the first date's bands for every date, NDFI/tmask/CODED unmasked, CCDC fed NaN, the calculator's scale with bands of different scales</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.17.1">Release page on GitHub</a></p>
     </section>
-    <section id="v1.17.0">
-      <h2><a href="#v1.17.0">1.17.0</a><time datetime="2026-11-07">2026-11-07</time></h2>
-      <ul>
-        <li>the Time series analysis window (FORCE, phase 56), Tasseled Cap and the spectral adjustment, NBAR (the bands' angles and Sentinel-2's granule metadata) and ImproPhe from zeit-core</li>
-        <li>the new website (the home as a story, Explore, Detect, Prove; a demo in the browser; the methods catalogue and chooser; guide tracks; search; short clips; docs and News pages)</li>
-        <li>the Python history scripts and the validation's Copy Python with Zeit's load_raster and save_raster (warp 50 -&gt; 18 lines, zonal 320 -&gt; 100, regularize 238 -&gt; 32, accuracy 69 -&gt; 27)</li>
-        <li>cargo fmt of the bridge test</li>
-      </ul>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.17.0">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.17.0"><summary><span class="rv">1.17.0</span><time datetime="2026-11-07">2026-11-07</time><span class="rs">the Time series analysis window (FORCE, phase 56), Tasseled Cap and the spectral adjustment, NBAR (the…</span></summary>
+        <div class="rel-body">
+          <ul>
+            <li>the Time series analysis window (FORCE, phase 56), Tasseled Cap and the spectral adjustment, NBAR (the bands' angles and Sentinel-2's granule metadata) and ImproPhe from zeit-core</li>
+            <li>the new website (the home as a story, Explore, Detect, Prove; a demo in the browser; the methods catalogue and chooser; guide tracks; search; short clips; docs and News pages)</li>
+            <li>the Python history scripts and the validation's Copy Python with Zeit's load_raster and save_raster (warp 50 -&gt; 18 lines, zonal 320 -&gt; 100, regularize 238 -&gt; 32, accuracy 69 -&gt; 27)</li>
+            <li>cargo fmt of the bridge test</li>
+          </ul>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.17.0">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.16.0"><summary><span class="rv">1.16.0</span><time datetime="2026-11-06">2026-11-06</time><span class="rs">FORCE's time series analysis from zeit-core: Interpolate (RBF ensemble, linear, moving average, robust…</span></summary>
         <div class="rel-body">
           <ul>

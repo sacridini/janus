@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v1.25.0",
+    "version": "1.25.0",
+    "date": "2026-12-04",
+    "blocks": [
+      {
+        "p": "File > Build VRT... joins a folder of rasters, or some picked, into one .vrt, as a mosaic or with a band per file, and opens it on the map; also in the Files panel's menus. The satellite basemap no longer keeps blurred or empty parts after a while of zooming and dragging: tiles in view are kept, and the ones that failed are asked for again by themselves"
+      }
+    ]
+  },
+  {
     "tag": "v1.24.0",
     "version": "1.24.0",
     "date": "2026-12-04",
