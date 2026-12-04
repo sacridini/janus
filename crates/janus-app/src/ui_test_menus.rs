@@ -2,6 +2,8 @@
 //! (nothing may open); 411 takes every ordered pair of top menus (File, Edit, View, Tools, Validation, Help): clicks the
 //! first, checks it is open, moves the pointer onto the second without a click and checks the second is open and the
 //! first closed; 412 puts the pointer and the menus back.
+//! 420 (after it): Tab unfolds and folds the active series in Layers, twice in a row (no button may take the focus),
+//! and the down and up arrows show the next and the previous date, the layer hidden before shown.
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -115,15 +117,65 @@ impl State {
                     }
                 }
             }
+            420 => {
+                let Some(n) = self.session.as_ref().map(|s| s.info.t()).filter(|&n| n > 1) else {
+                    return fail("a series of several dates should be active");
+                };
+                let open = usize::from(self.active_unfolded());
+                let t = self.display.t;
+                let key = |key| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                // `pair`: the row unfolded at first, then the date at first
+                match step {
+                    0 => go(1, open, vec![key(egui::Key::Tab)], self),
+                    1 | 2 => {
+                        if open != (pair + step) % 2 {
+                            return fail(&format!("Tab number {step} should unfold or fold the series"));
+                        }
+                        if ctx.egui_wants_keyboard_input() {
+                            return fail("Tab gave the focus to a widget");
+                        }
+                        if step == 1 {
+                            go(2, pair, vec![key(egui::Key::Tab)], self);
+                        } else {
+                            self.layers[self.active].visible = false;
+                            go(3, t, vec![key(egui::Key::ArrowDown)], self);
+                        }
+                    }
+                    3 => {
+                        if t != (pair + 1) % n || !self.layers[self.active].visible {
+                            return fail(&format!("down from date {pair} of {n}: date {t}, or the layer hidden"));
+                        }
+                        go(4, pair, vec![key(egui::Key::ArrowUp)], self);
+                    }
+                    _ => {
+                        if t != pair {
+                            return fail(&format!("up should go back to date {pair}, not {t}"));
+                        }
+                        println!(
+                            "[{:5.1} s] Tab unfolds and folds the series, down and up show its dates",
+                            t0.elapsed().as_secs_f64()
+                        );
+                        self.roi_edit.test_pointer = false;
+                        *AT.lock().unwrap() = (0, 0, 0);
+                        st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
+                        st.since = Some(Instant::now());
+                        st.frames = 0;
+                    }
+                }
+            }
             _ => {
                 self.roi_edit.test_pointer = false;
                 self.roi_edit.events.clear();
                 egui::Popup::close_all(ctx);
                 println!("[{:5.1} s] the menus and the pointer put back", t0.elapsed().as_secs_f64());
                 *AT.lock().unwrap() = (0, 0, 0);
-                st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
-                st.since = Some(Instant::now());
-                st.frames = 0;
+                st.stage = 420;
             }
         }
         None

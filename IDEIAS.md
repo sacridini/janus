@@ -2465,6 +2465,12 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   sobre a mesma entrada no mesmo segundo não dividem mais a pasta de resultados (a segunda ganha -2,
   -3...): no runner Linux o co-registro local do autoteste 378 começava no segundo do global e lia o
   shifts.csv dele.
+- 1.24.0: Tab abre e fecha as datas (bandas) da série ativa em Layers e as setas para cima e para
+  baixo mostram a data (banda) vizinha no mapa (autoteste 420). Um arquivo de bandas sem nome e de
+  variáveis diferentes não some mais do mapa: a primeira banda lida, de poucos valores inteiros,
+  fazia a série inteira virar classes, e as outras bandas saíam transparentes. O que se digita no
+  range de cores vale no Enter (valia a cada tecla, e o texto era reescrito no meio). Ficou para
+  depois: o valor digitado preso ao mínimo e ao máximo do raster.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 

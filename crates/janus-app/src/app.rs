@@ -717,6 +717,8 @@ Layers
   click ............... make a series active (and select it)
   Ctrl / Shift + click  select several (Shift: a run of rows)
   Delete or Ctrl+D .... close the layers selected
+  Tab ................. unfold / fold the active series' dates (a stack's bands)
+  up/down arrows ...... show the date (band) above / below on the map
 
 Map
   drag ................ pan
@@ -1989,6 +1991,7 @@ impl State {
         }
         self.interp_shortcuts(ctx);
         self.export_shortcuts(ctx);
+        self.step_shortcuts(ctx);
         let n = self.session.as_ref().map_or(0, |s| s.info.t());
         let (left, right, home, end, fit, play, satellite, space, esc) = ctx.input(|i| {
             (

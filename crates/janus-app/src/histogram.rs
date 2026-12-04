@@ -3,7 +3,8 @@
 //! on a bar highlights its values on the map (the others dimmed): Shift + click adds bars, Shift + drag a range.
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Color32, CursorIcon, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Color32, CursorIcon, DragValue, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use janus_cube::multidim::format_g;
 use janus_gpu::colormaps;
 
 use crate::display::{Histogram, Range};
@@ -24,6 +25,23 @@ enum Grip {
     Both,
     /// Shift + drag: the values to highlight
     Select,
+}
+
+/// The stretch's two ends as fields to drag or type in. What is typed counts at Enter (or leaving the field): taken at
+/// each key, a maximum half typed was below the minimum, raised to it and its text written over. Returns whether they
+/// changed.
+pub fn range_fields(ui: &mut Ui, lo: &mut f32, hi: &mut f32) -> bool {
+    let speed = f64::from(((*hi - *lo) / 300.0).max(1e-6));
+    let mut changed = false;
+    for v in [&mut *lo, &mut *hi] {
+        let field = DragValue::new(v).speed(speed).custom_formatter(|v, _| format_g(v, 4));
+        changed |= ui.add(field.update_while_editing(false)).changed();
+    }
+    if changed {
+        // a step f32 can tell from `lo`, whatever its size
+        *hi = hi.max(*lo + (lo.abs() * 1e-6).max(1e-6));
+    }
+    changed
 }
 
 /// The histogram `h` with the stretch `r` (dragged: set by hand). `cmap`: the colormap (none: red, green and blue
@@ -338,4 +356,53 @@ Drag an end of the stretch to change the colours.",
         );
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Key, Modifiers};
+
+    use super::*;
+
+    /// The keys of one frame each, on two fields (Tab: the next one).
+    fn typed(keys: &[Event], ui_of: &dyn Fn(&mut Ui, &mut f32, &mut f32)) -> (f32, f32) {
+        let ctx = egui::Context::default();
+        let (mut lo, mut hi) = (199.0, 999.0);
+        let mut frame = |events: Vec<Event>| {
+            let input = egui::RawInput { events, focused: true, ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| ui_of(ui, &mut lo, &mut hi));
+        };
+        frame(vec![]);
+        for e in keys {
+            frame(vec![e.clone()]);
+            frame(vec![]);
+        }
+        (lo, hi)
+    }
+
+    fn key(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    /// The maximum's field: its text deleted one character at a time, `text` typed, Enter.
+    fn typed_max(text: &str) -> Vec<Event> {
+        let mut k = vec![key(Key::Tab), key(Key::Tab), key(Key::End)];
+        k.extend([key(Key::Backspace), key(Key::Backspace), key(Key::Backspace)]);
+        k.extend(text.chars().map(|c| Event::Text(c.to_string())));
+        k.push(key(Key::Enter));
+        k
+    }
+
+    #[test]
+    fn a_value_typed_counts_at_enter() {
+        let fields = |ui: &mut Ui, lo: &mut f32, hi: &mut f32| {
+            range_fields(ui, lo, hi);
+        };
+        assert_eq!(typed(&typed_max("850"), &fields), (199.0, 850.0));
+        assert_eq!(typed(&typed_max("5000"), &fields), (199.0, 5000.0));
+        // not before Enter
+        let mut k = typed_max("850");
+        k.pop();
+        assert_eq!(typed(&k, &fields), (199.0, 999.0));
+    }
 }

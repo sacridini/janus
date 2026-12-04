@@ -49,6 +49,23 @@ pub struct ContentsUi {
     group_name: Option<(u32, String)>,
     /// each series' rows as drawn (its row and its dates'): a date let go outside them leaves the series
     step_areas: Vec<(u64, Rect)>,
+    /// the date (band) shown changed by the up and down keys: its row is scrolled to
+    scroll_step: bool,
+}
+
+/// A series' row unfolded from the start: a stack's bands (what it holds).
+fn unfolded_at_first(info: &janus_cube::CubeInfo) -> bool {
+    info.stack && info.t() <= 16
+}
+
+/// Whether Tab (with `m`) was pressed, taken from egui too: it would give the focus to a button, and the window's keys
+/// would stop there.
+pub(crate) fn take_tab(ctx: &egui::Context, m: egui::Modifiers) -> bool {
+    let pressed = ctx.input_mut(|i| i.consume_key(m, egui::Key::Tab));
+    if pressed {
+        ctx.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
+    }
+    pressed
 }
 
 impl ContentsUi {
@@ -1030,8 +1047,7 @@ impl State {
             return;
         }
         let key = format!("s{}", info.id);
-        // unfolded from the start: a stack's bands (what it holds)
-        let unfolded = info.stack && info.t() <= 16;
+        let unfolded = unfolded_at_first(&info);
         let open = self.contents.is_open(&key, unfolded);
         let t = if is_active { self.display.t } else { self.layers[i].disp.t };
         let date = info.layers.get(t.min(info.t().saturating_sub(1))).map_or(String::new(), |l| l.label.clone());
@@ -1202,6 +1218,7 @@ impl State {
         let layer_visible = self.layers[i].visible;
         let noun = if info.stack || info.spectral { "band" } else { "date" };
         let all = self.contents.shows(&self.layers[i].name);
+        let scroll = is_active && std::mem::take(&mut self.contents.scroll_step);
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 14.0;
         egui::ScrollArea::vertical()
             .id_salt(("steps", info.id))
@@ -1246,6 +1263,9 @@ impl State {
                                 String::new()
                             }
                         ));
+                        if scroll && t == t_now {
+                            resp.scroll_to_me(None);
+                        }
                         if resp.clicked() && !(is_active && t == t_now && layer_visible) {
                             acts.push(Act::ShowStep(i, t));
                         }
@@ -1281,6 +1301,36 @@ impl State {
                 }
             })
             .inner_rect
+    }
+
+    /// The active series' row in Layers unfolded (its dates or bands listed).
+    pub(crate) fn active_unfolded(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| self.contents.is_open(&format!("s{}", s.info.id), unfolded_at_first(&s.info)))
+    }
+
+    /// Tab unfolds and folds the active series' dates (a stack's bands) in Layers; up and down show the one above or
+    /// below on the map, as a click on its row (the layer shown if it was hidden).
+    pub(crate) fn step_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return };
+        if info.t() < 2 || self.layers.get(self.active).is_none_or(|l| l.canvas) {
+            return;
+        }
+        if take_tab(ctx, egui::Modifiers::NONE) {
+            self.contents.toggle(&format!("s{}", info.id), unfolded_at_first(&info));
+        }
+        let (up, down) = ctx.input(|i| {
+            let pressed = |k| i.modifiers.is_none() && i.key_pressed(k);
+            (pressed(Key::ArrowUp), pressed(Key::ArrowDown))
+        });
+        if up != down {
+            self.step_date(if down { 1 } else { -1 });
+            self.layers[self.active].visible = true;
+            self.map.dirty = true;
+            self.contents.scroll_step = true;
+        }
     }
 
     /// A series' date being dragged: what letting it go does, by the pointer; let go outside the series' rows, it

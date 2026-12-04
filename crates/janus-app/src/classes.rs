@@ -210,6 +210,21 @@ impl LayerClasses {
         Some(counts)
     }
 
+    /// The classes of the whole series, once every date is counted. None: some date is not of classes (bands of
+    /// different variables without names, the first one read a year or a duration), so the layer is not, unless its
+    /// file says so. Returns whether the classes were turned off.
+    fn settle(&mut self, info: &CubeInfo, counts: Option<BTreeMap<i32, usize>>) -> bool {
+        match counts {
+            Some(counts) => self.set(info, &counts),
+            None if !info.file_categorical => {
+                self.state = ClassState::Off;
+                return true;
+            }
+            None => {}
+        }
+        false
+    }
+
     /// A stack: the classes of band `t` in front, the band shown before kept. True if they changed.
     fn follow_band(&mut self, s: &Session, t: usize) -> bool {
         if !s.info.stack || self.band == Some(t) {
@@ -259,17 +274,19 @@ impl LayerClasses {
             self.complete = info.stack;
             changed = true;
         }
-        if self.on() && !self.complete && s.s.overview.complete() {
-            // every date read: the classes that appear later in the series too
-            if let Some(counts) = Self::count_all(s, t, MAX_CLASSES) {
-                self.set(info, &counts);
-            }
+        // every date read and on the GPU (the last one can be read after this frame's were sent; a date that failed
+        // never is)
+        let all_up = || (0..info.t()).all(|i| s.uploaded[i] || s.s.overview.layer(i).is_none());
+        if self.on() && !self.complete && s.s.overview.complete() && all_up() {
+            // the classes that appear later in the series too
+            changed |= self.settle(info, Self::count_all(s, t, MAX_CLASSES));
             self.complete = true;
             // a pending style: kept until every date is counted (the classes that appear later take theirs too)
             self.pending = None;
         }
         if self.lut_dirty && self.on() {
-            let mut lut = vec![0u8; CLASS_LUT_SIZE as usize * 4];
+            // a value that is not in the list is grey, as those past the table: only a class hidden is transparent
+            let mut lut = [128, 128, 128, 255].repeat(CLASS_LUT_SIZE as usize);
             for c in self.list.iter().filter(|c| c.value >= 0 && (c.value as u32) < CLASS_LUT_SIZE) {
                 let at = c.value as usize * 4;
                 lut[at..at + 3].copy_from_slice(&c.color);
@@ -423,6 +440,26 @@ mod tests {
         assert_eq!((c.list[0].name.as_str(), c.list[0].color, c.list[0].visible), ("Mata", [1, 2, 3], false));
         assert_eq!(c.list[0].count, 10);
         assert_eq!(c.list[1].name, "Class 15");
+    }
+
+    /// Three bands without names (a year, a magnitude, a duration): the first one read looks like classes, the whole
+    /// series does not, and its other bands were drawn transparent. A file that says it has classes keeps them.
+    #[test]
+    fn a_series_not_of_classes_turns_them_off() {
+        let found = || {
+            let mut c = LayerClasses { state: ClassState::On, ..Default::default() };
+            c.set(&CubeInfo::default(), &BTreeMap::from([(1, 10), (2, 5)]));
+            c
+        };
+        let mut c = found();
+        assert!(c.settle(&CubeInfo::default(), None));
+        assert_eq!(c.state, ClassState::Off);
+        let mut c = found();
+        assert!(!c.settle(&CubeInfo { file_categorical: true, ..Default::default() }, None));
+        assert!(c.on());
+        let mut c = found();
+        assert!(!c.settle(&CubeInfo::default(), Some(BTreeMap::from([(1, 10), (2, 5), (7, 1)]))));
+        assert!(c.on() && c.list.len() == 3);
     }
 
     #[test]

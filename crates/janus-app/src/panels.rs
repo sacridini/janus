@@ -1,7 +1,7 @@
 //! The side panels: Display (date, mode, colormap, stretch, histogram), Layers (the series), Statistics (the
 //! cursor's pixel) and Performance (the timings this phase is judged by, RUST_MIGRATION.md).
 
-use egui::{Color32, ComboBox, DragValue, Grid, Rect, Sense, Slider, Ui, vec2};
+use egui::{Color32, ComboBox, Grid, Rect, Sense, Slider, Ui, vec2};
 use janus_cube::multidim::format_g;
 use janus_cube::spectral::{COMPOSITES, INDICES, composite_layers, index_bands};
 use janus_cube::{BandSelection, QaRule};
@@ -782,12 +782,7 @@ impl State {
             }
             let r = &mut d.ranges[d.mode as usize];
             ui.horizontal(|ui| {
-                let speed = f64::from(((r.hi - r.lo) / 300.0).max(1e-6));
-                let g = |v: f64, _| format_g(v, 4);
-                let a = ui.add(DragValue::new(&mut r.lo).speed(speed).custom_formatter(g)).changed();
-                let b = ui.add(DragValue::new(&mut r.hi).speed(speed).custom_formatter(g)).changed();
-                if a || b {
-                    r.hi = r.hi.max(r.lo + 1e-6);
+                if crate::histogram::range_fields(ui, &mut r.lo, &mut r.hi) {
                     r.manual = true;
                     dirty = true;
                 }

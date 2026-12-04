@@ -175,8 +175,8 @@ impl Blend {
     }
 }
 
-/// Class colours of categorical data: CLASS_LUT_SIZE texels, value v -> texel v (alpha 0 = not a class of the
-/// series, drawn transparent).
+/// Class colours of categorical data: CLASS_LUT_SIZE texels, value v -> texel v (alpha 0 = a hidden class,
+/// drawn transparent).
 pub const CLASS_LUT_SIZE: u32 = 4096;
 
 #[repr(C)]

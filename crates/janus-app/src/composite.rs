@@ -502,8 +502,10 @@ impl State {
             for (ch, label) in ["R", "G", "B"].iter().enumerate() {
                 ui.horizontal(|ui| {
                     let speed = f64::from(((c.hi[ch] - c.lo[ch]) * 0.005).max(1e-6));
-                    changed |= ui.add(egui::DragValue::new(&mut c.lo[ch]).speed(speed)).changed();
-                    changed |= ui.add(egui::DragValue::new(&mut c.hi[ch]).speed(speed)).changed();
+                    changed |=
+                        ui.add(egui::DragValue::new(&mut c.lo[ch]).speed(speed).update_while_editing(false)).changed();
+                    changed |=
+                        ui.add(egui::DragValue::new(&mut c.hi[ch]).speed(speed).update_while_editing(false)).changed();
                     ui.label(*label);
                 });
                 if c.hi[ch].is_nan() || c.hi[ch] <= c.lo[ch] {

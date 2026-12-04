@@ -516,10 +516,10 @@ impl State {
             Key::Num8,
             Key::Num9,
         ];
-        if chord(Modifiers::SHIFT, Key::Tab) {
+        if crate::contents::take_tab(ctx, Modifiers::SHIFT) {
             self.interp_step_year(-1);
         }
-        if chord(Modifiers::NONE, Key::Tab) {
+        if crate::contents::take_tab(ctx, Modifiers::NONE) {
             self.interp_step_year(1);
         }
         for (c, &key) in DIGITS.iter().enumerate().take(4).skip(1) {
