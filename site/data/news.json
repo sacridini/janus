@@ -1,5 +1,20 @@
 [
   {
+    "tag": "v1.27.0",
+    "version": "1.27.0",
+    "date": "2026-12-06",
+    "blocks": [
+      {
+        "ul": [
+          "The ruler: U (View > Measure distance and area) measures distances and areas on the map, geodesic on the WGS 84 ellipsoid, with Copy",
+          "Layer properties: Properties... in a layer's menu (a series, a map a run made, a vector layer) shows the file, grid, CRS, extent, bands, storage, metadata and a vector layer's fields, and the gdalinfo / ogrinfo text",
+          "Stretch modes: Display > Stretch takes the automatic range by percentiles (either end), minimum to maximum or mean ± k standard deviations, kept per layer, and Visible area (also Stretch to visible area in the palette) stretches to the pixels in view",
+          "Copy coordinate: a right click on the map copies the point as latitude and longitude, degrees-minutes-seconds, UTM, MGRS, the layer's CRS or the pixel, the status bar writes coordinates in the format chosen (Settings > Interface > Coordinates, or a right click on them), and Go to reads MGRS"
+        ]
+      }
+    ]
+  },
+  {
     "tag": "v1.26.0",
     "version": "1.26.0",
     "date": "2026-12-06",

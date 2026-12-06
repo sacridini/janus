@@ -50,14 +50,24 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.26.0; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.27.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.27.0">
+      <h2><a href="#v1.27.0">1.27.0</a><time datetime="2026-12-06">2026-12-06</time> <span class="rel-new">Latest</span></h2>
+      <ul>
+        <li>The ruler: U (View &gt; Measure distance and area) measures distances and areas on the map, geodesic on the WGS 84 ellipsoid, with Copy</li>
+        <li>Layer properties: Properties... in a layer's menu (a series, a map a run made, a vector layer) shows the file, grid, CRS, extent, bands, storage, metadata and a vector layer's fields, and the gdalinfo / ogrinfo text</li>
+        <li>Stretch modes: Display &gt; Stretch takes the automatic range by percentiles (either end), minimum to maximum or mean ± k standard deviations, kept per layer, and Visible area (also Stretch to visible area in the palette) stretches to the pixels in view</li>
+        <li>Copy coordinate: a right click on the map copies the point as latitude and longitude, degrees-minutes-seconds, UTM, MGRS, the layer's CRS or the pixel, the status bar writes coordinates in the format chosen (Settings &gt; Interface &gt; Coordinates, or a right click on them), and Go to reads MGRS</li>
+      </ul>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.27.0">Release page on GitHub</a></p>
+    </section>
     <section id="v1.26.0">
-      <h2><a href="#v1.26.0">1.26.0</a><time datetime="2026-12-06">2026-12-06</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.26.0">1.26.0</a><time datetime="2026-12-06">2026-12-06</time></h2>
       <p>The map in a vector layer's CRS: Layers &gt; a vector layer's menu &gt; Use this layer's CRS for the map draws the map in that CRS, as a GIS's project CRS, the series kept open and drawn reprojected (what works on the active series is off meanwhile, with a way back that puts its pins, ROI and transect back). A vector layer far from the series, outside its CRS's area of use, is reached by panning and Zoom to it. A right click on a feature on the map: Show in attribute table (its row picked and highlighted), Zoom to feature, Use as ROI or Follow as transect. Vector layers alone: no pixel outline and no pins. The map's keys (Tab, up and down on the dates) no longer stop when a button or a Layers row holds the focus</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.26.0">Release page on GitHub</a></p>
     </section>
@@ -151,13 +161,14 @@
       <p>the validation's interpretation view after Dr. Matthias Baumann's Validation Viewer (HU Berlin): the panel in cards, its own layout, large image cards with the pixel, its subgrid and the exact point, RGB, CIR and SWIR combinations of the cube, Esri Wayback's high-resolution image of every year with a lightbox, reading ahead, a disk cache and offline work, one label per point or per year, and the fraction of each class; Level 1C to surface reflectance (FORCE) as a tool, GDAL's JPEG 2000 plugin in the packages, Zeit's compact (int8) embeddings, and a heap corruption when a Rust buffer was given to GDAL (mimalloc)</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.18.0">Release page on GitHub</a></p>
     </section>
-    <section id="v1.17.2">
-      <h2><a href="#v1.17.2">1.17.2</a><time datetime="2026-11-08">2026-11-08</time></h2>
-      <p>1.17.1 (Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1) published, with the website's clips; its tag failed on a Linux test that depended on where the script's call wraps, which follows the length of the temporary folder's path. macOS's packaged-program check mounts the .dmg on a folder of its own instead of reading hdiutil's table</p>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.17.2">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.17.2"><summary><span class="rv">1.17.2</span><time datetime="2026-11-08">2026-11-08</time><span class="rs">1.17.1 (Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1) published, with the…</span></summary>
+        <div class="rel-body">
+          <p>1.17.1 (Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1) published, with the website's clips; its tag failed on a Linux test that depended on where the script's call wraps, which follows the length of the temporary folder's path. macOS's packaged-program check mounts the .dmg on a folder of its own instead of reading hdiutil's table</p>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.17.2">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.17.1"><summary><span class="rv">1.17.1</span><time datetime="2026-11-08">2026-11-08</time><span class="rs">Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1 (zonal_stats, rasterize…</span></summary>
         <div class="rel-body">
           <p>Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1 (zonal_stats, rasterize, polygonize, build_vrt, load_raster's pixel=, window=, bands=, scale=, qa=, qa_to_fmask): the guide's LandTrendr pin in 4 lines of code (was 118), CCDC 30 -&gt; 11, zonal 100 -&gt; 17, build series without osgeo; the website's Python examples made by pixel_script and run with the guides' numbers. Fixed on the way: a multiband stack read the first date's bands for every date, NDFI/tmask/CODED unmasked, CCDC fed NaN, the calculator's scale with bands of different scales</p>
