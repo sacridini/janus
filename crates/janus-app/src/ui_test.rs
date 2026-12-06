@@ -48,6 +48,8 @@ mod menus;
 mod misc;
 #[path = "ui_test_properties.rs"]
 mod properties_check;
+#[path = "ui_test_recent.rs"]
+mod recent_check;
 #[path = "ui_test_roi.rs"]
 mod roi;
 #[path = "ui_test_scripts.rs"]
@@ -145,6 +147,8 @@ pub struct UiTest {
     welcome: welcome_tests::WelcomeTest,
     /// stages 355-364: Tune on samples (ui_test_tune.rs)
     tune: tune_test::TuneTest,
+    /// stages 425-427: File > Open recent (ui_test_recent.rs)
+    recent: recent_check::RecentTest,
 }
 
 /// Frames in a row a window may widen (its content changed) before it is a window growing by itself.
@@ -1105,6 +1109,7 @@ impl State {
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),
             424 => return self.test_coords(st, t0, ctx),
+            425..=427 => return self.test_recent(st, t0, ctx),
             _ => {}
         }
         None

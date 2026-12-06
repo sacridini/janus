@@ -25,6 +25,9 @@ pub(crate) enum Cmd {
     WebLayer,
     OpenSeparate,
     OpenVector,
+    /// File > Open recent: one entry
+    Recent(crate::settings::RecentEntry),
+    ClearRecent,
     Export(usize),
     CloseActive,
     CloseAll,
@@ -217,6 +220,14 @@ impl State {
         add(Cmd::WebLayer, "File", "Add web layer (WMS, WMTS, WFS, OGC API)...", "", None);
         add(Cmd::OpenSeparate, "File", "Open files as separate layers...", "", None);
         add(Cmd::OpenVector, "File", "Open vector file...", "", None);
+        // one command per recent file; the label is the key it is remembered by, so it names the folder too when
+        // two files are called alike
+        let recent = &self.settings.s.recent_files;
+        for (e, label) in recent.iter().zip(crate::recent::recent_labels(recent)) {
+            let gone = crate::recent::recent_missing(e).map(|p| format!("not found: {p}"));
+            add(Cmd::Recent(e.clone()), "File", &format!("Open recent: {label}"), "", gone);
+        }
+        add(Cmd::ClearRecent, "File", "Clear recent files", "", need(!recent.is_empty(), "nothing opened yet"));
         add(Cmd::Export(1), "File", "Export map as PNG...", "Ctrl+E", series.clone());
         add(Cmd::Export(2), "File", "Export values as GeoTIFF...", "Ctrl+Shift+E", series_only.clone());
         let geo = self.session.as_ref().is_some_and(|s| s.info.geo_transform.is_some());
@@ -707,9 +718,11 @@ impl State {
             }
             Cmd::OpenVector => {
                 if let Some(files) = rfd::FileDialog::new().pick_files() {
-                    self.add_vector_files(files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), ctx);
+                    self.add_vector_files_recent(files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), ctx);
                 }
             }
+            Cmd::Recent(e) => self.open_recent(&e, ctx),
+            Cmd::ClearRecent => self.clear_recent(),
             Cmd::Export(kind) => self.open_export(kind),
             Cmd::CloseActive => self.remove_layer(self.active, ctx),
             Cmd::CloseAll => self.close_all(ctx),

@@ -502,7 +502,7 @@ impl State {
         let Some(base) = self.zeit.results.iter().find(|r| r.path == d.map_path) else {
             // a map from disk: the agreement opens as a layer of its own (its classes named in the file)
             if self.opening.is_none() {
-                self.open_inputs(vec![d.agreement.clone()], true, ctx);
+                self.open_output(d.agreement.clone(), ctx);
             }
             return;
         };

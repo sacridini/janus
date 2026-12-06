@@ -727,7 +727,10 @@ impl State {
                     .clicked()
                     && let Some(files) = rfd::FileDialog::new().pick_files()
                 {
-                    self.add_vector_files(files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), &ctx);
+                    self.add_vector_files_recent(
+                        files.iter().map(|f| f.to_string_lossy().into_owned()).collect(),
+                        &ctx,
+                    );
                 }
                 if ui.button("Web layer (WMS, WFS, OGC API)...").clicked() {
                     self.open_web_dialog();

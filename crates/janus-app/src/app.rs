@@ -993,7 +993,12 @@ impl JanusApp {
             // not `chosen`: the quality band is still found by its name
             sel.expr = janus_cube::calc::ExprId::intern(&name, e.trim());
         }
-        let opening = (!rasters.is_empty()).then(|| Opening::start_with(rasters, false, sel, &cc.egui_ctx));
+        // (the files given on the command line count as opened by the user)
+        let opening = (!rasters.is_empty()).then(|| {
+            let mut o = Opening::start_with(rasters, false, sel, &cc.egui_ctx);
+            o.recent = true;
+            o
+        });
         let detach = opts.detach_map;
         let scripted = opts.scripted() || opts.screenshot.is_some() || opts.measure_startup;
         let mut app = JanusApp {
@@ -1143,7 +1148,7 @@ impl JanusApp {
             }
         }
         if !vector_inputs.is_empty() {
-            app.state.add_vector_files(vector_inputs, &cc.egui_ctx);
+            app.state.add_vector_files_recent(vector_inputs, &cc.egui_ctx);
         }
         // the basemap's setting (not whether it is shown: each session starts without it)
         let ui = &mut app.state.basemap.ui;
@@ -1345,7 +1350,19 @@ impl State {
             return;
         }
         self.error = None;
-        self.opening = Some(Opening::start(inputs, add && !self.layers.is_empty(), ctx));
+        let mut o = Opening::start(inputs, add && !self.layers.is_empty(), ctx);
+        o.recent = true;
+        self.opening = Some(o);
+    }
+
+    /// Opens what a tool made (its output, a map of the canvas) as a new layer, as `open_inputs` does, but not kept in
+    /// File > Open recent.
+    pub(crate) fn open_output(&mut self, path: String, ctx: &egui::Context) {
+        let before = self.opening.is_some();
+        self.open_inputs(vec![path], true, ctx);
+        if !before && let Some(o) = self.opening.as_mut() {
+            o.recent = false;
+        }
     }
 
     /// Layer i's files again with another band selection, in place (finish_open replaces its session).
@@ -1903,7 +1920,11 @@ impl State {
             match r {
                 crate::open::OpenResult::Opened(info, inputs) => {
                     let mut o = o;
-                    o.inputs = inputs;
+                    // what reopens it: the inputs as given (a file of one variable stays the file)
+                    let given = std::mem::replace(&mut o.inputs, inputs);
+                    if o.recent && o.replace.is_none() {
+                        self.remember_recent(false, &given);
+                    }
                     self.finish_open(*info, o, ctx);
                 }
                 // a container of several variables: which one, asked
@@ -2161,6 +2182,7 @@ impl State {
                 if item(ui, "Open folder...", "Ctrl+Shift+O", true) {
                     self.open_folder_dialog(true, &ctx);
                 }
+                self.recent_menu(ui);
                 let r = ui.add(egui::Button::new("Open URL...").shortcut_text("Ctrl+U")).on_hover_text(
                     "Cloud-optimized GeoTIFFs (and other rasters) straight from the web:\nhttps://, s3://, gs://, \
                      az://. Only the blocks and overview levels\nshown are downloaded; one URL per line makes a series.",
@@ -2210,7 +2232,7 @@ impl State {
                 if item(ui, "Open vector file...", "", true)
                     && let Some(files) = rfd::FileDialog::new().pick_files()
                 {
-                    self.add_vector_files(files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), &ctx);
+                    self.add_vector_files_recent(files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), &ctx);
                 }
                 if ui
                     .button("Build series...")

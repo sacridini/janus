@@ -110,7 +110,7 @@ impl State {
             self.settings.s.coord_format = format0;
         }
         println!("[{:5.1} s] coordinates at the centre pixel ({cx}, {cy}): {note}", t0.elapsed().as_secs_f64());
-        st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
+        st.stage = 425; // File > Open recent (ui_test_recent.rs), then 413
         st.since = Some(Instant::now());
         st.frames = 0;
         None

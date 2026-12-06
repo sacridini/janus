@@ -55,6 +55,63 @@ impl CoordFormat {
     }
 }
 
+/// What File > Open recent opens again: the inputs as they were opened (several files make one series; a folder, a
+/// URL or a NetCDF variable's `NETCDF:"file":variable` are one input each), or vector files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecentEntry {
+    pub vector: bool,
+    pub inputs: Vec<String>,
+}
+
+/// The recent files kept, at most.
+pub const MAX_RECENT_FILES: usize = 10;
+
+impl RecentEntry {
+    /// The same kind and the same inputs, in any order.
+    pub fn same(&self, o: &RecentEntry) -> bool {
+        let sorted = |e: &RecentEntry| {
+            let mut v = e.inputs.clone();
+            v.sort();
+            v
+        };
+        self.vector == o.vector && sorted(self) == sorted(o)
+    }
+
+    /// The ini's text: `r|input|input` (`v|` for vector files), `%`, `|` and line breaks escaped as `%25`, `%7C`,
+    /// `%0A` and `%0D` so that any path survives.
+    pub fn to_text(&self) -> String {
+        let mut out = String::from(if self.vector { "v" } else { "r" });
+        for i in &self.inputs {
+            out.push('|');
+            out += &i.replace('%', "%25").replace('|', "%7C").replace('\n', "%0A").replace('\r', "%0D");
+        }
+        out
+    }
+
+    pub fn from_text(text: &str) -> Option<RecentEntry> {
+        let mut parts = text.split('|');
+        let vector = match parts.next()? {
+            "r" => false,
+            "v" => true,
+            _ => return None,
+        };
+        let inputs: Vec<String> = parts
+            .filter(|p| !p.is_empty())
+            .map(|p| p.replace("%0A", "\n").replace("%0D", "\r").replace("%7C", "|").replace("%25", "%"))
+            .collect();
+        (!inputs.is_empty()).then_some(RecentEntry { vector, inputs })
+    }
+}
+
+impl Settings {
+    /// An opening made first in the recent files: the same inputs again move up, the oldest beyond ten go.
+    pub fn remember_recent(&mut self, e: RecentEntry) {
+        self.recent_files.retain(|x| !x.same(&e));
+        self.recent_files.insert(0, e);
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+}
+
 /// The values kept between sessions.
 #[derive(Clone)]
 pub struct Settings {
@@ -97,6 +154,8 @@ pub struct Settings {
     /// the projects opened or saved last, newest first; the last session opened again at the start
     pub recent_projects: Vec<String>,
     pub reopen_last: bool,
+    /// File > Open recent: what was opened last, newest first (never projects)
+    pub recent_files: Vec<RecentEntry>,
     /// the Chips panel: the high-resolution imagery on, the chip's side in metres, the months that choose a year's
     /// image (bit 0: January), the points made ready on each side of the current one, no network at all
     pub hr_enabled: bool,
@@ -157,6 +216,7 @@ impl Default for Settings {
             minimap: false,
             recent_projects: Vec::new(),
             reopen_last: false,
+            recent_files: Vec::new(),
             hr_enabled: true,
             hr_chip_m: 150,
             hr_months: 0,
@@ -250,6 +310,14 @@ pub fn parse(text: &str) -> (Settings, BasemapSetting) {
             ("janus", "SavedView") if !v.is_empty() => s.saved_views.push(v.to_string()),
             ("janus", "Minimap") => s.minimap = int() == Some(1),
             ("janus", "RecentProject") if !v.is_empty() => s.recent_projects.push(v.to_string()),
+            ("janus", "RecentFile") => {
+                if let Some(e) = RecentEntry::from_text(v)
+                    && s.recent_files.len() < MAX_RECENT_FILES
+                    && !s.recent_files.iter().any(|x| x.same(&e))
+                {
+                    s.recent_files.push(e);
+                }
+            }
             // off unless the user turns it on (ReopenLastSession, on by default in 1.6.0-1.6.1 and written by every
             // run, is not read)
             ("janus", "ReopenLast") => s.reopen_last = int() == Some(1),
@@ -352,6 +420,9 @@ pub fn to_ini(s: &Settings, b: &crate::basemap::BasemapUi) -> String {
     out += &format!("Minimap={}\n", i32::from(s.minimap));
     for p in &s.recent_projects {
         out += &format!("RecentProject={p}\n");
+    }
+    for e in &s.recent_files {
+        out += &format!("RecentFile={}\n", e.to_text());
     }
     out += &format!("ReopenLast={}\n", i32::from(s.reopen_last));
     out += &format!(
@@ -1110,6 +1181,65 @@ mod tests {
         let broken = "[Janus][Settings]\nDetachedWindow=A\t1,2,3\nDetachedWindow=B\t1,2,0,5\nDetachedWindow=C\tx\n";
         let (s3, _) = parse(broken);
         assert!(s3.detached_geoms.is_empty());
+    }
+
+    fn recent(vector: bool, inputs: &[&str]) -> RecentEntry {
+        RecentEntry { vector, inputs: inputs.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// The recent files are written one line each and read back in order: one file, several (their order kept), a
+    /// URL, a NetCDF variable, a vector file, and paths holding the separator and the escape.
+    #[test]
+    fn recent_files_round_trip() {
+        let bm = crate::basemap::BasemapUi::default();
+        let s = Settings {
+            recent_files: vec![
+                recent(false, &["C:\\data\\a.tif"]),
+                recent(false, &["C:\\data\\2020.tif", "C:\\data\\2019.tif", "C:\\data\\2021.tif"]),
+                recent(false, &["https://example.org/cog/b04.tif?x=1&y=2"]),
+                recent(false, &["NETCDF:\"C:\\data\\t.nc\":tas"]),
+                recent(true, &["C:\\data\\fields.gpkg"]),
+                recent(false, &["/data/we|ird%20/n\u{e3}o.tif"]),
+            ],
+            ..Settings::default()
+        };
+        let text = to_ini(&s, &bm);
+        assert!(text.contains("RecentFile=r|C:\\data\\a.tif\n"));
+        assert!(text.contains("RecentFile=v|C:\\data\\fields.gpkg\n"));
+        assert!(text.contains("RecentFile=r|/data/we%7Cird%2520/n\u{e3}o.tif\n"));
+        let (s2, _) = parse(&text);
+        assert_eq!(s2.recent_files, s.recent_files);
+        // broken lines are left out
+        let (s3, _) = parse("[Janus][Settings]\nRecentFile=\nRecentFile=x|a\nRecentFile=r|\nRecentFile=r|ok\n");
+        assert_eq!(s3.recent_files, vec![recent(false, &["ok"])]);
+    }
+
+    /// At most ten, the newest first; the same inputs again (in any order) move to the top instead of repeating.
+    #[test]
+    fn recent_files_limit_and_dedupe() {
+        let mut s = Settings::default();
+        for i in 0..12 {
+            s.remember_recent(recent(false, &[&format!("f{i}.tif")]));
+        }
+        assert_eq!(s.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(s.recent_files[0], recent(false, &["f11.tif"]));
+        assert_eq!(s.recent_files[9], recent(false, &["f2.tif"]));
+        s.remember_recent(recent(false, &["f5.tif"]));
+        assert_eq!(s.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(s.recent_files[0], recent(false, &["f5.tif"]));
+        assert_eq!(s.recent_files.iter().filter(|e| e.inputs[0] == "f5.tif").count(), 1);
+        // a series' files in another order are the same entry, now in the new order; a vector file is not a raster
+        s.remember_recent(recent(false, &["b.tif", "a.tif"]));
+        s.remember_recent(recent(false, &["a.tif", "b.tif"]));
+        assert_eq!(s.recent_files[0], recent(false, &["a.tif", "b.tif"]));
+        assert_eq!(s.recent_files.iter().filter(|e| e.inputs.len() == 2).count(), 1);
+        s.remember_recent(recent(true, &["a.tif", "b.tif"]));
+        assert_eq!(s.recent_files.iter().filter(|e| e.inputs.len() == 2).count(), 2);
+        // a file with more than ten lines is cut when read
+        let many: String = (0..15).map(|i| format!("RecentFile=r|g{i}\n")).collect();
+        let (s2, _) = parse(&format!("[Janus][Settings]\n{many}"));
+        assert_eq!(s2.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(s2.recent_files[0], recent(false, &["g0"]));
     }
 
     /// The C++'s settings are read as written, and written back the same.

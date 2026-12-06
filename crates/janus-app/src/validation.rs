@@ -1186,7 +1186,7 @@ impl State {
         if self.opening.is_none() && !self.layers.is_empty() && !self.val.to_open.is_empty() {
             let f = self.val.to_open.pop_front().unwrap();
             self.zeit.keep_active = Some(self.active);
-            self.open_inputs(vec![f], true, ctx);
+            self.open_output(f, ctx);
         }
         // the strata layers named as such
         for l in &mut self.layers {

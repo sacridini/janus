@@ -160,7 +160,7 @@ impl State {
         match write_canvas(b, &self.vectors[li].data.crs_wkt, self.canvas_count) {
             Ok(path) => {
                 self.view_enter = Some(ViewBack { vector: self.vectors[li].id, series, pins, roi, transect });
-                self.open_inputs(vec![path], true, ctx);
+                self.open_output(path, ctx);
             }
             Err(e) => self.error_popup = Some(format!("could not make a map in the layer's CRS: {e}")),
         }
@@ -360,7 +360,7 @@ impl State {
         match write_canvas(b, &first.crs_wkt, self.canvas_count) {
             Ok(path) => {
                 self.basemap.ui.on = self.basemap.ui.source != "none";
-                self.open_inputs(vec![path], true, ctx);
+                self.open_output(path, ctx);
             }
             Err(e) => self.error_popup = Some(format!("could not make a map for the vector layers: {e}")),
         }

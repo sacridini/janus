@@ -177,6 +177,8 @@ pub struct ExtractUi {
 #[derive(Default)]
 pub struct VectorLoads {
     pending: Vec<Receiver<Result<Vec<VectorData>, String>>>,
+    /// the files the user opened, kept in File > Open recent once read
+    recent: Vec<String>,
 }
 
 impl VectorLoads {
@@ -246,9 +248,16 @@ impl State {
         let (vec, rest): (Vec<String>, Vec<String>) =
             inputs.into_iter().partition(|p| is_vector_path(p) && !std::path::Path::new(p).is_dir());
         if !vec.is_empty() {
-            self.add_vector_files(vec, ctx);
+            self.add_vector_files_recent(vec, ctx);
         }
         rest
+    }
+
+    /// The same, for files the user opened: each is kept in File > Open recent once it has been read.
+    pub fn add_vector_files_recent(&mut self, paths: Vec<String>, ctx: &egui::Context) {
+        let files = paths.iter().filter(|p| !janus_validation::is_project(p));
+        self.vector_loads.recent.extend(files.cloned());
+        self.add_vector_files(paths, ctx);
     }
 
     pub fn add_vector_files(&mut self, paths: Vec<String>, ctx: &egui::Context) {
@@ -381,6 +390,10 @@ impl State {
             };
             let several = layers.len() > 1;
             for d in layers {
+                if let Some(at) = self.vector_loads.recent.iter().position(|p| *p == d.path) {
+                    self.vector_loads.recent.remove(at);
+                    self.remember_recent(true, std::slice::from_ref(&d.path));
+                }
                 let id = self.next_vector_id;
                 self.next_vector_id += 1;
                 let file = std::path::Path::new(&d.path);

@@ -83,6 +83,7 @@ mod properties;
 mod provenance;
 mod python;
 mod rasterize_ui;
+mod recent;
 mod regularize_ui;
 mod roi;
 mod roi_edit;

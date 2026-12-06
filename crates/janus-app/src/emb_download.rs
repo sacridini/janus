@@ -302,7 +302,7 @@ impl State {
                     let add = !self.layers.is_empty();
                     self.opening = Some(crate::session::Opening::start_with(vec![folder], add, sel, ctx));
                 }
-                None => self.open_inputs(vec![folder], true, ctx),
+                None => self.open_output(folder, ctx),
             }
             if let Some(o) = self.opening.as_mut() {
                 o.name = name;

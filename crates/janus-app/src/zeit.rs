@@ -2897,7 +2897,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
                     let add = !self.layers.is_empty();
                     self.opening = Some(crate::session::Opening::start_with(vec![path], add, sel, ctx));
                 }
-                None => self.open_inputs(vec![path], true, ctx),
+                None => self.open_output(path, ctx),
             }
         }
     }

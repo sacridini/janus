@@ -22,6 +22,8 @@ pub struct Opening {
     pub name: Option<String>,
     /// what the layer is given once open (a split's or a detach's group and colours)
     pub after: crate::split::AfterOpen,
+    /// kept in File > Open recent once it is open (what the user opened, not what a tool made)
+    pub recent: bool,
     pub started: Instant,
     rx: Receiver<crate::open::OpenResult>,
 }
@@ -42,7 +44,16 @@ impl Opening {
                 ctx.request_repaint();
             })
             .expect("thread");
-        Opening { inputs, add, replace: None, name: None, after: Default::default(), started: Instant::now(), rx }
+        Opening {
+            inputs,
+            add,
+            replace: None,
+            name: None,
+            after: Default::default(),
+            recent: false,
+            started: Instant::now(),
+            rx,
+        }
     }
 
     pub fn poll(&self) -> Option<crate::open::OpenResult> {
