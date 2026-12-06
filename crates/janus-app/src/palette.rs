@@ -306,16 +306,22 @@ impl State {
         let mut add = |cmd: Cmd, cat: &str, label: &str, keys: &'static str, disabled: Option<String>| {
             out.push(Command { cmd, label: label.into(), category: cat.into(), keys, detail: String::new(), disabled });
         };
-        add(Cmd::Calculator, "Tools", "Raster calculator...", "",blocked.clone());
+        add(Cmd::Calculator, "Tools", "Raster calculator...", "", blocked.clone());
         // Janus' own preparations, in Tools > Data preparation as Zeit's
         let prep = format!("Tools > {}", janus_zeit::DATA_PREPARATION);
-        add(Cmd::Regularize, &prep, "Regularize series...", "",blocked.clone());
-        add(Cmd::Speckle, &prep, "Speckle filter...", "radar Sentinel-1 Lee Quegan",blocked.clone());
-        add(Cmd::Harmonize, &prep, "Harmonize sensors...", "Landsat Sentinel-2 HLS bandpass",blocked.clone());
-        add(Cmd::Warp, &prep, "Reproject, resample, clip...", "",blocked.clone());
+        add(Cmd::Regularize, &prep, "Regularize series...", "", blocked.clone());
+        add(Cmd::Speckle, &prep, "Speckle filter...", "radar Sentinel-1 Lee Quegan", blocked.clone());
+        add(Cmd::Harmonize, &prep, "Harmonize sensors...", "Landsat Sentinel-2 HLS bandpass", blocked.clone());
+        add(Cmd::Warp, &prep, "Reproject, resample, clip...", "", blocked.clone());
         add(Cmd::BuildSeries, "File", "Build series...", "", None);
         add(Cmd::BuildVrt, "File", "Build VRT...", "mosaic stack gdalbuildvrt", None);
-        add(Cmd::SaveSeries, "File", "Save series as...", "", blocked.clone().or_else(|| need(self.session.is_some(), "no series open")));
+        add(
+            Cmd::SaveSeries,
+            "File",
+            "Save series as...",
+            "",
+            blocked.clone().or_else(|| need(self.session.is_some(), "no series open")),
+        );
         add(
             Cmd::DeepLearning,
             &format!("Tools > {}", janus_zeit::CLASSIFICATION),
