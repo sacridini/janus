@@ -99,7 +99,8 @@ fn degrees(v: &[f64]) -> Result<f64, String> {
 }
 
 /// A place as typed: `-23.55, -46.63` (latitude, longitude; longitude first if the first is past 90),
-/// `23°33'S 46°38'W`, `23 33 S 46 38 W`, `23S 333000 7394000` (UTM: zone and hemisphere, or a latitude band C-X),
+/// `23°33'S 46°38'W`, `23 33 S 46 38 W`, `23S 333000 7394000` (UTM: zone and hemisphere, or a latitude band C-X; a
+/// lone N or S is the hemisphere, as Copy coordinate writes it), `23K LP 33000 94000` (MGRS),
 /// `EPSG:4326 -46.63 -23.55`, `512000 7395000` (beyond degrees: the layer's CRS), `px 120 80` (a pixel).
 pub fn parse_place(text: &str) -> Result<Place, String> {
     let t = text.trim();
@@ -129,6 +130,10 @@ pub fn parse_place(text: &str) -> Result<Place, String> {
             [x, y] => Ok(Place::Xy(Some(code), x, y)),
             _ => Err("EPSG:code x y".into()),
         };
+    }
+    // MGRS: "23K LP 33000 94000" (the south-west corner of the cell)
+    if let Some((lon, lat)) = janus_geo::coords::parse_mgrs(t) {
+        return Ok(Place::LonLat(lon, lat));
     }
     // UTM: zone and a letter, easting, northing
     let rest = lower.strip_prefix("utm").unwrap_or(&lower).trim();
@@ -269,6 +274,8 @@ pub struct NavUi {
     /// what the minimap's target holds, and a drag on it
     minimap_key: Option<(u64, u64, [u32; 2])>,
     minimap_drag: bool,
+    /// the point the map's right-click menu was opened on (its Copy coordinate entries)
+    pub coord_click: Option<crate::coord_menu::ClickPoint>,
 }
 
 impl State {
@@ -388,9 +395,7 @@ impl State {
                         ));
                     }
                     Err(_) if self.nav.goto_text.trim().is_empty() => {
-                        ui.weak(
-                            "Latitude, longitude (decimal or ° ' \"), UTM zone + N/S, EPSG:code x y, x y, px col row",
-                        );
+                        ui.weak("Latitude, longitude (decimal or ° ' \"), UTM, MGRS, EPSG:code x y, x y, px col row");
                     }
                     Err(e) => {
                         ui.colored_label(crate::theme::warning(), e);
@@ -725,6 +730,28 @@ mod tests {
         assert_eq!(parse_place("EPSG:3857 -5190000 -2700000"), Ok(Place::Xy(Some(3857), -5190000.0, -2700000.0)));
         assert_eq!(parse_place("512000.5 7395000"), Ok(Place::Xy(None, 512000.5, 7395000.0)));
         assert_eq!(parse_place("px 120 80"), Ok(Place::Pixel(120.0, 80.0)));
+        // the band letters: C to M south, N to X north; a lone N or S is the hemisphere (S is also a band)
+        assert_eq!(parse_place("23K 333000 7394000"), Ok(Place::Xy(Some(32723), 333000.0, 7394000.0)));
+        assert_eq!(parse_place("23M 333000 7394000"), Ok(Place::Xy(Some(32723), 333000.0, 7394000.0)));
+        assert_eq!(parse_place("32V 300000 6700000"), Ok(Place::Xy(Some(32632), 300000.0, 6700000.0)));
+        assert_eq!(parse_place("10N 551000 4180000"), Ok(Place::Xy(Some(32610), 551000.0, 4180000.0)));
+        // MGRS: the south-west corner of the cell, 23K LP 33000 94000 is 333000 E 7394000 N
+        let (lon, lat) = lon_lat("23K LP 33000 94000");
+        let u = janus_geo::coords::to_utm(lon, lat).unwrap();
+        assert!((u.easting - 333_000.0).abs() < 1e-3 && (u.northing - 7_394_000.0).abs() < 1e-3 && !u.north);
+        assert_eq!(lon_lat("23KLP3300094000"), (lon, lat));
+        assert_eq!(lon_lat("23k lp 33 94"), (lon, lat));
+        // what the map's menu copies is read back
+        let (lon, lat) = (-43.123_456, -22.123_456);
+        assert!(near(lon_lat(&janus_geo::coords::format_dd(lon, lat)), (lon, lat)));
+        let dms = lon_lat(&janus_geo::coords::format_dms(lon, lat));
+        assert!((dms.0 - lon).abs() < 2e-5 && (dms.1 - lat).abs() < 2e-5, "{dms:?}");
+        let utm = janus_geo::coords::format_utm(&janus_geo::coords::to_utm(lon, lat).unwrap());
+        let Ok(Place::Xy(Some(code), x, y)) = parse_place(&utm) else { panic!("{utm}") };
+        assert_eq!(code, 32723);
+        let back =
+            janus_geo::coords::from_utm(&janus_geo::coords::Utm { zone: 23, north: false, easting: x, northing: y });
+        assert!((back.0 - lon).abs() < 1e-5 && (back.1 - lat).abs() < 1e-5, "{utm}");
         for bad in ["", "hello", "23", "91N 10E", "10N 20N", "23 70 S 46 W", "61S 1 2"] {
             assert!(parse_place(bad).is_err(), "{bad}: {:?}", parse_place(bad));
         }

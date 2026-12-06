@@ -80,6 +80,9 @@ struct CrsInfo {
     to_lon_lat: Option<gdal::spatial_ref::CoordTransform>,
 }
 
+/// The cursor's coordinates on the map: in the layer's CRS, and in longitude and latitude.
+type LastPoint = ((f64, f64), Option<(f64, f64)>);
+
 #[derive(Default)]
 pub struct StatusUi {
     pub map: MapStatus,
@@ -89,6 +92,8 @@ pub struct StatusUi {
     crs: Option<CrsInfo>,
     /// the GDAL loaded compared with the one built against, once
     gdal_checked: bool,
+    /// the last coordinates the cursor had on the map (in the layer's CRS, in longitude and latitude)
+    last: Option<LastPoint>,
 }
 
 /// The GDAL loaded is not of the version Janus was built against (major.minor): what to say, None if it is (or the
@@ -353,6 +358,10 @@ impl State {
         self.status_crs();
         let fresh = self.status.map.frame + 1 >= self.frame;
         let lon_lat = self.status.map.geo.and_then(|g| self.status_lon_lat(g));
+        if fresh && let Some(geo) = self.status.map.geo {
+            // kept for the menu: the cursor leaves the map on its way to the status bar
+            self.status.last = Some((geo, lon_lat));
+        }
         let sep = |ui: &mut Ui| {
             ui.label(RichText::new("|").color(ui.visuals().weak_text_color().gamma_multiply(0.6)));
         };
@@ -391,6 +400,9 @@ impl State {
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                // a right click anywhere here: the coordinates' format and Copy (under the texts, which take no clicks)
+                let area = ui.interact(ui.max_rect(), ui.id().with("coord_menu"), egui::Sense::click());
+                self.coord_status_menu(&area);
                 let m = &self.status.map;
                 if !fresh || (m.pixel.is_none() && m.geo.is_none()) {
                     if self.session.is_some() {
@@ -407,16 +419,16 @@ impl State {
                     ui.weak(format!("col {x}  row {y}"));
                     sep(ui);
                 }
-                if let Some((gx, gy)) = m.geo {
+                if let Some(geo) = m.geo {
                     let geographic = self.status.crs.as_ref().is_some_and(|c| c.geographic);
-                    if geographic {
-                        ui.weak(format!("lon {gx:.6}  lat {gy:.6}"));
-                    } else {
-                        ui.weak(format!("x {gx:.2}  y {gy:.2}"));
-                        if let Some((lon, lat)) = lon_lat {
+                    let parts = crate::coord_menu::status_parts(self.settings.s.coord_format, geographic, geo, lon_lat);
+                    for (i, (text, tip)) in parts.into_iter().enumerate() {
+                        if i > 0 {
                             sep(ui);
-                            ui.weak(format!("lon {lon:.6}  lat {lat:.6}"))
-                                .on_hover_text("Longitude and latitude (WGS 84)");
+                        }
+                        let r = ui.weak(text);
+                        if !tip.is_empty() {
+                            r.on_hover_text(tip);
                         }
                     }
                 }
@@ -426,6 +438,31 @@ impl State {
                     ui.label(value);
                 }
             });
+        });
+    }
+
+    /// The status bar's coordinates' menu: the format they are written in, and Copy of the last point the cursor had
+    /// on the map in that format.
+    fn coord_status_menu(&mut self, area: &egui::Response) {
+        use crate::settings::CoordFormat;
+        let geographic = self.status.crs.as_ref().is_some_and(|c| c.geographic);
+        area.context_menu(|ui| {
+            ui.weak("Coordinates");
+            for f in CoordFormat::ALL {
+                if ui.selectable_label(self.settings.s.coord_format == f, f.label()).clicked() {
+                    self.settings.s.coord_format = f;
+                    self.settings.changed();
+                    ui.close();
+                }
+            }
+            if let Some((geo, lon_lat)) = self.status.last {
+                ui.separator();
+                let text = crate::coord_menu::status_copy_text(self.settings.s.coord_format, geo, lon_lat, geographic);
+                if ui.button(format!("Copy {text}")).clicked() {
+                    ui.ctx().copy_text(text);
+                    ui.close();
+                }
+            }
         });
     }
 
@@ -449,6 +486,12 @@ impl State {
         let (mut xs, mut ys, mut zs) = ([x], [y], [0.0]);
         c.to_lon_lat.as_ref()?.transform_coords(&mut xs, &mut ys, &mut zs).ok()?;
         xs[0].is_finite().then_some((xs[0], ys[0]))
+    }
+
+    /// Whether the active layer's CRS is geographic (its coordinates are degrees).
+    pub(crate) fn status_geographic(&mut self) -> bool {
+        self.status_crs();
+        self.status.crs.as_ref().is_some_and(|c| c.geographic)
     }
 
     /// The status bar's scale and the ground a screen pixel covers.

@@ -14,6 +14,47 @@ use janus_session::FullResMode;
 use crate::app::State;
 use crate::theme;
 
+/// How the status bar writes the cursor's coordinates (Auto: the layer's CRS and longitude and latitude).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoordFormat {
+    #[default]
+    Auto,
+    Decimal,
+    Dms,
+    Utm,
+    Mgrs,
+}
+
+impl CoordFormat {
+    pub const ALL: [CoordFormat; 5] =
+        [CoordFormat::Auto, CoordFormat::Decimal, CoordFormat::Dms, CoordFormat::Utm, CoordFormat::Mgrs];
+
+    /// The word the settings file keeps.
+    pub fn key(self) -> &'static str {
+        match self {
+            CoordFormat::Auto => "auto",
+            CoordFormat::Decimal => "decimal",
+            CoordFormat::Dms => "dms",
+            CoordFormat::Utm => "utm",
+            CoordFormat::Mgrs => "mgrs",
+        }
+    }
+
+    pub fn from_key(s: &str) -> CoordFormat {
+        CoordFormat::ALL.into_iter().find(|f| f.key().eq_ignore_ascii_case(s.trim())).unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CoordFormat::Auto => "Auto",
+            CoordFormat::Decimal => "Decimal degrees",
+            CoordFormat::Dms => "Degrees, minutes, seconds",
+            CoordFormat::Utm => "UTM",
+            CoordFormat::Mgrs => "MGRS",
+        }
+    }
+}
+
 /// The values kept between sessions.
 #[derive(Clone)]
 pub struct Settings {
@@ -65,6 +106,8 @@ pub struct Settings {
     pub hr_offline: bool,
     /// the Chips panel's band combination (chips.rs's `Combo::key`)
     pub chip_combo: String,
+    /// the status bar's coordinates (coord_menu.rs)
+    pub coord_format: CoordFormat,
 }
 
 impl Settings {
@@ -120,6 +163,7 @@ impl Default for Settings {
             hr_window: crate::highres::DEFAULT_WINDOW,
             hr_offline: false,
             chip_combo: "map".into(),
+            coord_format: CoordFormat::Auto,
         }
     }
 }
@@ -218,6 +262,7 @@ pub fn parse(text: &str) -> (Settings, BasemapSetting) {
             }
             ("janus", "HighResOffline") => s.hr_offline = int() == Some(1),
             ("janus", "ChipCombo") => s.chip_combo = v.trim().to_string(),
+            ("janus", "CoordFormat") => s.coord_format = CoordFormat::from_key(v),
             ("janus", "Style") => {
                 if let Some((name, style)) = v.split_once('\t') {
                     s.styles.push((name.to_string(), style.to_string()));
@@ -318,6 +363,7 @@ pub fn to_ini(s: &Settings, b: &crate::basemap::BasemapUi) -> String {
         i32::from(s.hr_offline),
         s.chip_combo
     );
+    out += &format!("CoordFormat={}\n", s.coord_format.key());
     for (name, style) in &s.styles {
         out += &format!("Style={name}\t{style}\n");
     }
@@ -619,6 +665,19 @@ impl State {
                  (Help > Check for updates installs it).",
             )
             .changed();
+        egui::ComboBox::from_id_salt("coord_format")
+            .width(w)
+            .selected_text(format!("Coordinates: {}", st.s.coord_format.label()))
+            .show_ui(ui, |ui| {
+                for f in CoordFormat::ALL {
+                    changed |= ui.selectable_value(&mut st.s.coord_format, f, f.label()).changed();
+                }
+            })
+            .response
+            .on_hover_text(
+                "How the status bar writes the cursor's coordinates. Auto: the layer's CRS and longitude and\n\
+                 latitude. UTM and MGRS fall back to decimal degrees where there is none (the poles).",
+            );
 
         section(ui, "Processing");
         let cores = logical_cores();
@@ -1080,6 +1139,20 @@ mod tests {
         assert!(s.check_updates);
         let (s4, _) = parse(&to_ini(&Settings { check_updates: false, ..s3 }, &bm));
         assert!(!s4.check_updates);
+    }
+
+    /// The status bar's coordinate format: Auto without the key, and each one written is read back.
+    #[test]
+    fn coord_format_round_trip() {
+        let (old, _) = parse("[Janus][Settings]\nThreads=2\n");
+        assert_eq!(old.coord_format, CoordFormat::Auto);
+        let bm = crate::basemap::BasemapUi::default();
+        for f in CoordFormat::ALL {
+            let text = to_ini(&Settings { coord_format: f, ..Settings::default() }, &bm);
+            assert!(text.contains(&format!("CoordFormat={}\n", f.key())));
+            assert_eq!(parse(&text).0.coord_format, f);
+        }
+        assert_eq!(parse("[Janus][Settings]\nCoordFormat=nonsense\n").0.coord_format, CoordFormat::Auto);
     }
 
     /// The Chips' options: an old file without the keys has the defaults; written, they are read back.

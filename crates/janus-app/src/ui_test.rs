@@ -24,6 +24,8 @@ mod calc_detach_tests;
 mod chart_axis_tests;
 #[path = "ui_test_climate.rs"]
 mod climate_tests;
+#[path = "ui_test_coords.rs"]
+mod coords_check;
 #[path = "ui_test_coregister.rs"]
 mod coreg_test;
 #[path = "ui_test_crash.rs"]
@@ -1102,6 +1104,7 @@ impl State {
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),
+            424 => return self.test_coords(st, t0, ctx),
             _ => {}
         }
         None

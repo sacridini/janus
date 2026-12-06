@@ -92,7 +92,7 @@ impl State {
         self.display.ranges[v].manual = false;
         self.display.ranges[v].invalidate();
         self.map.dirty = true;
-        st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
+        st.stage = 424; // the coordinates' formats (ui_test_coords.rs), then 413
         st.since = Some(Instant::now());
         st.frames = 0;
         None

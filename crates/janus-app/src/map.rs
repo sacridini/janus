@@ -430,13 +430,28 @@ impl State {
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((id, _)) = near {
                 self.remove_pin(id);
-            } else if let Some([x, y]) = pointer
-                && !drawing
-                && let Some((li, i)) = self.vector_feature_at(x, y, 6.0)
-            {
-                // a feature under the cursor: its menu opens (below)
-                self.feature_menu = Some((self.vectors[li].id, i));
-                open_menu = true;
+            } else if !poly_on {
+                // the menu opens (below) on the point clicked: the feature under it, if any, and Copy coordinate
+                let at = src_at(&self.map, p);
+                let inside_at = Some(at)
+                    .filter(|[x, y]| *x >= 0.0 && *y >= 0.0 && *x < w && *y < h)
+                    .map(|[x, y]| (x as usize, y as usize));
+                self.nav.coord_click = Some(self.click_point(at, inside_at));
+                if let Some([x, y]) = pointer
+                    && let Some((li, i)) = self.vector_feature_at(x, y, 6.0)
+                {
+                    self.feature_menu = Some((self.vectors[li].id, i));
+                } else {
+                    self.feature_menu = None;
+                }
+                // nothing to offer (no georeference, off the layer): no menu
+                let empty =
+                    self.nav.coord_click.as_ref().is_none_or(|c| crate::coord_menu::coordinate_entries(c).is_empty());
+                if empty && self.feature_menu.is_none() {
+                    self.nav.coord_click = None;
+                } else {
+                    open_menu = true;
+                }
             }
         }
         self.feature_menu_ui(resp, open_menu);
@@ -455,45 +470,61 @@ impl State {
     /// The right-click menu of a vector feature on a map canvas: it opens at the pointer when `open` and stays open
     /// across frames on the feature remembered in `feature_menu` (not the one under the cursor now).
     fn feature_menu_ui(&mut self, resp: &Response, open: bool) {
-        let Some((id, i)) = self.feature_menu else { return };
-        let Some(li) = self.vector_index(id).filter(|&li| i < self.vectors[li].data.features.len()) else {
-            // the layer or the feature vanished
-            self.feature_menu = None;
-            egui::Popup::close_id(&resp.ctx, egui::Popup::default_response_id(resp));
+        if self.feature_menu.is_none() && self.nav.coord_click.is_none() {
             return;
+        }
+        // the feature the menu is of, if any (a click on empty map has only Copy coordinate)
+        let feature = match self.feature_menu {
+            Some((id, i)) => {
+                let Some(li) = self.vector_index(id).filter(|&li| i < self.vectors[li].data.features.len()) else {
+                    // the layer or the feature vanished
+                    (self.feature_menu, self.nav.coord_click) = (None, None);
+                    egui::Popup::close_id(&resp.ctx, egui::Popup::default_response_id(resp));
+                    return;
+                };
+                Some((id, i, li))
+            }
+            None => None,
         };
         let popup_id = egui::Popup::default_response_id(resp);
         if !open && !egui::Popup::is_id_open(&resp.ctx, popup_id) {
             // another canvas' menu, or closed
             if !egui::Popup::is_any_open(&resp.ctx) {
-                self.feature_menu = None;
+                (self.feature_menu, self.nav.coord_click) = (None, None);
             }
             return;
         }
         let cmd = if open { Some(egui::SetOpenCommand::Bool(true)) } else { None };
-        let (name, fid, kind) = {
+        let head = feature.map(|(_, i, li)| {
             let v = &self.vectors[li];
             (v.name.clone(), v.data.features[i].fid, v.data.features[i].kind)
-        };
+        });
+        let entries = self.nav.coord_click.as_ref().map(crate::coord_menu::coordinate_entries).unwrap_or_default();
         let raster = !self.canvas_active();
         let shown = egui::Popup::menu(resp).open_memory(cmd).at_pointer_fixed().show(|ui| {
-            ui.weak(format!("{name}: feature {fid}"));
-            ui.separator();
-            if ui.button("Show in attribute table").clicked() {
-                self.show_feature_in_table(id, i);
+            if let (Some((id, i, li)), Some((name, fid, kind))) = (feature, head) {
+                ui.weak(format!("{name}: feature {fid}"));
+                ui.separator();
+                if ui.button("Show in attribute table").clicked() {
+                    self.show_feature_in_table(id, i);
+                }
+                if ui.button("Zoom to feature").clicked() {
+                    self.zoom_to_feature(li, i);
+                }
+                if raster && kind == janus_geo::vectors::Kind::Area && ui.button("Use as ROI").clicked() {
+                    self.feature_as_roi(li, i);
+                }
+                if raster && kind == janus_geo::vectors::Kind::Line && ui.button("Follow as transect").clicked() {
+                    self.feature_as_transect(li, i);
+                }
+                if !entries.is_empty() {
+                    ui.separator();
+                }
             }
-            if ui.button("Zoom to feature").clicked() {
-                self.zoom_to_feature(li, i);
-            }
-            if raster && kind == janus_geo::vectors::Kind::Area && ui.button("Use as ROI").clicked() {
-                self.feature_as_roi(li, i);
-            }
-            if raster && kind == janus_geo::vectors::Kind::Line && ui.button("Follow as transect").clicked() {
-                self.feature_as_transect(li, i);
-            }
+            crate::coord_menu::copy_section(ui, &entries);
         });
         if shown.is_none() {
-            self.feature_menu = None;
+            (self.feature_menu, self.nav.coord_click) = (None, None);
         }
     }
 
