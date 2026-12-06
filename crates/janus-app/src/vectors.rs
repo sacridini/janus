@@ -70,6 +70,8 @@ pub struct VectorLayer {
     pub labels: crate::vector_labels::Labels,
     /// its style by attribute: a colour per value or class of a column (vector_style.rs)
     pub vstyle: crate::vector_style::StyleState,
+    /// its features selected (by an expression, a Ctrl + click in the attribute table), drawn in yellow
+    pub selection: crate::vector_select::Selection,
     /// its features by place (the one under the cursor)
     pub pick: Arc<crate::vector_pick::BoxIndex>,
 }
@@ -436,6 +438,7 @@ impl State {
                     attrs: Default::default(),
                     labels: Default::default(),
                     vstyle: Default::default(),
+                    selection: Default::default(),
                     pick: Default::default(),
                 });
             }
@@ -506,36 +509,44 @@ impl State {
                 && self.hover_vector.map(|h| h.0) != Some(li)
                 && interp != Some(li)
                 && picked.map(|p| p.0) != Some(li)
+                && v.selection.is_empty()
             {
                 continue;
             }
-            // many points in view: squares (fewer vertices than discs)
-            let squares = !on_gpu
-                && v.data.points > 2000
-                && v.px
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| v.data.features[*i].kind == Kind::Point && in_view(&v.boxes[*i]))
-                    .count()
-                    > 2000;
+            // many points in view: squares (fewer vertices than discs); on the GPU, only many selected ones
+            let squares = if on_gpu {
+                v.selection.len() > 2000
+            } else {
+                v.data.points > 2000
+                    && v.px
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| v.data.features[*i].kind == Kind::Point && in_view(&v.boxes[*i]))
+                        .count()
+                        > 2000
+            };
             // many lines and polygons in view: their outlines as plain quads in one mesh (ImGui's thin lines are not
             // feathered either; egui's antialiased strokes cost 3x more to tessellate), else antialiased strokes
             let shapes = v.data.lines + v.data.areas;
-            let quads = !on_gpu
-                && shapes > 2000
-                && v.px
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| v.data.features[*i].kind >= Kind::Line && in_view(&v.boxes[*i]))
-                    .count()
-                    > 2000;
+            let quads = if on_gpu {
+                v.selection.len() > 2000
+            } else {
+                shapes > 2000
+                    && v.px
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| v.data.features[*i].kind >= Kind::Line && in_view(&v.boxes[*i]))
+                        .count()
+                        > 2000
+            };
             let mut lines_mesh = egui::Mesh::default();
             // the squares of many points: one mesh, 4 vertices each without an antialiased edge (as ImGui draws a
             // filled rectangle; egui's would tessellate each with a feathered edge)
             let mut squares_mesh = egui::Mesh::default();
             if squares {
-                squares_mesh.reserve_vertices(v.data.points * 8);
-                squares_mesh.reserve_triangles(v.data.points * 4);
+                let n = if on_gpu { v.selection.len() } else { v.data.points };
+                squares_mesh.reserve_vertices(n * 8);
+                squares_mesh.reserve_triangles(n * 4);
             }
             // its GPU levels being made: a lighter budget (each vertex costs 8 in egui's meshes, kept by its
             // renderer at their largest)
@@ -553,6 +564,14 @@ impl State {
             .flatten()
             .filter(|&i| i < v.px.len())
             .collect();
+            // the selected ones in view as well (drawn here for their colour: the cost is theirs alone)
+            let mut hot_ones = hot_ones;
+            if on_gpu {
+                let hot = hot_ones.clone();
+                hot_ones.extend(
+                    v.selection.iter().filter(|&i| i < v.px.len() && !hot.contains(&i) && in_view(&v.boxes[i])),
+                );
+            }
             let features: Box<dyn Iterator<Item = usize>> =
                 if on_gpu { Box::new(hot_ones.into_iter()) } else { Box::new(0..v.px.len()) };
             for i in features {
@@ -568,10 +587,11 @@ impl State {
                 let hot = self.hover_vector == Some((li, i))
                     || (interp == Some(li) && self.labels.current == Some(i))
                     || picked == Some((li, i));
-                if on_gpu && !hot {
+                let sel = !v.selection.is_empty() && v.selection.contains(i);
+                if on_gpu && !hot && !sel {
                     continue;
                 }
-                let col = v.feature_color(i);
+                let col = if sel { crate::vector_select::SELECTED } else { v.feature_color(i) };
                 if f.kind == Kind::Point {
                     for r in parts.iter().filter(|r| r.len() >= 2) {
                         let c = at(r[0], r[1]);
@@ -580,7 +600,13 @@ impl State {
                             squares_mesh.add_colored_rect(Rect::from_center_size(c, vec2(3.0, 3.0)), col);
                             continue;
                         }
-                        let rad = if hot { 6.0 } else { 4.0 };
+                        let rad = if hot {
+                            6.0
+                        } else if sel {
+                            5.0
+                        } else {
+                            4.0
+                        };
                         painter.circle_filled(c, rad + 1.5, dark);
                         painter.circle_filled(c, rad, col);
                         if hot {
@@ -598,7 +624,13 @@ impl State {
                     continue;
                 }
                 let closed = f.kind == Kind::Area;
-                let thick = if hot { 3.0 } else { 1.0 };
+                let thick = if hot {
+                    3.0
+                } else if sel {
+                    2.5
+                } else {
+                    1.0
+                };
                 for r in parts {
                     pts.clear();
                     let n = r.len() / 2;

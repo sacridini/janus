@@ -770,6 +770,7 @@ impl State {
             attrs: Default::default(),
             labels: Default::default(),
             vstyle: Default::default(),
+            selection: Default::default(),
             pick: Default::default(),
         });
         self.val.vector_id = id;
@@ -1149,6 +1150,7 @@ impl State {
                 if let Some(i) = self.vector_index(self.val.vector_id) {
                     let l = &mut self.vectors[i];
                     l.data = data;
+                    l.selection.clear(); // its features changed
                     l.placed_for = 0;
                     l.colors.clear();
                 }

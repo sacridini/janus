@@ -257,7 +257,7 @@ impl State {
                     "[{:5.1} s] vector style by attribute: categorized (a, b, c, no value), graduated by n (equal interval 8, 0, 1 + 1; quantile 3, 3, 3 + 1), single, kept in a style's text and in the project",
                     t0.elapsed().as_secs_f64()
                 );
-                st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
+                st.stage = 429; // select by expression (ui_test_vselect.rs), then 413 (the detached windows)
                 st.since = Some(Instant::now());
                 st.frames = 0;
             }

@@ -488,6 +488,10 @@ pub(crate) enum Act {
     UseVectorCrs(usize),
     BackToSeriesCrs,
     ExportVector(usize),
+    /// a vector layer's selection (vector_select.rs)
+    ZoomSelection(usize),
+    ExportSelected(usize),
+    ClearSelection(usize),
     AttributeTable(u32),
     /// a series' date, a stack's band: shown on the map (the layer made active and visible)
     ShowStep(usize, usize),
@@ -671,6 +675,9 @@ impl State {
                 Act::UseVectorCrs(i) => self.use_vector_crs(i, &ctx),
                 Act::BackToSeriesCrs => self.leave_map_view(&ctx),
                 Act::ExportVector(i) => self.export_vector(i),
+                Act::ZoomSelection(i) => self.zoom_to_selection(i),
+                Act::ExportSelected(i) => self.export_selected(i),
+                Act::ClearSelection(i) => self.clear_selection(i),
                 Act::AttributeTable(id) => self.open_attribute_table(id),
                 Act::ShowStep(i, t) => self.show_step(i, t, &ctx),
                 Act::HideLayer(i) => {
@@ -1086,6 +1093,24 @@ impl State {
                 if ui.add_enabled(!v.px.is_empty(), egui::Button::new("Zoom to it")).clicked() {
                     acts.push(Act::ZoomVector(li));
                     ui.close();
+                }
+                if !v.selection.is_empty() {
+                    ui.separator();
+                    ui.weak(format!("{} features selected", v.selection.len()));
+                    if ui.add_enabled(!v.px.is_empty(), egui::Button::new("Zoom to selection")).clicked() {
+                        acts.push(Act::ZoomSelection(li));
+                        ui.close();
+                    }
+                    if ui.button("Export selected...").on_hover_text("GeoPackage, GeoJSON, Shapefile or CSV").clicked()
+                    {
+                        acts.push(Act::ExportSelected(li));
+                        ui.close();
+                    }
+                    if ui.button("Clear selection").clicked() {
+                        acts.push(Act::ClearSelection(li));
+                        ui.close();
+                    }
+                    ui.separator();
                 }
                 if ui
                     .button("Properties...")

@@ -130,6 +130,7 @@ mod values;
 mod vector_gpu;
 mod vector_labels;
 mod vector_pick;
+mod vector_select;
 mod vector_style;
 mod vectors;
 mod views;

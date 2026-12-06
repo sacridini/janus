@@ -1,6 +1,7 @@
 //! Janus: layers in other CRSs on the map, the web basemap under it and plane geometry (src/reproject.cpp,
 //! src/basemap.cpp, src/geom.cpp).
 
+pub mod attr_expr;
 pub mod basemap;
 pub mod coords;
 pub mod measure;

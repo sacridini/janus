@@ -689,6 +689,25 @@ pub fn write_vector_table(
     extra_names: &[String],
     extra: &dyn Fn(usize, usize) -> String,
 ) -> Result<(), String> {
+    write_table(path, v, None, extra_names, extra)
+}
+
+/// The features `keep` marks (by index, as many entries as features) written as `write_vector_table` does.
+pub fn write_vector_subset(path: &str, v: &VectorData, keep: &[bool]) -> Result<(), String> {
+    if keep.len() != v.features.len() {
+        return Err("the selection does not match the layer's features".into());
+    }
+    write_table(path, v, Some(keep), &[], &|_, _| String::new())
+}
+
+fn write_table(
+    path: &str,
+    v: &VectorData,
+    keep: Option<&[bool]>,
+    extra_names: &[String],
+    extra: &dyn Fn(usize, usize) -> String,
+) -> Result<(), String> {
+    let kept = |i: usize| keep.is_none_or(|k| k[i]);
     let ext = lower_ext(path);
     let tmp = format!("{path}.part{ext}"); // OGR picks the format by extension: keep it last
     let _ = std::fs::remove_file(&tmp);
@@ -707,7 +726,7 @@ pub fn write_vector_table(
             out += &format!(",{}", csv_field(n));
         }
         out.push('\n');
-        for (i, f) in v.features.iter().enumerate() {
+        for (i, f) in v.features.iter().enumerate().filter(|(i, _)| kept(*i)) {
             out += &f.fid.to_string();
             for s in values(i) {
                 out += &format!(",{}", csv_field(s));
@@ -726,7 +745,7 @@ pub fn write_vector_table(
             return Err(format!("cannot write {tmp}: {e}"));
         }
     } else {
-        write_ogr(&tmp, &ext, path, v, extra_names, extra)?;
+        write_ogr(&tmp, &ext, path, v, keep, extra_names, extra)?;
     }
     if ext == ".shp" {
         // a Shapefile is several files: each one renamed
@@ -755,6 +774,7 @@ fn write_ogr(
     ext: &str,
     path: &str,
     v: &VectorData,
+    keep: Option<&[bool]>,
     extra_names: &[String],
     extra: &dyn Fn(usize, usize) -> String,
 ) -> Result<(), String> {
@@ -824,7 +844,7 @@ fn write_ogr(
             if sf.is_null() {
                 break;
             }
-            if i < v.features.len() {
+            if i < v.features.len() && keep.is_none_or(|k| k[i]) {
                 // the rows in the order they were read
                 let df = gdal_sys::OGR_F_Create(gdal_sys::OGR_L_GetLayerDefn(dl));
                 gdal_sys::OGR_F_SetFrom(df, sf, 1);
@@ -922,6 +942,20 @@ mod tests {
         assert_eq!(back.features.len(), 3);
         assert_eq!(back.features[0].values[2], "forest");
         assert_eq!(back.features[1].parts.len(), 2);
+        // a subset: the features marked, in both writers
+        let keep = [false, true, true];
+        assert!(write_vector_subset(out.to_str().unwrap(), v, &keep[..2]).is_err());
+        write_vector_subset(out.to_str().unwrap(), v, &keep).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.lines().nth(1).unwrap().contains(",102,") && text.lines().nth(2).unwrap().contains(",103,"));
+        let sub = d.join("subset.gpkg");
+        write_vector_subset(sub.to_str().unwrap(), v, &keep).unwrap();
+        let back = &load_vector_file(sub.to_str().unwrap(), 1_000_000).unwrap()[0];
+        assert_eq!(back.features.len(), 2);
+        assert_eq!(back.features[0].values[0], "102");
+        assert_eq!(back.features[1].values[0], "103");
+        assert_eq!(back.features[0].parts.len(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 

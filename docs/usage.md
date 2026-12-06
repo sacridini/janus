@@ -1772,6 +1772,22 @@ read as longitude and latitude).
   (a text in any field), a click on a column's header sorts by it (numbers as
   numbers; again: descending, then as read), a click on a row highlights its
   feature on the map, a double click zooms to it.
+- **Select by expression** (the field at the top of the attribute table, or
+  the palette's *Select by expression...*): a SQL-like condition on the fields
+  selects the features where it holds, drawn in yellow on the map and tinted
+  in the table. *Select* replaces the selection (`Enter` too), *Add* joins to
+  it, *Clear* empties it; `Ctrl` + click on a row toggles that feature, a plain
+  click still picks one. *Selected only* shows just those rows. A layer's menu
+  (and the table) then offers *Zoom to selection*, *Export selected...*
+  (GeoPackage, GeoJSON, Shapefile or CSV) and *Clear selection*. Syntax: fields
+  by name (`"double quotes"` for spaces; `$fid` is the feature id), numbers,
+  `'text'`, `NULL`, `TRUE`, `FALSE`; `= != <> < <= > >=`, `AND OR NOT` and
+  parentheses, `+ - * /`, `LIKE` (case-sensitive) and `ILIKE` with `%` and
+  `_`, `IN (a, b)`, `BETWEEN a AND b`, `IS [NOT] NULL`. An empty value is
+  NULL and a comparison with it selects nothing (use `IS NULL`); a field is
+  compared with a number as a number, with a text as text. For example
+  `area > 10 and use = 'pasture'` or `kind IN ('b', 'c') or n is null`. A
+  mistake is shown with its place and the selection stays as it was.
 - **A feature's menu**: right click a feature on the map (a pin under the
   cursor is removed instead, as before) → *Show in attribute table* (the
   table opened on its layer, its row picked, scrolled to and highlighted on

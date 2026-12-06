@@ -199,8 +199,18 @@ impl VectorLayer {
     }
 }
 
-/// What the rows shown were made of: the layer, its table, the filter, the sort.
-type RowsKey = (u32, usize, String, Option<(usize, bool)>);
+/// What the rows shown were made of: the layer, its table, the filter, the sort, the selection when only it is shown.
+type RowsKey = (u32, usize, String, Option<(usize, bool)>, Option<u64>);
+
+/// What the selection's buttons asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum SelectAct {
+    Select,
+    Add,
+    Clear,
+    Zoom,
+    Export,
+}
 
 /// The Attribute table panel's state.
 #[derive(Default)]
@@ -211,6 +221,13 @@ pub struct AttributeTableUi {
     pub picked: Option<usize>,
     /// the panel brought to the front (asked from a layer's menu)
     pub focus: bool,
+    /// the expression field given the keyboard at the next frame (the palette's Select by expression)
+    pub focus_expression: bool,
+    /// the expression to select by, and why the last one was refused
+    pub expr: String,
+    pub expr_error: Option<janus_geo::attr_expr::ParseError>,
+    /// only the selected features' rows
+    pub selected_only: bool,
     filter: String,
     /// the column sorted by (0: the FID, k + 1: field k), descending
     sort: Option<(usize, bool)>,
@@ -221,21 +238,29 @@ pub struct AttributeTableUi {
     scroll_to: bool,
 }
 
+impl AttributeTableUi {
+    /// The rows shown as of the last frame the table was drawn, by feature index (the self-test reads them).
+    pub(crate) fn shown_rows(&self) -> &[usize] {
+        &self.rows
+    }
+}
+
 /// `needle` (lower case ASCII) in `hay`, ignoring the case of ASCII letters.
 fn contains_ignore_case(hay: &str, needle: &[u8]) -> bool {
     needle.is_empty() || hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// Layer v's rows that hold `filter` in a field, sorted by `sort` (numbers as numbers when every value of the column
-/// is one; empty values last).
-fn rows_of(v: &VectorLayer, filter: &str, sort: Option<(usize, bool)>) -> Vec<usize> {
+/// Layer v's rows that hold `filter` in a field (only the selected features' when `only`), sorted by `sort` (numbers
+/// as numbers when every value of the column is one; empty values last).
+fn rows_of(v: &VectorLayer, filter: &str, sort: Option<(usize, bool)>, only: bool) -> Vec<usize> {
     let n = v.data.features.len();
     let needle = filter.trim().to_ascii_lowercase();
     let mut rows: Vec<usize> = (0..n)
         .filter(|&i| {
-            needle.is_empty()
-                || contains_ignore_case(&v.data.features[i].fid.to_string(), needle.as_bytes())
-                || v.row(i).is_some_and(|r| r.iter().any(|s| contains_ignore_case(s, needle.as_bytes())))
+            (!only || v.selection.contains(i))
+                && (needle.is_empty()
+                    || contains_ignore_case(&v.data.features[i].fid.to_string(), needle.as_bytes())
+                    || v.row(i).is_some_and(|r| r.iter().any(|s| contains_ignore_case(s, needle.as_bytes()))))
         })
         .collect();
     let Some((col, desc)) = sort else { return rows };
@@ -382,7 +407,7 @@ impl State {
                 .show_ui(ui, |ui| {
                     for v in &self.vectors {
                         if ui.selectable_value(&mut at.layer, v.id, &v.name).changed() {
-                            at.picked = None;
+                            (at.picked, at.expr_error) = (None, None);
                         }
                     }
                 });
@@ -426,13 +451,73 @@ impl State {
                 at.filter.clear();
             }
         });
+        // select by expression: the field, Select (replaces), Add, Clear; then the count, the rows to show and what
+        // the selection can be made into
+        let (mut act, mut toggle) = (None, None);
+        let selected = v.selection.len();
+        ui.horizontal_wrapped(|ui| {
+            let w = crate::fit::scaled(ui, 300.0).min(ui.available_width());
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(&mut at.expr)
+                        .hint_text("Select by expression: area > 10 and use = 'pasture'")
+                        .desired_width(w),
+                )
+                .on_hover_text(
+                    "Fields by name (\"double quotes\" for spaces), $fid, numbers, 'text', NULL, TRUE, FALSE\n\
+                     = != < <= > >=   AND OR NOT ( )   + - * /\n\
+                     LIKE / ILIKE with % and _   IN (a, b)   BETWEEN a AND b   IS [NOT] NULL\n\
+                     An empty value is NULL: a comparison with it selects nothing.",
+                );
+            if std::mem::take(&mut at.focus_expression) {
+                field.request_focus();
+            }
+            let typed = !at.expr.trim().is_empty();
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui
+                .add_enabled(typed, egui::Button::new("Select"))
+                .on_hover_text("The features where it holds replace the selection (Enter)")
+                .clicked()
+                || (enter && typed)
+            {
+                act = Some(SelectAct::Select);
+            }
+            if ui
+                .add_enabled(typed, egui::Button::new("Add"))
+                .on_hover_text("The features where it holds join the selection")
+                .clicked()
+            {
+                act = Some(SelectAct::Add);
+            }
+            if ui.add_enabled(selected > 0, egui::Button::new("Clear")).on_hover_text("Nothing selected").clicked() {
+                act = Some(SelectAct::Clear);
+            }
+        });
+        if let Some(e) = &at.expr_error {
+            ui.colored_label(theme::warning(), e.to_string());
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!("{selected} of {n} selected"))
+                .on_hover_text("Ctrl + click on a row: select or deselect it");
+            ui.checkbox(&mut at.selected_only, "Selected only");
+            if ui.add_enabled(selected > 0 && !v.px.is_empty(), egui::Button::new("Zoom to selection")).clicked() {
+                act = Some(SelectAct::Zoom);
+            }
+            if ui
+                .add_enabled(selected > 0, egui::Button::new("Export selected..."))
+                .on_hover_text("GeoPackage, GeoJSON, Shapefile or CSV")
+                .clicked()
+            {
+                act = Some(SelectAct::Export);
+            }
+        });
         let table_id = v.table().map_or(0, |t| Arc::as_ptr(&t) as usize);
-        let key = (v.id, table_id, at.filter.clone(), at.sort);
+        let key = (v.id, table_id, at.filter.clone(), at.sort, at.selected_only.then_some(v.selection.generation));
         if at.rows_for.as_ref() != Some(&key) {
-            at.rows = rows_of(v, &at.filter, at.sort);
+            at.rows = rows_of(v, &at.filter, at.sort, at.selected_only);
             at.rows_for = Some(key);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if at.rows.len() == n {
                 ui.weak(format!("{n} rows"));
             } else {
@@ -485,28 +570,57 @@ impl State {
                 body.rows(row_h, at.rows.len(), |mut row| {
                     let i = at.rows[row.index()];
                     row.set_selected(at.picked == Some(i));
+                    // the selected rows tinted yellow, as they are on the map
+                    let tint = |ui: &mut Ui| {
+                        if v.selection.contains(i) {
+                            let r = ui.max_rect().expand2(ui.spacing().item_spacing * 0.5);
+                            ui.painter().rect_filled(r, 0.0, crate::vector_select::TINT);
+                        }
+                    };
                     row.col(|ui| {
+                        tint(ui);
                         ui.label(v.data.features[i].fid.to_string());
                     });
                     let values = v.row(i).unwrap_or_default();
                     for k in 0..fields.len() {
                         row.col(|ui| {
+                            tint(ui);
                             crate::fit::truncated(ui, egui::Label::new(values.get(k).map_or("", String::as_str)));
                         });
                     }
                     let r = row.response();
+                    // Ctrl + click selects or deselects the row; a plain click picks it (one at a time)
+                    let ctrl = r.ctx.input(|i| i.modifiers.command);
                     if r.clicked() {
-                        at.picked = if at.picked == Some(i) { None } else { Some(i) };
+                        if ctrl {
+                            toggle = Some(i);
+                        } else {
+                            at.picked = if at.picked == Some(i) { None } else { Some(i) };
+                        }
                     }
-                    if r.double_clicked() {
+                    if r.double_clicked() && !ctrl {
                         at.picked = Some(i);
                         zoom = Some(i);
                     }
                 });
             });
         });
+        if let Some(i) = toggle {
+            self.vectors[li].selection.toggle(i);
+            self.map.dirty = true;
+        }
         if let Some(i) = zoom {
             self.zoom_to_feature(li, i);
+        }
+        match act {
+            Some(a @ (SelectAct::Select | SelectAct::Add)) => {
+                let src = self.attr_table.expr.clone();
+                self.attr_table.expr_error = self.select_by_expression(li, &src, a == SelectAct::Add).err();
+            }
+            Some(SelectAct::Clear) => self.clear_selection(li),
+            Some(SelectAct::Zoom) => self.zoom_to_selection(li),
+            Some(SelectAct::Export) => self.export_selected(li),
+            None => {}
         }
     }
 }

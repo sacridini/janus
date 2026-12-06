@@ -56,6 +56,7 @@ pub(crate) enum Cmd {
     Embeddings,
     Interpretation,
     AttributeTable,
+    SelectByExpression,
     Exports,
     Performance,
     ResetLayout,
@@ -286,6 +287,13 @@ impl State {
             "Attribute table",
             "",
             need(!self.vectors.is_empty(), "no vector layer is open"),
+        );
+        add(
+            Cmd::SelectByExpression,
+            "View",
+            "Select by expression...",
+            "",
+            need(!self.vectors.is_empty(), "open a vector layer first"),
         );
         add(Cmd::Exports, "View", "Exports", "Ctrl+J", None);
         add(Cmd::Performance, "View", "Performance panel", "", None);
@@ -767,6 +775,7 @@ impl State {
             Cmd::Embeddings => self.show_embeddings = !self.show_embeddings,
             Cmd::Interpretation => self.labels.show = !self.labels.show,
             Cmd::AttributeTable => self.attr_table.show = !self.attr_table.show,
+            Cmd::SelectByExpression => self.open_select_by_expression(),
             Cmd::Exports => self.show_exports = !self.show_exports,
             Cmd::Performance => ask.toggle_performance = true,
             Cmd::ResetLayout => ask.reset_layout = true,
