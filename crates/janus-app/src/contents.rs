@@ -457,6 +457,10 @@ pub(crate) enum Act {
     ExtractVector(u32),
     Interpret(u32),
     ZoomVector(usize),
+    /// the properties window (properties.rs): of a series (its place), a map a run made (its place), a vector layer
+    PropertiesSeries(usize),
+    PropertiesResult(usize),
+    PropertiesVector(usize),
     /// the map drawn in a vector layer's CRS, and back to the series' (canvas_layer.rs)
     UseVectorCrs(usize),
     BackToSeriesCrs,
@@ -637,6 +641,9 @@ impl State {
                 Act::ExtractVector(id) => self.open_extract(id),
                 Act::Interpret(id) => self.start_interpretation(id),
                 Act::ZoomVector(i) => self.zoom_to_vector(i),
+                Act::PropertiesSeries(i) => self.open_properties_series(i, &ctx),
+                Act::PropertiesResult(k) => self.open_properties_result(k, &ctx),
+                Act::PropertiesVector(i) => self.open_properties_vector(i, &ctx),
                 Act::UseVectorCrs(i) => self.use_vector_crs(i, &ctx),
                 Act::BackToSeriesCrs => self.leave_map_view(&ctx),
                 Act::ExportVector(i) => self.export_vector(i),
@@ -1037,6 +1044,14 @@ impl State {
                     acts.push(Act::ZoomVector(li));
                     ui.close();
                 }
+                if ui
+                    .button("Properties...")
+                    .on_hover_text("The file, its CRS, extent and fields, as ogrinfo says")
+                    .clicked()
+                {
+                    acts.push(Act::PropertiesVector(li));
+                    ui.close();
+                }
                 let crs_item = ui
                     .add_enabled(crs_blocked.is_none(), egui::Button::new("Use this layer's CRS for the map"))
                     .on_hover_text(match crs_blocked {
@@ -1189,6 +1204,14 @@ impl State {
                 }
                 if ui.button("Zoom to it").clicked() {
                     acts.push(Act::Fit(i));
+                    ui.close();
+                }
+                if ui
+                    .button("Properties...")
+                    .on_hover_text("The file, grid, CRS, bands and metadata, as gdalinfo says")
+                    .clicked()
+                {
+                    acts.push(Act::PropertiesSeries(i));
                     ui.close();
                 }
                 if ui.add(egui::Slider::new(&mut l.opacity, 0.0..=1.0).text("opacity").fixed_decimals(2)).changed() {
@@ -1507,6 +1530,10 @@ impl State {
                 move_menu(ui, place, acts);
                 group_items(ui, me, &extra, acts);
                 ui.separator();
+                if ui.button("Properties...").on_hover_text("Its file when saved, else its grid").clicked() {
+                    acts.push(Act::PropertiesResult(k));
+                    ui.close();
+                }
                 if ui.button("Save as GeoTIFF...").clicked() {
                     acts.push(Act::SaveResult(k));
                     ui.close();

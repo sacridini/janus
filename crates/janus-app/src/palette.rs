@@ -42,6 +42,7 @@ pub(crate) enum Cmd {
     Swipe,
     Transect,
     Measure,
+    LayerProperties,
     ClearTransect,
     RoiPolygon,
     EditRoi,
@@ -257,6 +258,7 @@ impl State {
         }
         add(Cmd::Transect, "View", "Draw transect", "T", series_only.clone());
         add(Cmd::Measure, "View", "Measure distance and area", "U", series.clone());
+        add(Cmd::LayerProperties, "Layers", "Layer properties", "", self.properties_blocked());
         add(Cmd::ClearTransect, "View", "Clear transect", "", need(self.transect.on, "there is no transect"));
         add(Cmd::RoiPolygon, "View", "Draw ROI polygon", "R", series_only.clone());
         let roi = need(self.series.roi_rect.is_some(), "there is no ROI");
@@ -730,6 +732,7 @@ impl State {
                 let on = !self.measure.on;
                 self.set_measure(on);
             }
+            Cmd::LayerProperties => self.open_properties_active(ctx),
             Cmd::ClearTransect => self.clear_transect(),
             Cmd::RoiPolygon => {
                 if !self.series.poly.on {

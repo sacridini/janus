@@ -78,6 +78,7 @@ mod platform;
 mod polygonize_ui;
 mod profiles_ui;
 mod project;
+mod properties;
 mod provenance;
 mod python;
 mod rasterize_ui;

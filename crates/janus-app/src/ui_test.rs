@@ -38,12 +38,14 @@ mod figures;
 mod fullres;
 #[path = "ui_test_interface.rs"]
 mod interface;
-#[path = "ui_test_menus.rs"]
-mod menus;
 #[path = "ui_test_measure.rs"]
 mod measure_ruler;
+#[path = "ui_test_menus.rs"]
+mod menus;
 #[path = "ui_test_misc.rs"]
 mod misc;
+#[path = "ui_test_properties.rs"]
+mod properties_check;
 #[path = "ui_test_roi.rs"]
 mod roi;
 #[path = "ui_test_scripts.rs"]
@@ -1096,6 +1098,7 @@ impl State {
             410..=412 | 420 => return self.test_menus(st, t0, ctx),
             413..=419 => return self.test_detach_geom(st, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
+            422 => return self.test_properties(st, t0, ctx),
             _ => {}
         }
         None

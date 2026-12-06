@@ -126,7 +126,7 @@ impl State {
                 self.roi_edit.test_pointer = false;
                 self.roi_edit.events.clear();
                 *AT.lock().unwrap() = (0, 0, 0);
-                st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
+                st.stage = 422; // the layer properties (422), the detached windows' geometry (413-419), then 299
                 st.since = Some(Instant::now());
                 st.frames = 0;
             }

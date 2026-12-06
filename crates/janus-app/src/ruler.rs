@@ -135,7 +135,8 @@ impl State {
         let id = self.session.as_ref().map(|s| s.info.id);
         if self.measure.cube != id {
             let m = &mut self.measure;
-            (m.vertices, m.done, m.live, m.live_on, m.key, m.result) = (Vec::new(), false, None, None, Vec::new(), None);
+            (m.vertices, m.done, m.live, m.live_on, m.key, m.result) =
+                (Vec::new(), false, None, None, Vec::new(), None);
             m.cube = id;
         }
     }
@@ -258,11 +259,7 @@ impl State {
                 // a click after the end begins another measurement
                 (self.measure.vertices, self.measure.done) = (Vec::new(), false);
             }
-            let near_last = self
-                .measure
-                .vertices
-                .last()
-                .is_some_and(|l| (p[0] - l[0]).hypot(p[1] - l[1]) * k <= 4.0);
+            let near_last = self.measure.vertices.last().is_some_and(|l| (p[0] - l[0]).hypot(p[1] - l[1]) * k <= 4.0);
             if !self.measure.vertices.is_empty() && (resp.double_clicked() || near_last) {
                 self.finish_measure();
             } else {
@@ -292,7 +289,8 @@ impl State {
             let mut tris: Vec<u32> = Vec::new();
             earcut::Earcut::new().earcut(data.iter().copied(), &[], &mut tris);
             let fill = Color32::from_rgba_unmultiplied(COLOR.r(), COLOR.g(), COLOR.b(), 48);
-            let vertices = s.iter().map(|&pos| egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: fill }).collect();
+            let vertices =
+                s.iter().map(|&pos| egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: fill }).collect();
             painter.add(Shape::mesh(egui::Mesh { indices: tris, vertices, ..Default::default() }));
             let (a, b) = (*s.last().unwrap(), s[0]);
             let weak = Color32::from_rgba_unmultiplied(COLOR.r(), COLOR.g(), COLOR.b(), 150);
@@ -341,11 +339,9 @@ impl State {
         let Some(m) = d.result.as_ref().filter(|_| d.on && mine) else { return };
         let area = Rect::from_min_size(rect.min + vec2(10.0, 34.0), vec2(280.0, 160.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area.intersect(rect)));
-        egui::Frame::new()
-            .fill(Color32::from_black_alpha(190))
-            .corner_radius(4.0)
-            .inner_margin(6.0)
-            .show(&mut child, |ui| {
+        egui::Frame::new().fill(Color32::from_black_alpha(190)).corner_radius(4.0).inner_margin(6.0).show(
+            &mut child,
+            |ui| {
                 ui.set_max_width(260.0);
                 egui::Grid::new(("measure box", id)).num_columns(2).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
                     for (name, value) in m.rows() {
@@ -359,7 +355,8 @@ impl State {
                     let text: Vec<String> = m.rows().into_iter().map(|(n, v)| format!("{n}: {v}")).collect();
                     ui.ctx().copy_text(format!("{}\n({})", text.join("\n"), m.units_note()));
                 }
-            });
+            },
+        );
     }
 }
 
