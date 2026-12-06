@@ -1677,8 +1677,25 @@ read as longitude and latitude).
   **Layers** panel). Points
   are dots; lines and polygons (with their holes) are outlines. Each layer has
   a colour, can be hidden or removed; right click its name for *Zoom to it*.
+  A layer far from the series (a country of another continent, outside the
+  series' CRS's area of use) is reached too: the map goes as far as every
+  vector layer, by panning or by *Zoom to it*.
+- **The map in a vector layer's CRS** (right click its name → *Use this
+  layer's CRS for the map*), as a GIS's project CRS taken from a layer: a
+  layer drawn on a series of a far CRS (Brazil on a European tile in
+  EPSG:3035) is as bent as that projection makes it; in its own CRS it is not.
+  The map then stands on an empty canvas of the layer's extent in its CRS; the
+  series stay open, drawn reprojected, and the chart and *Pixel values* under
+  the cursor still follow them. What works on the active series (pins, the
+  ROI, the transect, the analysis and Zeit tools, Display, exports of its
+  values, the layer's *Extract series*, *Rasterize*, *Zonal*, *Profiles* and
+  *Interpret*) is off meanwhile, each saying why, with a way back. The status
+  bar shows *Map CRS: layer (CRS)*; a click on it, *Back to the series' CRS*
+  (the layer's menu or the top of **Layers**) or making a series active goes
+  back, its pins, ROI and transect where they were. Not kept in the project.
 - **Without a raster**: vector files opened alone make a map of their own (an
-  empty canvas in their CRS over their extent, with the basemap under them);
+  empty canvas in their CRS over their extent, with the basemap under them; no
+  pixel outline under the cursor and no pins there: it has no values);
   it goes when a series is opened. The **Time series** and **Statistics**
   panels are left out until then: they come with the first raster series
   (where they were, if nothing else was moved) and go with the last one.
@@ -1736,6 +1753,11 @@ read as longitude and latitude).
   (a text in any field), a click on a column's header sorts by it (numbers as
   numbers; again: descending, then as read), a click on a row highlights its
   feature on the map, a double click zooms to it.
+- **A feature's menu**: right click a feature on the map (a pin under the
+  cursor is removed instead, as before) → *Show in attribute table* (the
+  table opened on its layer, its row picked, scrolled to and highlighted on
+  the map), *Zoom to feature*, and over a series *Use as ROI* (a polygon) or
+  *Follow as transect* (a line), as `Alt` + click does.
 - **A polygon as the ROI**: `Alt` + click it. Its holes are left out; the
   statistics, box plots, embeddings' local PCA and the scatter use the pixels
   whose centres are inside, on every layer.

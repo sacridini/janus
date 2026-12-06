@@ -2476,6 +2476,17 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   253-255). O basemap de satélite não fica mais com partes borradas ou vazias depois de muito zoom e
   arrasto: os tiles à vista não são mais descartados, e os que falharam são pedidos de novo sozinhos
   (`janus-geo/tests/basemap_zoom.rs`, à mão).
+- 1.26.0: o mapa em CRS de um vetor (Layers > menu do vetor > Use this layer's CRS for the map, como o
+  CRS do projeto num SIG): um canvas vazio no CRS da camada vira a camada ativa e as séries ficam
+  abertas, reprojetadas; o que age sobre a série ativa (pinos, ROI, transecto, ferramentas, Display,
+  exportações de valores) fica desligado com o motivo e o caminho de volta, que devolve pinos, ROI e
+  transecto (`canvas_layer.rs`, autoteste 127-129). Vetores longe da série (fora da área de uso do CRS
+  dela) são alcançados: a extensão do mapa inclui os vetores, e Zoom to it chega lá. Clique direito numa
+  feição: Show in attribute table, Zoom to feature, Use as ROI / Follow as transect (autoteste 121).
+  Só vetores: sem contorno de pixel nem pinos. As teclas do mapa (Tab, setas) não param mais com um
+  widget que não é campo de texto focado (autoteste 420). Ficou para depois: com o mapa no CRS de um
+  vetor, as janelas de ferramentas ficam escondidas e uma tarefa em andamento nelas só entrega o
+  resultado na volta.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
