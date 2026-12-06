@@ -90,7 +90,7 @@ pub struct UiTest {
     index_bands: (i32, i32),
     /// stages 160-162: C's NDVI at the pin (as a normalized difference)
     ndvi: Vec<f32>,
-    /// stages 120-127: the vector files' folder, the points written, the exports, frames of a stage, the
+    /// stages 120-129: the vector files' folder, the points written, the exports, frames of a stage, the
     /// interpretation's pin, its labels' file
     dir: std::path::PathBuf,
     pts: Vec<[f64; 2]>,
@@ -1070,7 +1070,7 @@ impl State {
             }
             90..=100 => return self.test_spectra(st, &input, t0, ctx),
             110..=115 => return self.test_roi_polygon(st, &input, t0, ctx),
-            120..=127 => return self.test_vectors(st, t0, ctx),
+            120..=129 => return self.test_vectors(st, t0, ctx),
             50..=56 => return self.test_basemap(st, t0, ctx),
             57..=59 => return self.test_full_res(st, t0),
             70..=78 | 81..=89 => return self.test_misc(st, t0, ctx),

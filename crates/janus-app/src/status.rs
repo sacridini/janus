@@ -479,7 +479,7 @@ impl State {
         let s = self.session.as_ref()?;
         let g = s.info.geo_transform?;
         let c = self.status.crs.as_ref().filter(|c| c.cube == s.info.id)?;
-        if self.map.scale <= 0.0 || self.vectors_only() && c.geographic && s.info.width < 4 {
+        if self.map.scale <= 0.0 || self.canvas_active() && c.geographic && s.info.width < 4 {
             return None;
         }
         let grid = self.grid()?;

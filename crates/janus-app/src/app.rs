@@ -577,6 +577,10 @@ pub struct State {
     pub layer_jobs: crate::split::LayerJobs,
     /// the canvases made for vector layers alone (their files' numbers)
     pub canvas_count: u64,
+    /// the map in a vector layer's CRS (canvas_layer.rs): asked for and waiting for its canvas, then what going back
+    /// to the series needs
+    pub view_enter: Option<crate::canvas_layer::ViewBack>,
+    pub view_back: Option<crate::canvas_layer::ViewBack>,
     /// the export dialog and the animation being exported
     pub export: crate::export_map::ExportUi,
     /// the tests' layout command and the panels' places after it
@@ -795,7 +799,7 @@ impl TabViewer for Tabs<'_> {
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {
         // the chart's panel shows what the visible layers hold: a series, or the values of single maps
-        if *tab == Tab::TimeSeries && !self.s.vectors_only() && !self.s.chart_shown() {
+        if *tab == Tab::TimeSeries && !self.s.canvas_active() && !self.s.chart_shown() {
             return theme::tab_title("Pixel values".to_string());
         }
         theme::tab_title(tab.title())
@@ -859,13 +863,18 @@ impl TabViewer for Tabs<'_> {
         match tab {
             Tab::Map => self.s.map_ui(ui),
             Tab::MapView(id) => self.s.map_view_ui(ui, *id),
-            // vector layers alone: no series to chart
-            Tab::TimeSeries | Tab::Transect if self.s.vectors_only() => {
+            // vector layers alone, or the map in a vector layer's CRS: no series active to chart
+            Tab::TimeSeries | Tab::Transect if self.s.canvas_active() => {
                 let painter = ui.painter_at(ui.max_rect());
                 painter.text(
                     ui.max_rect().center(),
                     egui::Align2::CENTER_CENTER,
-                    "Vector layers only: open a raster series (File > Open) to chart its values",
+                    if self.s.map_view_mode() {
+                        "The map is in a vector layer's CRS: go back to the series' CRS (Layers > the layer's menu) \
+                         to chart its values"
+                    } else {
+                        "Vector layers only: open a raster series (File > Open) to chart its values"
+                    },
                     crate::map::body_font(&painter),
                     crate::theme::weak_text(),
                 );
@@ -1060,6 +1069,8 @@ impl JanusApp {
                 pending_opens: Vec::new(),
                 layer_jobs: Default::default(),
                 canvas_count: 0,
+                view_enter: None,
+                view_back: None,
                 export: Default::default(),
                 layout_cmd: None,
                 layout_report: Default::default(),
@@ -1645,6 +1656,11 @@ impl State {
         // a series opened over vector layers alone: the map stands on it, the canvas goes
         if !canvas && let Some(c) = self.canvas_index() {
             self.remove_layer(c, ctx);
+            self.view_back = None; // (the map's own CRS again: nothing to go back to)
+        }
+        // the canvas of a vector layer's CRS asked for: the map stands on it, over the series still open
+        if canvas && self.view_enter.is_some() {
+            self.enter_map_view();
         }
         // a series a Zeit run wrote joins under the one studied, which stays active
         if let Some(k) = self.zeit.keep_active.take().filter(|&k| k < self.layers.len()) {

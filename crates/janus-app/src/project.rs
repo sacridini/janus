@@ -505,10 +505,17 @@ impl State {
             })
             .filter(|g| !g.members.is_empty())
             .collect();
-        p.active = idx.iter().position(|&i| i == self.active);
-        p.pins = self.series.pins.iter().map(|q| [q.x, q.y]).collect();
+        // the map in a vector layer's CRS (canvas_layer.rs) is not saved: the series active under it is, with its pins
+        let in_view = self.view_back.as_ref().filter(|_| self.map_view_mode());
+        let active = in_view.and_then(|b| self.series_index(b.series)).unwrap_or(self.active);
+        p.active = idx.iter().position(|&i| i == active);
+        let pins: Vec<(u32, usize, usize)> = match in_view {
+            Some(b) => b.pins.iter().map(|&(id, _, x, y)| (id, x, y)).collect(),
+            None => self.series.pins.iter().map(|q| (q.id, q.x, q.y)).collect(),
+        };
+        p.pins = pins.iter().map(|&(_, x, y)| [x, y]).collect();
         p.pin_classes =
-            self.series.pins.iter().map(|q| self.ml.pin_classes.get(&q.id).cloned().unwrap_or_default()).collect();
+            pins.iter().map(|&(id, _, _)| self.ml.pin_classes.get(&id).cloned().unwrap_or_default()).collect();
         p.pin_class_list = self.ml.pin_class_list.clone();
         p.pin_class_colors = self.ml.pin_class_colors();
         p.roi = self.series.roi_rect;
@@ -516,7 +523,11 @@ impl State {
         if self.transect.on {
             p.transect = self.transect.pts.clone();
         }
-        p.view = self.current_view("project").map(|v| v.to_text()).unwrap_or_default();
+        p.view = if in_view.is_some() {
+            String::new() // (the view is of the canvas' grid)
+        } else {
+            self.current_view("project").map(|v| v.to_text()).unwrap_or_default()
+        };
         if let Some(sw) = &self.swipe {
             p.swipe = Some(SwipeEntry {
                 series: (!sw.view.basemap_only).then(|| cube_key.get(&sw.view.cube).copied()).flatten(),

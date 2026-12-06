@@ -703,12 +703,130 @@ impl State {
                 if !back {
                     return fail("back on B, the points should be where they were");
                 }
-                while !self.vectors.is_empty() {
-                    self.remove_vector(0);
-                }
-                let _ = std::fs::remove_dir_all(&st.dir);
+                // a pin on B, to come back to after the map's CRS is the layer's
+                self.add_pin(40, 50);
+                st.pts = vec![[self.series.pins.len() as f64, 0.0]];
+                st.frames = 0;
                 next(st, "back on B: placed where they were");
-                st.stage = 130; // the animation export, then validation on D
+            }
+            128 => {
+                // the map in the CRS of the points (lon/lat; B is UTM 23S): a canvas over them, the series open
+                let p = self.vector_layer_of("plots.geojson")?;
+                if st.frames == 0 {
+                    if let Some(why) = self.map_crs_blocked(p) {
+                        return fail(&format!("the lon/lat points' CRS should be usable for the map: {why}"));
+                    }
+                    if self.map_view_mode() || self.vectors_only() || !self.has_series() {
+                        return fail("before the map's CRS is chosen, B should be active, with no canvas");
+                    }
+                    st.pts[0][1] = self.layers.iter().filter(|l| !l.canvas).count() as f64;
+                    self.use_vector_crs(p, ctx);
+                    if self.view_enter.is_none() {
+                        return fail("the map's CRS should be asked for: the canvas is being opened");
+                    }
+                    st.frames = 1;
+                    return None;
+                }
+                if self.view_enter.is_some() || self.opening.is_some() {
+                    return None;
+                }
+                if !self.canvas_active() || self.view_back.is_none() {
+                    return fail("the canvas should be the active layer once opened");
+                }
+                if !self.map_view_mode() || self.vectors_only() {
+                    return fail("the map should be in a vector layer's CRS (not vector layers alone)");
+                }
+                if self.layers.iter().filter(|l| !l.canvas).count() as f64 != st.pts[0][1]
+                    || self.canvas_index() != Some(self.active)
+                {
+                    return fail("the series should stay open under the canvas, which should be the only one");
+                }
+                if self.zoom_factor() < crate::map::VECTORS_ALONE_ZOOM {
+                    return fail("the map should zoom in on the vectors as far as with vector layers alone");
+                }
+                let key = self.vector_place_key();
+                if self.vectors.iter().any(|v| v.placing.is_some() || v.placed_for != key) {
+                    return None;
+                }
+                // the points on the canvas' grid: all over it (the far one at 0 N 0 E too)
+                let (w, h) = {
+                    let i = &self.session.as_ref()?.info;
+                    (i.width as f32, i.height as f32)
+                };
+                let b = &self.vectors[p].boxes;
+                if b.len() != 5 || !b.iter().all(|b| b[0] >= -2.0 && b[1] >= -2.0 && b[2] <= w + 2.0 && b[3] <= h + 2.0)
+                {
+                    return fail(&format!("the points should be placed over the canvas ({w} x {h}): {b:?}"));
+                }
+                println!(
+                    "    the map in lon/lat: a canvas of {w} x {h} px under the points, the {} series kept",
+                    st.pts[0][1]
+                );
+                st.frames = 0;
+                next(st, "the map drawn in a vector layer's CRS over the series");
+            }
+            129 => {
+                // back to the series: the Layers menu's item, then the canvas again and a series made active
+                match st.frames {
+                    0 => {
+                        let Some(back) = self.view_back.as_ref().map(|b| b.series) else {
+                            return fail("the series to go back to should be remembered");
+                        };
+                        self.leave_map_view(ctx);
+                        if self.canvas_index().is_some() || self.canvas_active() || self.map_view_mode() {
+                            return fail("back to the series' CRS, the canvas should be closed");
+                        }
+                        if self.session.as_ref().map(|s| s.info.id) != Some(back) {
+                            return fail("the series that was active should be active again");
+                        }
+                        if self.series.pins.len() as f64 != st.pts[0][0] {
+                            return fail("the pin of the series should be back");
+                        }
+                        st.frames = 1;
+                    }
+                    1 => {
+                        let key = self.vector_place_key();
+                        if self.vectors.iter().any(|v| v.placing.is_some() || v.placed_for != key) {
+                            return None;
+                        }
+                        let p = self.vector_layer_of("plots.geojson")?;
+                        let back =
+                            st.pts.len() == 1 && self.vectors[p].boxes.iter().filter(|b| b[0] <= b[2]).count() == 5;
+                        if !back {
+                            return fail("back on the series' grid, the points should be placed again");
+                        }
+                        self.use_vector_crs(p, ctx);
+                        st.frames = 2;
+                    }
+                    2 => {
+                        if self.view_enter.is_some() || self.opening.is_some() {
+                            return None;
+                        }
+                        if !self.map_view_mode() {
+                            return fail("the map should be in the layer's CRS again");
+                        }
+                        // a series made active in the Layers list: the canvas goes by itself
+                        let Some(i) = self.view_back.as_ref().and_then(|b| self.series_index(b.series)) else {
+                            return fail("the series to go back to should be open");
+                        };
+                        self.set_active(i, ctx);
+                        st.frames = 3;
+                    }
+                    _ => {
+                        if self.canvas_index().is_some() || self.canvas_active() || self.map_view_mode() {
+                            return fail("a series made active should close the canvas");
+                        }
+                        while !self.vectors.is_empty() {
+                            self.remove_vector(0);
+                        }
+                        let _ = std::fs::remove_dir_all(&st.dir);
+                        next(
+                            st,
+                            "a series made active closes the canvas; the pins and the vectors are where they were",
+                        );
+                        st.stage = 130; // the animation export, then validation on D
+                    }
+                }
                 return None;
             }
             _ => {}

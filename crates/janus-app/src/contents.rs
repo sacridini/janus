@@ -449,6 +449,9 @@ pub(crate) enum Act {
     ExtractVector(u32),
     Interpret(u32),
     ZoomVector(usize),
+    /// the map drawn in a vector layer's CRS, and back to the series' (canvas_layer.rs)
+    UseVectorCrs(usize),
+    BackToSeriesCrs,
     ExportVector(usize),
     AttributeTable(u32),
     /// a series' date, a stack's band: shown on the map (the layer made active and visible)
@@ -498,6 +501,14 @@ impl State {
              click: select several; Delete or Ctrl+D closes the ones selected.\nAlt + click a polygon on the map: it \
              becomes the ROI; a line: the transect.",
         );
+        if self.map_view_mode() {
+            ui.horizontal(|ui| {
+                ui.weak("The map is in a vector layer's CRS.");
+                if ui.small_button("Back to the series' CRS").clicked() {
+                    acts.push(Act::BackToSeriesCrs);
+                }
+            });
+        }
         let v = ui.visuals();
         let list = egui::Frame::new()
             .fill(v.extreme_bg_color)
@@ -618,6 +629,8 @@ impl State {
                 Act::ExtractVector(id) => self.open_extract(id),
                 Act::Interpret(id) => self.start_interpretation(id),
                 Act::ZoomVector(i) => self.zoom_to_vector(i),
+                Act::UseVectorCrs(i) => self.use_vector_crs(i, &ctx),
+                Act::BackToSeriesCrs => self.leave_map_view(&ctx),
                 Act::ExportVector(i) => self.export_vector(i),
                 Act::AttributeTable(id) => self.open_attribute_table(id),
                 Act::ShowStep(i, t) => self.show_step(i, t, &ctx),
@@ -890,6 +903,8 @@ impl State {
             return;
         }
         let interpreting = self.labels.vector == Some(self.vectors[li].id);
+        let crs_blocked = self.map_crs_blocked(li);
+        let in_view = self.map_view_mode();
         let extra = self.row_extras(Sel::Vector(self.vectors[li].id));
         let v = &mut self.vectors[li];
         let d = v.data.clone();
@@ -1010,6 +1025,27 @@ impl State {
                 }
                 if ui.add_enabled(!v.px.is_empty(), egui::Button::new("Zoom to it")).clicked() {
                     acts.push(Act::ZoomVector(li));
+                    ui.close();
+                }
+                let crs_item = ui
+                    .add_enabled(crs_blocked.is_none(), egui::Button::new("Use this layer's CRS for the map"))
+                    .on_hover_text(match crs_blocked {
+                        Some(why) => format!("The map drawn in this layer's CRS, the series open under it: {why}"),
+                        None => "The map drawn in this layer's CRS, the series open under it (as a GIS's project \
+                                 CRS from a layer)"
+                            .to_string(),
+                    });
+                if crs_item.clicked() {
+                    acts.push(Act::UseVectorCrs(li));
+                    ui.close();
+                }
+                if in_view
+                    && ui
+                        .button("Back to the series' CRS")
+                        .on_hover_text("The map on the series' grid again (the series that was active)")
+                        .clicked()
+                {
+                    acts.push(Act::BackToSeriesCrs);
                     ui.close();
                 }
                 move_menu(ui, place, acts);

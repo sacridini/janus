@@ -23,9 +23,10 @@ pub(crate) const MAX_ZOOM: f64 = 1024.0;
 pub(crate) const VECTORS_ALONE_ZOOM: f64 = 8.0;
 
 impl State {
-    /// How much closer than MAX_ZOOM the map goes (vector layers alone: VECTORS_ALONE_ZOOM).
+    /// How much closer than MAX_ZOOM the map goes (on a canvas: VECTORS_ALONE_ZOOM, vector layers alone or in a
+    /// vector layer's CRS over a series, where the series' pixels are reached through the finest layer's factor).
     pub(crate) fn zoom_factor(&self) -> f64 {
-        if self.vectors_only() { VECTORS_ALONE_ZOOM } else { 1.0 }
+        if self.canvas_active() { VECTORS_ALONE_ZOOM } else { 1.0 }
     }
 }
 
@@ -398,8 +399,8 @@ impl State {
                 self.feature_as_transect(li, i);
             }
         } else if resp.clicked() && !shift && !poly_on {
-            // vector layers alone: no series under a pin
-            if let Some((x, y)) = inside.filter(|_| !self.vectors_only()) {
+            // on a canvas (vector layers alone, or a vector layer's CRS): its pixels hold no series to pin
+            if let Some((x, y)) = inside.filter(|_| !self.canvas_active()) {
                 self.drop_pin(x, y);
             }
             // the web maps that answer GetFeatureInfo asked what is there (on the layer or beyond it)
@@ -466,7 +467,7 @@ impl State {
             let v = &self.vectors[li];
             (v.name.clone(), v.data.features[i].fid, v.data.features[i].kind)
         };
-        let raster = !self.vectors_only();
+        let raster = !self.canvas_active();
         let shown = egui::Popup::menu(resp).open_memory(cmd).at_pointer_fixed().show(|ui| {
             ui.weak(format!("{name}: feature {fid}"));
             ui.separator();
@@ -496,7 +497,7 @@ impl State {
         let at = |x: f64, y: f64| m.screen_of(rect, x / g.fx, y / g.fy);
         self.draw_atlas_marks(painter, &at); // under the marks
         // vector layers alone: the canvas under them has no pixels to point at
-        let raster = !self.vectors_only();
+        let raster = !self.canvas_active();
         if let Some((x, y)) = inside.filter(|_| raster)
             && m.scale * g.ow / g.w >= 6.0
         {
@@ -656,7 +657,7 @@ impl State {
         }
         // vector layers alone (on a canvas): no dates, no values; a single image: no dates to step through, so no
         // time bar (it comes with a series of two dates or more)
-        let vectors_only = self.vectors_only();
+        let vectors_only = self.canvas_active();
         if !vectors_only {
             if self.session.as_ref().is_some_and(|s| s.info.t() > 1) {
                 self.time_bar(ui);

@@ -556,9 +556,14 @@ impl State {
     /// histogram) and the detail at full resolution.
     pub fn display_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        if self.vectors_only() {
-            ui.weak("Only vector layers are open: the map stands on their CRS and extent.");
-            ui.weak("Open a series (File > Open) to see its values; the vector layers stay.");
+        if self.canvas_active() {
+            if self.map_view_mode() {
+                ui.weak("The map is in a vector layer's CRS: the series' display is not editable here.");
+                ui.weak("Go back to the series' CRS (Layers > the layer's menu) to change it.");
+            } else {
+                ui.weak("Only vector layers are open: the map stands on their CRS and extent.");
+                ui.weak("Open a series (File > Open) to see its values; the vector layers stay.");
+            }
             return;
         }
         // a run's map selected in Layers: its own colours (the active series' again once a series is clicked)
