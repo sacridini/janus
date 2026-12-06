@@ -517,6 +517,8 @@ pub struct State {
     /// the space-time transect and the one being drawn
     pub transect: crate::transect::Transect,
     pub transect_draft: crate::transect::TransectDraft,
+    /// the ruler (U): distances and areas clicked on the map
+    pub measure: crate::ruler::MeasureDraft,
     /// vector layers (drawn over every raster layer), the files being read, the feature under the cursor
     pub vectors: Vec<crate::vectors::VectorLayer>,
     pub vector_loads: crate::vectors::VectorLoads,
@@ -739,6 +741,9 @@ Map
                         imagery source picked in the Layers panel)
   space ............... show / hide the active layer
   F ................... fit to window
+  U ................... measure: click vertices (a drag still pans); distance along
+                        them and, from three, area and perimeter; double click or
+                        Enter ends it, Backspace takes a vertex back, Esc leaves
 
 Time
   left/right arrows ... previous / next date (in the season)
@@ -1017,6 +1022,7 @@ impl JanusApp {
                 series: Default::default(),
                 transect: Default::default(),
                 transect_draft: Default::default(),
+                measure: Default::default(),
                 vectors: Vec::new(),
                 vector_loads: Default::default(),
                 windows_pending: None,
@@ -2105,6 +2111,7 @@ impl State {
         }
         self.roi_shortcuts(ctx);
         self.transect_shortcuts(ctx);
+        self.measure_shortcuts(ctx);
         act
     }
 
@@ -2317,6 +2324,18 @@ impl State {
                 }
                 if item(ui, "Clear ROI", "", self.series.roi_rect.is_some()) {
                     self.clear_roi();
+                }
+                let mut measure = self.measure.on;
+                if ui
+                    .add_enabled(has, egui::Checkbox::new(&mut measure, "Measure distance and area (U)"))
+                    .on_hover_text(
+                        "Click the vertices on the map: the distance along them and, from three, the area and\n\
+                         perimeter of the polygon (geodesic where the layer is georeferenced). Double click or\n\
+                         Enter ends it; Esc leaves.",
+                    )
+                    .clicked()
+                {
+                    self.set_measure(measure);
                 }
                 ui.separator();
                 let mut analysis = self.analysis.show;

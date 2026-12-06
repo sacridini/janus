@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 gdal.workspace = true
 gdal-sys.workspace = true
+geographiclib-rs = "0.2.7"
 janus-cache = { path = "../janus-cache" }
 janus-cube = { path = "../janus-cube" }
 janus-gdal = { path = "../janus-gdal" }

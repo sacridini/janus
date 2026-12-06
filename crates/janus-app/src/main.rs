@@ -84,6 +84,7 @@ mod rasterize_ui;
 mod regularize_ui;
 mod roi;
 mod roi_edit;
+mod ruler;
 mod sample_check;
 mod sankey;
 mod scripts;

@@ -41,6 +41,7 @@ pub(crate) enum Cmd {
     CloseMapView,
     Swipe,
     Transect,
+    Measure,
     ClearTransect,
     RoiPolygon,
     EditRoi,
@@ -255,6 +256,7 @@ impl State {
             add(Cmd::SavedView(v.name.clone()), "View", &format!("Saved view: {}", v.name), "", series.clone());
         }
         add(Cmd::Transect, "View", "Draw transect", "T", series_only.clone());
+        add(Cmd::Measure, "View", "Measure distance and area", "U", series.clone());
         add(Cmd::ClearTransect, "View", "Clear transect", "", need(self.transect.on, "there is no transect"));
         add(Cmd::RoiPolygon, "View", "Draw ROI polygon", "R", series_only.clone());
         let roi = need(self.series.roi_rect.is_some(), "there is no ROI");
@@ -724,6 +726,10 @@ impl State {
             }
             Cmd::Swipe => self.toggle_swipe(),
             Cmd::Transect => self.transect_draft.mode = true,
+            Cmd::Measure => {
+                let on = !self.measure.on;
+                self.set_measure(on);
+            }
             Cmd::ClearTransect => self.clear_transect(),
             Cmd::RoiPolygon => {
                 if !self.series.poly.on {

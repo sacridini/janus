@@ -333,6 +333,8 @@ impl State {
                 || self.polygon_input(ui, resp, at_pointer)
                 || self.roi_edit_input(ui, resp, at_pointer));
         let poly_on = self.series.poly.on || drawing;
+        // U: the ruler takes the clicks (a drag still pans), also on the map in a vector layer's CRS
+        let measuring = self.measure_input(ui, resp, rect, at_pointer, drawing);
         let m = &mut self.map;
         // Shift + drag: an ROI rectangle (no pan, no pin)
         if !drawing
@@ -402,7 +404,7 @@ impl State {
             {
                 self.feature_as_transect(li, i);
             }
-        } else if resp.clicked() && !shift && !poly_on {
+        } else if resp.clicked() && !shift && !poly_on && !measuring {
             // on a canvas (vector layers alone, or a vector layer's CRS): its pixels hold no series to pin
             if let Some((x, y)) = inside.filter(|_| !self.canvas_active()) {
                 self.drop_pin(x, y);
@@ -440,6 +442,7 @@ impl State {
         self.feature_menu_ui(resp, open_menu);
         if resp.hovered()
             && !poly_on
+            && !measuring
             && !self.canvas_active()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
             && let Some(id) = self.series.pins.last().map(|p| p.id)
@@ -553,6 +556,7 @@ impl State {
         self.draw_roi_marks(painter, rect, &at);
         self.draw_preview_mark(painter, &at);
         self.draw_transect_marks(painter, rect, &at);
+        self.draw_measure_marks(painter, rect, &at);
     }
 
     /// A colour bar at the bottom left of a canvas: the colormap and its range's ends.
@@ -695,6 +699,7 @@ impl State {
         self.map_marks(&painter, rect, inside, 0);
         self.goto_mark(&painter, rect);
         self.draw_minimap(&painter, rect, ppp);
+        self.measure_box(ui, rect, resp.id, true);
         let m = &self.map;
         let s = self.session.as_ref().unwrap();
 

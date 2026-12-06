@@ -40,6 +40,8 @@ mod fullres;
 mod interface;
 #[path = "ui_test_menus.rs"]
 mod menus;
+#[path = "ui_test_measure.rs"]
+mod measure_ruler;
 #[path = "ui_test_misc.rs"]
 mod misc;
 #[path = "ui_test_roi.rs"]
@@ -1093,6 +1095,7 @@ impl State {
             407..=409 => return self.test_omnibus(st, t0, ctx),
             410..=412 | 420 => return self.test_menus(st, t0, ctx),
             413..=419 => return self.test_detach_geom(st, t0, ctx),
+            421 => return self.test_measure(st, t0, ctx),
             _ => {}
         }
         None

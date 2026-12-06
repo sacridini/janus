@@ -402,6 +402,7 @@ impl State {
         let painter = ui.painter_at(rect);
         painter.image(texture, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         self.map_marks(&painter, rect, inside, id);
+        self.measure_box(ui, rect, resp.id, false);
         self.basemap_note(&painter, rect);
         let (title, bar, wait) = self.view_title(&v);
         State::canvas_title(&painter, rect, &title);

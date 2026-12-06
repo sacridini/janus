@@ -4702,6 +4702,7 @@ version = "1.26.0"
 dependencies = [
  "gdal",
  "gdal-sys",
+ "geographiclib-rs",
  "janus-cache",
  "janus-cube",
  "janus-gdal",

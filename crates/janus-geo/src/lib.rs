@@ -2,6 +2,7 @@
 //! src/basemap.cpp, src/geom.cpp).
 
 pub mod basemap;
+pub mod measure;
 pub mod ogc;
 pub mod ogc_mock;
 pub mod plane;
