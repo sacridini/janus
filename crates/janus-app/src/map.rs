@@ -178,6 +178,15 @@ impl State {
             add(c[0], c[1]);
             add(c[2], c[3]);
         }
+        // the vector layers placed on this grid: one far from the series, or outside its CRS's area of use (a
+        // country of another continent), is reached as well, by panning or by Zoom to layer
+        let key = self.vector_place_key();
+        for v in self.vectors.iter().filter(|v| v.placed_for == key) {
+            if let Some(b) = v.pick.extent() {
+                add(b[0], b[1]);
+                add(b[2], b[3]);
+            }
+        }
         for (i, l) in self.layers.iter().enumerate() {
             let Some(li) = l.session.as_ref().map(|s| &s.info).filter(|_| i != self.active) else { continue };
             let (lw, lh) = (li.width as f64, li.height as f64);
@@ -389,7 +398,8 @@ impl State {
                 self.feature_as_transect(li, i);
             }
         } else if resp.clicked() && !shift && !poly_on {
-            if let Some((x, y)) = inside {
+            // vector layers alone: no series under a pin
+            if let Some((x, y)) = inside.filter(|_| !self.vectors_only()) {
                 self.drop_pin(x, y);
             }
             // the web maps that answer GetFeatureInfo asked what is there (on the layer or beyond it)
@@ -397,6 +407,7 @@ impl State {
                 self.web_info_at(x, y, ui.ctx());
             }
         }
+        let mut open_menu = false;
         if resp.secondary_clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
@@ -412,8 +423,16 @@ impl State {
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((id, _)) = near {
                 self.remove_pin(id);
+            } else if let Some([x, y]) = pointer
+                && !drawing
+                && let Some((li, i)) = self.vector_feature_at(x, y, 6.0)
+            {
+                // a feature under the cursor: its menu opens (below)
+                self.feature_menu = Some((self.vectors[li].id, i));
+                open_menu = true;
             }
         }
+        self.feature_menu_ui(resp, open_menu);
         if resp.hovered()
             && !poly_on
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
@@ -424,6 +443,51 @@ impl State {
         inside
     }
 
+    /// The right-click menu of a vector feature on a map canvas: it opens at the pointer when `open` and stays open
+    /// across frames on the feature remembered in `feature_menu` (not the one under the cursor now).
+    fn feature_menu_ui(&mut self, resp: &Response, open: bool) {
+        let Some((id, i)) = self.feature_menu else { return };
+        let Some(li) = self.vector_index(id).filter(|&li| i < self.vectors[li].data.features.len()) else {
+            // the layer or the feature vanished
+            self.feature_menu = None;
+            egui::Popup::close_id(&resp.ctx, egui::Popup::default_response_id(resp));
+            return;
+        };
+        let popup_id = egui::Popup::default_response_id(resp);
+        if !open && !egui::Popup::is_id_open(&resp.ctx, popup_id) {
+            // another canvas' menu, or closed
+            if !egui::Popup::is_any_open(&resp.ctx) {
+                self.feature_menu = None;
+            }
+            return;
+        }
+        let cmd = if open { Some(egui::SetOpenCommand::Bool(true)) } else { None };
+        let (name, fid, kind) = {
+            let v = &self.vectors[li];
+            (v.name.clone(), v.data.features[i].fid, v.data.features[i].kind)
+        };
+        let raster = !self.vectors_only();
+        let shown = egui::Popup::menu(resp).open_memory(cmd).at_pointer_fixed().show(|ui| {
+            ui.weak(format!("{name}: feature {fid}"));
+            ui.separator();
+            if ui.button("Show in attribute table").clicked() {
+                self.show_feature_in_table(id, i);
+            }
+            if ui.button("Zoom to feature").clicked() {
+                self.zoom_to_feature(li, i);
+            }
+            if raster && kind == janus_geo::vectors::Kind::Area && ui.button("Use as ROI").clicked() {
+                self.feature_as_roi(li, i);
+            }
+            if raster && kind == janus_geo::vectors::Kind::Line && ui.button("Follow as transect").clicked() {
+                self.feature_as_transect(li, i);
+            }
+        });
+        if shown.is_none() {
+            self.feature_menu = None;
+        }
+    }
+
     /// Over a map canvas: the outline of the pixel under the cursor (when large enough), or a cross where the cursor
     /// is on another canvas; the pins; the ROI.
     pub(crate) fn map_marks(&self, painter: &egui::Painter, rect: Rect, inside: Option<(usize, usize)>, panel: u32) {
@@ -431,13 +495,16 @@ impl State {
         let m = &self.map;
         let at = |x: f64, y: f64| m.screen_of(rect, x / g.fx, y / g.fy);
         self.draw_atlas_marks(painter, &at); // under the marks
-        if let Some((x, y)) = inside
+        // vector layers alone: the canvas under them has no pixels to point at
+        let raster = !self.vectors_only();
+        if let Some((x, y)) = inside.filter(|_| raster)
             && m.scale * g.ow / g.w >= 6.0
         {
             let r = Rect::from_min_max(at(x as f64, y as f64), at(x as f64 + 1.0, y as f64 + 1.0));
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_white_alpha(200)), egui::StrokeKind::Middle);
         }
         if inside.is_none()
+            && raster
             && let Some(h) = &self.series.hover
         {
             // the cursor is over another canvas: a cross at the same place here

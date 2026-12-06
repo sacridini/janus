@@ -526,6 +526,8 @@ pub struct State {
     pub inbox: crate::inbox::Inbox,
     pub next_vector_id: u32,
     pub hover_vector: Option<(usize, usize)>,
+    /// the feature the map's right-click menu is on: the layer's id and the feature's index
+    pub feature_menu: Option<(u32, usize)>,
     /// the Attribute table panel
     pub attr_table: crate::attributes::AttributeTableUi,
     /// the top of the drawing order (order.rs)
@@ -1006,6 +1008,7 @@ impl JanusApp {
                 inbox: Default::default(),
                 next_vector_id: 1,
                 hover_vector: None,
+                feature_menu: None,
                 attr_table: Default::default(),
                 next_z: 0,
                 groups: Vec::new(),

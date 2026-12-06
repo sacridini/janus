@@ -17,6 +17,11 @@ pub struct BoxIndex {
 }
 
 impl BoxIndex {
+    /// The box around every placed feature (x0, y0, x1, y1), None when none is placed.
+    pub fn extent(&self) -> Option<[f64; 4]> {
+        (self.n > 0).then_some(self.bounds)
+    }
+
     /// The features' boxes (x0, y0, x1, y1; x0 > x1: not placed).
     pub fn new(boxes: &[[f32; 4]]) -> BoxIndex {
         let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];

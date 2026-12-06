@@ -312,6 +312,21 @@ impl State {
         (t.show, t.layer, t.focus) = (true, id, true);
     }
 
+    /// The attribute table on layer `id` with feature i picked and scrolled to (so highlighted on the map), the view
+    /// left as it is: the map's right-click menu. False if the layer or the feature is gone.
+    pub(crate) fn show_feature_in_table(&mut self, id: u32, i: usize) -> bool {
+        let Some(li) = self.vector_index(id) else { return false };
+        if i >= self.vectors[li].data.features.len() {
+            return false;
+        }
+        // the layer first: a change of layer clears the pick
+        self.open_attribute_table(id);
+        let t = &mut self.attr_table;
+        (t.picked, t.scroll_to) = (Some(i), true);
+        t.filter.clear();
+        true
+    }
+
     /// Feature i of the vector layer `id` in view, picked in the attribute table (shown, highlighted on the map):
     /// the palette's Go to feature.
     pub(crate) fn go_to_feature(&mut self, id: u32, i: usize) {
@@ -326,7 +341,7 @@ impl State {
     }
 
     /// Feature i of vector layer li in view: its box with a margin (a point: 40 pixels of the active layer around).
-    fn zoom_to_feature(&mut self, li: usize, i: usize) {
+    pub(crate) fn zoom_to_feature(&mut self, li: usize, i: usize) {
         let Some(g) = self.grid() else { return };
         let Some(b) = self.vectors.get(li).and_then(|v| v.boxes.get(i)).filter(|b| b[0] <= b[2]) else { return };
         let b = b.map(f64::from);

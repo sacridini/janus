@@ -764,7 +764,7 @@ impl State {
         let s = (0.9
             * (f64::from(m.canvas[0]) / (b[2] - b[0]).max(1.0 / k))
                 .min(f64::from(m.canvas[1]) / (b[3] - b[1]).max(1.0 / k)))
-        .clamp(0.01, crate::map::MAX_ZOOM * k);
+        .clamp(1e-9, crate::map::MAX_ZOOM * k); // a layer far larger than the series' pixels (a country over a tile)
         m.set_view([(b[0] + b[2]) * 0.5 / g.fx, (b[1] + b[3]) * 0.5 / g.fy], s * g.fx);
         m.touched = true;
     }

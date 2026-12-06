@@ -261,6 +261,26 @@ impl State {
                 // the parcels' attribute table shown (read on a thread), the third plot's fields read alone (as for
                 // its tooltip)
                 let gid = self.vectors[g].id;
+                // the map's right-click menu's "Show in attribute table": that layer, the row picked
+                self.open_attribute_table(self.vectors[p].id);
+                if !self.show_feature_in_table(gid, 1)
+                    || !self.attr_table.show
+                    || self.attr_table.layer != gid
+                    || self.attr_table.picked != Some(1)
+                    || self.show_feature_in_table(gid, 99)
+                {
+                    return fail("the feature menu should show the attribute table on its layer, with the row picked");
+                }
+                println!("    feature menu: the attribute table on the parcels, the line's row picked");
+                self.attr_table.picked = None;
+                // the map's extent reaches the far point's box
+                let g0 = self.grid()?;
+                let far = self.vectors[p].boxes[4].map(f64::from);
+                let ext = self.map_extent(&g0);
+                let (cx, cy) = ((far[0] + far[2]) / 2.0 / g0.fx, (far[1] + far[3]) / 2.0 / g0.fy);
+                if !(ext[0] <= cx && cx <= ext[2] && ext[1] <= cy && cy <= ext[3]) {
+                    return fail("the map's extent should contain the far plot's box");
+                }
                 self.open_attribute_table(gid);
                 self.vectors[p].ask_feature(2);
                 next(st, "placed on B, picked; the polygon (with its hole) as the ROI, the line as the transect");
