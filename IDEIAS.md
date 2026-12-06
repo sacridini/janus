@@ -2505,6 +2505,21 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   area só vale na série ativa, não nos mapas que uma execução gerou; UTM e MGRS não têm UPS perto dos
   polos (nada além de 84 N e 80 S); uma letra de banda S colada de outra ferramenta é lida como
   hemisfério sul.
+- 1.28.0: as setas para cima e para baixo andam pela lista do Layers como ela é desenhada (a camada
+  de cima ou de baixo selecionada, e ativa se for série, como um clique na linha); com a série ativa
+  desdobrada (Tab), passam pelas datas dela antes de seguir (`contents.rs` `step_list`, autoteste 420).
+  File > Open recent (`recent.rs`): os dez últimos arquivos, pastas, URLs e vetores abertos, em caminho
+  absoluto, guardados no janus-rs.ini (`RecentFile=`); o que as ferramentas abrem passa por
+  `open_output` e fica de fora (autoteste 425-427). Estilo de vetor por coluna (`vector_style.rs` em
+  janus-geo e janus-app, Layers > menu do vetor > Style...): categorizado ou graduado (intervalos
+  iguais ou quantis), legenda sob a linha no Layers e no PNG exportado, guardado no estilo, no projeto
+  e no desfazer; as cores postas por ferramentas continuam valendo (autoteste 428). Seleção por
+  expressão na tabela de atributos (`janus-geo/src/attr_expr.rs`, `vector_select.rs`): sintaxe do
+  WHERE do SQL com lógica de três valores para os nulos, Select / Add / Clear, Ctrl+clique, Selected
+  only, Zoom to selection e Export selected, as feições em amarelo no mapa (autoteste 429). Ficou para
+  depois: a seleção não vai para o projeto nem para o desfazer; os atributos são texto (datas comparam
+  como texto); dois testes de unidade (`figure`, `histogram`) caem só em debug num `debug_assert` do
+  epaint (TexturesDelta descartado), em release passam.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
