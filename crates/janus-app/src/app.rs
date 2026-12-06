@@ -879,6 +879,12 @@ impl TabViewer for Tabs<'_> {
                     crate::theme::weak_text(),
                 );
             }
+            // the map in a vector layer's CRS: what works on the series says why it does not
+            Tab::Analysis | Tab::Embeddings | Tab::DeepLearning | Tab::Tool(_) | Tab::Statistics
+                if self.s.map_view_mode() =>
+            {
+                self.s.view_notice_ui(ui);
+            }
             Tab::TimeSeries if !self.s.chart_shown() => self.s.values_ui(ui),
             Tab::TimeSeries => self.s.series_ui(ui),
             Tab::Transect => {
@@ -2119,6 +2125,13 @@ impl State {
         let mut act = MenuAction::default();
         let ctx = ui.ctx().clone();
         let has = self.session.is_some();
+        // the map in a vector layer's CRS: what works on the series is off, with the reason
+        let blocked = self.series_blocked();
+        let has_s = has && blocked.is_none();
+        let why = |r: egui::Response| match &blocked {
+            Some(b) => r.on_disabled_hover_text(b.clone()),
+            None => r,
+        };
         let item = |ui: &mut Ui, label: &str, keys: &str, enabled: bool| {
             ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys)).clicked()
         };
@@ -2204,8 +2217,7 @@ impl State {
                 {
                     self.vrt.show = true;
                 }
-                if ui
-                    .add_enabled(has, egui::Button::new("Save series as..."))
+                if why(ui.add_enabled(has_s, egui::Button::new("Save series as...")))
                     .on_hover_text("The active series as a multiband COG (a band per date), a NetCDF or a Zarr")
                     .clicked()
                 {
@@ -2274,8 +2286,7 @@ impl State {
                     self.toggle_lens();
                 }
                 let mut transect = self.transect_draft.mode;
-                if ui
-                    .add_enabled(has, egui::Checkbox::new(&mut transect, "Draw transect (T or Ctrl+drag)"))
+                if why(ui.add_enabled(has_s, egui::Checkbox::new(&mut transect, "Draw transect (T or Ctrl+drag)")))
                     .on_hover_text(
                         "Then drag: a straight line; or click its vertices: a polyline (double click\n\
                          or Enter ends it).",
@@ -2288,7 +2299,7 @@ impl State {
                     self.clear_transect();
                 }
                 let mut poly = self.series.poly.on;
-                if ui.add_enabled(has, egui::Checkbox::new(&mut poly, "Draw ROI polygon (R)")).clicked() {
+                if why(ui.add_enabled(has_s, egui::Checkbox::new(&mut poly, "Draw ROI polygon (R)"))).clicked() {
                     self.toggle_polygon();
                 }
                 let mut edit = self.roi_edit.on;
@@ -2309,8 +2320,7 @@ impl State {
                 }
                 ui.separator();
                 let mut analysis = self.analysis.show;
-                if ui
-                    .add_enabled(has, egui::Checkbox::new(&mut analysis, "Analysis"))
+                if why(ui.add_enabled(has_s, egui::Checkbox::new(&mut analysis, "Analysis")))
                     .on_hover_text("Seasonal views, class shares and transitions, scatter of two layers or dates")
                     .clicked()
                 {
@@ -3014,26 +3024,12 @@ impl eframe::App for JanusApp {
         self.state.settings_ui(&ctx);
         self.state.popups(&ctx);
         self.state.welcome_window(&ctx);
-        self.state.tool_windows(&ctx);
-        self.state.tune_window(&ctx);
-        self.state.ml_window(&ctx);
-        self.state.tsa_window(&ctx);
+        self.state.series_tool_windows(&ctx);
         self.state.ard_window(&ctx);
         self.state.stac_window(&ctx);
         self.state.climate_window(&ctx);
         self.state.web_window(&ctx);
-        self.state.calculator_window(&ctx);
-        self.state.regularize_window(&ctx);
-        self.state.speckle_window(&ctx);
-        self.state.harmonize_window(&ctx);
-        self.state.polygonize_window(&ctx);
-        self.state.fields_window(&ctx);
         self.state.pump_areas();
-        self.state.warp_window(&ctx);
-        self.state.rasterize_window(&ctx);
-        self.state.zonal_window(&ctx);
-        self.state.profiles_window(&ctx);
-        self.state.roi_save_window(&ctx);
         self.state.series_windows(&ctx);
         self.state.vrt_window(&ctx);
         self.state.apply_windows(&ctx);
@@ -3043,7 +3039,6 @@ impl eframe::App for JanusApp {
         self.state.history_window(&ctx);
         self.state.project_confirm_window(&ctx);
         self.state.exports_window(&ctx);
-        self.state.extract_window(&ctx);
         self.state.chips_window(&ctx);
         self.state.export_dialog(&ctx);
         self.state.save_run_dialog(&ctx);

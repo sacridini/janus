@@ -674,7 +674,7 @@ impl State {
 
     /// A polygon of a vector layer as the ROI; false if it is not one (or covers no pixel).
     pub fn feature_as_roi(&mut self, li: usize, i: usize) -> bool {
-        let Some(v) = self.vectors.get(li) else { return false };
+        let Some(v) = self.vectors.get(li).filter(|_| !self.map_view_mode()) else { return false };
         if v.data.features.get(i).is_none_or(|f| f.kind != Kind::Area) || i >= v.px.len() {
             return false;
         }
@@ -684,7 +684,7 @@ impl State {
 
     /// A line of a vector layer as the transect (the longest part of a line of several).
     pub fn feature_as_transect(&mut self, li: usize, i: usize) -> bool {
-        let Some(v) = self.vectors.get(li) else { return false };
+        let Some(v) = self.vectors.get(li).filter(|_| !self.map_view_mode()) else { return false };
         if v.data.features.get(i).is_none_or(|f| f.kind != Kind::Line) || i >= v.px.len() {
             return false;
         }
@@ -827,6 +827,10 @@ impl State {
     /// Interpret, Zoom to it, Remove.
     /// The Extract series dialog for a vector layer: its table's name in the export folder.
     pub fn open_extract(&mut self, id: u32) {
+        // the map in a vector layer's CRS: not on the series (the menu says why)
+        if self.series_blocked().is_some() {
+            return;
+        }
         let Some(li) = self.vector_index(id) else { return };
         if self.session.is_none() {
             return;

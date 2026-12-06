@@ -239,6 +239,10 @@ impl State {
     }
 
     pub fn add_pin(&mut self, x: usize, y: usize) {
+        // the map in a vector layer's CRS: the canvas' pixels hold no series
+        if self.map_view_mode() {
+            return;
+        }
         let Some(s) = self.session.as_ref().filter(|s| x < s.info.width && y < s.info.height) else { return };
         // the smallest number free: pin 1 deleted, the next one is pin 1 again
         let id = (1..).find(|&i| self.series.pins.iter().all(|p| p.id != i)).unwrap_or(1);
@@ -358,6 +362,9 @@ impl State {
     /// A new ROI: its bounding box and polygon (empty: the rectangle).
     pub(crate) fn set_roi_shape(&mut self, r: [i64; 4], poly: janus_geo::plane::Polygon) {
         self.clear_roi();
+        if self.map_view_mode() {
+            return; // (the canvas' pixels are not the series')
+        }
         let Some(s) = &self.session else { return };
         let (w, h) = (s.info.width as i64, s.info.height as i64);
         // clamped as Session::start_roi does

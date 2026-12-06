@@ -1047,15 +1047,22 @@ impl State {
     /// The File menu's exports.
     pub(crate) fn export_menu(&mut self, ui: &mut Ui) {
         let has = self.session.is_some();
+        // the map in a vector layer's CRS: the series' values and dates cannot be exported (the map's picture can)
+        let blocked = self.series_blocked();
+        let has_s = has && blocked.is_none();
         let geo = self.session.as_ref().is_some_and(|s| s.info.geo_transform.is_some());
         let item = |ui: &mut Ui, label: &str, keys: &str, enabled: bool| {
             ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys))
+        };
+        let why = |r: egui::Response| match &blocked {
+            Some(b) => r.on_disabled_hover_text(b.clone()),
+            None => r,
         };
         if item(ui, "Export map as PNG...", "Ctrl+E", has).clicked() {
             self.open_export(1);
             ui.close();
         }
-        if item(ui, "Export values as GeoTIFF...", "Ctrl+Shift+E", has).clicked() {
+        if why(item(ui, "Export values as GeoTIFF...", "Ctrl+Shift+E", has_s)).clicked() {
             self.open_export(2);
             ui.close();
         }
@@ -1071,7 +1078,7 @@ impl State {
             self.open_export(4);
             ui.close();
         }
-        if item(ui, "Export animation (GIF, MP4, WebM)...", "Ctrl+Shift+A", has)
+        if why(item(ui, "Export animation (GIF, MP4, WebM)...", "Ctrl+Shift+A", has_s))
             .on_hover_text(
                 "The map over a range of dates as a timelapse, with the date stamp,\nlegend, scale bar and basemap",
             )
@@ -1127,7 +1134,8 @@ impl State {
         let cs = Modifiers::COMMAND | Modifiers::SHIFT;
         let chord = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let has = self.session.is_some();
-        if has && chord(cs, Key::E) {
+        let has_s = has && self.series_blocked().is_none();
+        if has_s && chord(cs, Key::E) {
             self.open_export(2);
         }
         if has && chord(Modifiers::COMMAND, Key::E) {
@@ -1139,7 +1147,7 @@ impl State {
         if self.embedding_export_spec(true).is_ok() && chord(cs, Key::M) {
             self.open_export(4);
         }
-        if has && chord(cs, Key::A) {
+        if has_s && chord(cs, Key::A) {
             self.open_export(5);
         }
         if let Some(top) = self.top_result()

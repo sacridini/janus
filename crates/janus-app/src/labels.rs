@@ -193,6 +193,10 @@ impl Default for Interpretation {
 
 impl State {
     pub fn start_interpretation(&mut self, id: u32) {
+        // the map in a vector layer's CRS: not on the series (the menu says why)
+        if self.series_blocked().is_some() {
+            return;
+        }
         self.labels.show = true;
         if self.labels.vector == Some(id) {
             return;

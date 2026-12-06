@@ -705,6 +705,12 @@ impl State {
                 }
                 // a pin on B, to come back to after the map's CRS is the layer's
                 self.add_pin(40, 50);
+                // an ROI and a transect too: the canvas' grid cannot hold them, they are kept to come back
+                self.set_roi_rect([10, 10, 30, 30]);
+                self.set_transect(vec![[5.0, 5.0], [45.0, 45.0]]);
+                if self.series.roi_rect.is_none() || !self.transect.on {
+                    return fail("an ROI and a transect should be set on B before the map's CRS is chosen");
+                }
                 st.pts = vec![[self.series.pins.len() as f64, 0.0]];
                 st.frames = 0;
                 next(st, "back on B: placed where they were");
@@ -725,6 +731,16 @@ impl State {
                         return fail("the map's CRS should be asked for: the canvas is being opened");
                     }
                     st.frames = 1;
+                    return None;
+                }
+                if st.frames == 2 {
+                    // the keys of the last frame (R: ROI polygon, T: transect) were not taken: nothing of the series
+                    if self.series.poly.on || self.transect_draft.mode {
+                        return fail("in the map's CRS the ROI and transect shortcuts should do nothing");
+                    }
+                    println!("    in the layer's CRS: no pin, no ROI, no transect, the series' tools blocked");
+                    st.frames = 0;
+                    next(st, "the map drawn in a vector layer's CRS over the series, the series' tools off");
                     return None;
                 }
                 if self.view_enter.is_some() || self.opening.is_some() {
@@ -762,8 +778,41 @@ impl State {
                     "    the map in lon/lat: a canvas of {w} x {h} px under the points, the {} series kept",
                     st.pts[0][1]
                 );
-                st.frames = 0;
-                next(st, "the map drawn in a vector layer's CRS over the series");
+                // what works on the series does nothing on the canvas' grid
+                self.drop_pin(10, 10);
+                self.add_pin(11, 11);
+                self.set_roi_rect([1, 1, 20, 20]);
+                self.set_transect(vec![[1.0, 1.0], [20.0, 20.0]]);
+                if !self.series.pins.is_empty() || self.series.roi_rect.is_some() || self.transect.on {
+                    return fail("in the map's CRS no pin, ROI or transect should be made on the canvas");
+                }
+                if self.view_back.as_ref().is_none_or(|b| b.roi.is_none() || b.pins.is_empty()) {
+                    return fail("the ROI and the pins of the series should be kept for the way back");
+                }
+                // a vector layer's menu: Extract series and the others are blocked, with the reason
+                let Some(why) = self.series_blocked() else {
+                    return fail("in the map's CRS the series' tools should be blocked, with a reason");
+                };
+                if !why.contains("plots.geojson") || !why.contains("Back to the series' CRS") {
+                    return fail(&format!("the reason should name the layer and the way back: {why}"));
+                }
+                let id = self.vectors[p].id;
+                self.open_extract(id);
+                self.open_zonal(id);
+                self.open_rasterize(id);
+                self.open_profiles(id);
+                if self.extract.open || self.zonal.show || self.raster.show || self.profiles.show {
+                    return fail("Extract series, Zonal, Rasterize and Profiles should not open in the map's CRS");
+                }
+                match self.status_view_label() {
+                    Some(l) if l.starts_with("Map CRS: plots.geojson") => println!("    status label: {l}"),
+                    other => return fail(&format!("the status bar should say the map's CRS: {other:?}")),
+                }
+                // the shortcuts of this frame (taken at its end): R and T
+                self::key(ctx, egui::Key::R, egui::Modifiers::NONE);
+                self::key(ctx, egui::Key::T, egui::Modifiers::NONE);
+                st.frames = 2;
+                return None;
             }
             129 => {
                 // back to the series: the Layers menu's item, then the canvas again and a series made active
@@ -782,6 +831,10 @@ impl State {
                         if self.series.pins.len() as f64 != st.pts[0][0] {
                             return fail("the pin of the series should be back");
                         }
+                        if self.series.roi_rect != Some([10, 10, 30, 30]) || !self.transect.on {
+                            return fail("the ROI and the transect of the series should be back");
+                        }
+                        println!("    back on the series: its pin, ROI and transect are where they were");
                         st.frames = 1;
                     }
                     1 => {
@@ -816,6 +869,8 @@ impl State {
                         if self.canvas_index().is_some() || self.canvas_active() || self.map_view_mode() {
                             return fail("a series made active should close the canvas");
                         }
+                        self.clear_roi();
+                        self.clear_transect();
                         while !self.vectors.is_empty() {
                             self.remove_vector(0);
                         }

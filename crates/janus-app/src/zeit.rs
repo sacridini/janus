@@ -788,69 +788,81 @@ impl State {
                 categories.push(&t.category);
             }
         }
-        for c in categories {
-            let tools: Vec<&Tool> = m.tools.iter().filter(|t| t.category == c).collect();
-            let preparation = c == janus_zeit::DATA_PREPARATION;
-            let classification = c == janus_zeit::CLASSIFICATION;
-            if tools.is_empty() && !preparation && !classification {
-                continue;
+        // the map in a vector layer's CRS: the tools of the series are off, with the way back
+        let blocked = self.series_blocked();
+        if let Some(why) = &blocked {
+            ui.weak(why.clone());
+            if ui.small_button("Back to the series' CRS").clicked() {
+                let ctx = ui.ctx().clone();
+                self.leave_map_view(&ctx);
+                ui.close();
             }
-            // a category with a tool open is marked
-            let any_open = tools.iter().any(|t| self.zeit.tools.get(&t.id).is_some_and(|u| u.open))
-                || classification && (self.ml.open || self.fields.show)
-                || preparation && (self.reg.show || self.speckle.show || self.harmonize.show || self.warp.show);
-            let label = format!("{c}{}", if any_open { "  \u{25cf}" } else { "" });
-            let sub = ui.menu_button(label, |ui| {
-                for t in tools {
-                    // TWDTW, SOM and k-means: methods of the Classification window
-                    let method = crate::methods::Kind::of_tool(&t.id);
-                    let open = match method {
-                        Some(k) => self.ml.open && self.ml.kind == k,
-                        None => self.zeit.tools.get(&t.id).is_some_and(|u| u.open),
-                    };
-                    let mut b = ui.add(egui::Button::selectable(open, &t.name));
-                    if !t.description.is_empty() {
-                        b = b.on_hover_text(&t.description);
-                    }
-                    if b.clicked() {
-                        match method {
-                            Some(k) => {
-                                (self.ml.open, self.ml.kind, self.ml.tab) = (!open, k, 1);
-                            }
-                            None => self.set_tool_open(t, !open),
+        }
+        ui.add_enabled_ui(blocked.is_none(), |ui| {
+            for c in categories {
+                let tools: Vec<&Tool> = m.tools.iter().filter(|t| t.category == c).collect();
+                let preparation = c == janus_zeit::DATA_PREPARATION;
+                let classification = c == janus_zeit::CLASSIFICATION;
+                if tools.is_empty() && !preparation && !classification {
+                    continue;
+                }
+                // a category with a tool open is marked
+                let any_open = tools.iter().any(|t| self.zeit.tools.get(&t.id).is_some_and(|u| u.open))
+                    || classification && (self.ml.open || self.fields.show)
+                    || preparation && (self.reg.show || self.speckle.show || self.harmonize.show || self.warp.show);
+                let label = format!("{c}{}", if any_open { "  \u{25cf}" } else { "" });
+                let sub = ui.menu_button(label, |ui| {
+                    for t in tools {
+                        // TWDTW, SOM and k-means: methods of the Classification window
+                        let method = crate::methods::Kind::of_tool(&t.id);
+                        let open = match method {
+                            Some(k) => self.ml.open && self.ml.kind == k,
+                            None => self.zeit.tools.get(&t.id).is_some_and(|u| u.open),
+                        };
+                        let mut b = ui.add(egui::Button::selectable(open, &t.name));
+                        if !t.description.is_empty() {
+                            b = b.on_hover_text(&t.description);
                         }
-                        ui.close();
+                        if b.clicked() {
+                            match method {
+                                Some(k) => {
+                                    (self.ml.open, self.ml.kind, self.ml.tab) = (!open, k, 1);
+                                }
+                                None => self.set_tool_open(t, !open),
+                            }
+                            ui.close();
+                        }
                     }
-                }
+                    if preparation {
+                        ui.separator();
+                        self.preparation_menu(ui);
+                    }
+                    if classification {
+                        ui.separator();
+                        self.ml_menu(ui);
+                        self.fields_menu(ui);
+                    }
+                });
                 if preparation {
-                    ui.separator();
-                    self.preparation_menu(ui);
+                    self.shots_menu("Data preparation", sub.response.rect, None);
                 }
-                if classification {
-                    ui.separator();
-                    self.ml_menu(ui);
-                    self.fields_menu(ui);
-                }
-            });
-            if preparation {
-                self.shots_menu("Data preparation", sub.response.rect, None);
             }
-        }
-        ui.separator();
-        self.ard_menu(ui);
-        self.tsa_menu(ui);
-        ui.separator();
-        if ui
-            .add(egui::Button::selectable(self.calc.show, "Raster calculator..."))
-            .on_hover_text(
-                "An expression over the open layers: bands, indices, a series with an image,\n\
-                 series matched by date, reductions over time (max, median, count...), rules",
-            )
-            .clicked()
-        {
-            self.calc.show = !self.calc.show;
-            ui.close();
-        }
+            ui.separator();
+            self.ard_menu(ui);
+            self.tsa_menu(ui);
+            ui.separator();
+            if ui
+                .add(egui::Button::selectable(self.calc.show, "Raster calculator..."))
+                .on_hover_text(
+                    "An expression over the open layers: bands, indices, a series with an image,\n\
+                     series matched by date, reductions over time (max, median, count...), rules",
+                )
+                .clicked()
+            {
+                self.calc.show = !self.calc.show;
+                ui.close();
+            }
+        });
         if ui.add(egui::Button::selectable(self.zeit.show_tasks, "Tasks")).clicked() {
             self.zeit.show_tasks = !self.zeit.show_tasks;
             ui.close();

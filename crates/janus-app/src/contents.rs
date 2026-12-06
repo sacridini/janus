@@ -904,7 +904,13 @@ impl State {
     }
 
     fn vector_row(&mut self, ui: &mut Ui, li: usize, place: (usize, usize, usize), acts: &mut Vec<Act>) {
-        let has = self.session.is_some();
+        // the map in a vector layer's CRS: what works on the series is off, with the reason
+        let blocked = self.series_blocked();
+        let has = self.session.is_some() && blocked.is_none();
+        let dis = |r: egui::Response| match &blocked {
+            Some(b) => r.on_disabled_hover_text(b.clone()),
+            None => r,
+        };
         let pos = place.0;
         let name = self.vectors[li].name.clone();
         if !self.contents.shows(&name) {
@@ -990,20 +996,18 @@ impl State {
                     acts.push(Act::AttributeTable(id));
                     ui.close();
                 }
-                if ui.add_enabled(has, egui::Button::new("Interpret (label) its features...")).clicked() {
+                if dis(ui.add_enabled(has, egui::Button::new("Interpret (label) its features..."))).clicked() {
                     acts.push(Act::Interpret(id));
                     ui.close();
                 }
-                if ui
-                    .add_enabled(has && v.why.is_empty(), egui::Button::new("Extract series to CSV..."))
+                if dis(ui.add_enabled(has && v.why.is_empty(), egui::Button::new("Extract series to CSV...")))
                     .on_hover_text("The series of every feature (a point's pixel, a polygon's mean)")
                     .clicked()
                 {
                     acts.push(Act::ExtractVector(id));
                     ui.close();
                 }
-                if ui
-                    .add_enabled(has, egui::Button::new("Rasterize on the series' grid..."))
+                if dis(ui.add_enabled(has, egui::Button::new("Rasterize on the series' grid...")))
                     .on_hover_text(
                         "A mask, the features' numbers or an attribute (a text as classes) on the active series' grid",
                     )
@@ -1012,8 +1016,7 @@ impl State {
                     acts.push(Act::Rasterize(id));
                     ui.close();
                 }
-                if ui
-                    .add_enabled(has, egui::Button::new("Zonal statistics over time..."))
+                if dis(ui.add_enabled(has, egui::Button::new("Zonal statistics over time...")))
                     .on_hover_text(
                         "Each feature's statistics, or the area of each class, at every date of the active series",
                     )
@@ -1023,8 +1026,7 @@ impl State {
                     ui.close();
                 }
                 if v.data.lines > 0
-                    && ui
-                        .add_enabled(has, egui::Button::new("Profiles of every line..."))
+                    && dis(ui.add_enabled(has, egui::Button::new("Profiles of every line...")))
                         .on_hover_text("Each line sampled along its length at every date of the active series (a CSV)")
                         .clicked()
                 {

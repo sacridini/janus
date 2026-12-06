@@ -104,6 +104,10 @@ pub struct ZonalUi {
 
 impl State {
     pub(crate) fn open_zonal(&mut self, vector: u32) {
+        // the map in a vector layer's CRS: not on the series (the menu says why)
+        if self.series_blocked().is_some() {
+            return;
+        }
         if self.zonal.vector != Some(vector) {
             self.zonal.id_field.clear();
             self.zonal.name.clear();

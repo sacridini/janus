@@ -135,7 +135,7 @@ impl State {
     /// polyline, without data where it leaves the layer).
     pub fn set_transect(&mut self, mut pts: Vec<[f64; 2]>) {
         self.clear_transect();
-        let Some(s) = &self.session else { return };
+        let Some(s) = self.session.as_ref().filter(|_| !self.map_view_mode()) else { return };
         if pts.len() < 2 {
             return;
         }
@@ -329,7 +329,8 @@ impl State {
         if !self.transect.on {
             return;
         }
-        let Some(s) = &self.session else {
+        // on the map in a vector layer's CRS the transect is kept in view_back, not carried over the canvas
+        let Some(s) = self.session.as_ref().filter(|_| !self.map_view_mode()) else {
             self.clear_transect();
             return;
         };
@@ -438,6 +439,10 @@ impl State {
     /// Backspace / Delete take the last vertex back.
     pub(crate) fn transect_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Key;
+        if self.map_view_mode() {
+            self.transect_draft.mode = false;
+            return;
+        }
         let (t, enter, back, esc) = ctx.input(|i| {
             (
                 i.key_pressed(Key::T) && i.modifiers.is_none(),

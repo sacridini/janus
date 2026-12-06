@@ -202,6 +202,9 @@ impl State {
             out.push(Command { cmd, label: label.into(), category: cat.into(), keys, detail: String::new(), disabled });
         };
         let series = if has { None } else { no_series() };
+        // what works on the series, off while the map is in a vector layer's CRS (the map's own commands stay)
+        let blocked = self.series_blocked();
+        let series_only = blocked.clone().or_else(|| series.clone());
         // File
         add(Cmd::OpenFiles, "File", "Open file(s)...", "Ctrl+O", None);
         add(Cmd::OpenFolder, "File", "Open folder...", "Ctrl+Shift+O", None);
@@ -212,7 +215,7 @@ impl State {
         add(Cmd::OpenSeparate, "File", "Open files as separate layers...", "", None);
         add(Cmd::OpenVector, "File", "Open vector file...", "", None);
         add(Cmd::Export(1), "File", "Export map as PNG...", "Ctrl+E", series.clone());
-        add(Cmd::Export(2), "File", "Export values as GeoTIFF...", "Ctrl+Shift+E", series.clone());
+        add(Cmd::Export(2), "File", "Export values as GeoTIFF...", "Ctrl+Shift+E", series_only.clone());
         let geo = self.session.as_ref().is_some_and(|s| s.info.geo_transform.is_some());
         add(
             Cmd::Export(3),
@@ -221,7 +224,7 @@ impl State {
             "Ctrl+Shift+V",
             need(geo, "a georeferenced series"),
         );
-        add(Cmd::Export(5), "File", "Export animation (GIF, MP4, WebM)...", "Ctrl+Shift+A", series.clone());
+        add(Cmd::Export(5), "File", "Export animation (GIF, MP4, WebM)...", "Ctrl+Shift+A", series_only.clone());
         add(Cmd::NewProject, "File", "New project", "", None);
         add(Cmd::OpenProject, "File", "Open project...", "", None);
         add(Cmd::SaveProject, "File", "Save project", "Ctrl+S", None);
@@ -251,14 +254,14 @@ impl State {
         for v in self.saved_views() {
             add(Cmd::SavedView(v.name.clone()), "View", &format!("Saved view: {}", v.name), "", series.clone());
         }
-        add(Cmd::Transect, "View", "Draw transect", "T", series.clone());
+        add(Cmd::Transect, "View", "Draw transect", "T", series_only.clone());
         add(Cmd::ClearTransect, "View", "Clear transect", "", need(self.transect.on, "there is no transect"));
-        add(Cmd::RoiPolygon, "View", "Draw ROI polygon", "R", series.clone());
+        add(Cmd::RoiPolygon, "View", "Draw ROI polygon", "R", series_only.clone());
         let roi = need(self.series.roi_rect.is_some(), "there is no ROI");
         add(Cmd::EditRoi, "View", "Edit ROI vertices", "Shift+R", roi.clone());
         add(Cmd::SaveRoi, "View", "Save ROI as vector...", "GeoPackage GeoJSON", roi.clone());
         add(Cmd::ClearRoi, "View", "Clear ROI", "", roi);
-        add(Cmd::Analysis, "View", "Analysis panel", "", series.clone());
+        add(Cmd::Analysis, "View", "Analysis panel", "", series_only.clone());
         add(Cmd::Embeddings, "View", "Embeddings panel", "", None);
         add(Cmd::Interpretation, "View", "Interpretation panel", "", None);
         add(
@@ -278,12 +281,12 @@ impl State {
         add(Cmd::FirstDate, "Time", "First date", "Home", no_dates.clone());
         add(Cmd::LastDate, "Time", "Last date", "End", no_dates);
         // Tools
-        let info = self.session.as_ref().map(|s| s.info.clone());
+        let info = self.session.as_ref().filter(|_| blocked.is_none()).map(|s| s.info.clone());
         for t in &janus_zeit::manifest().tools {
             let why = if t.input.as_deref() == Some("folder") {
                 None // runs on a folder, with no series open
             } else {
-                info.as_ref().map_or(Some("open a series first".to_string()), |i| crate::zeit::applicability(t, i))
+                info.as_ref().map_or(blocked.clone().or_else(no_series), |i| crate::zeit::applicability(t, i))
             };
             let mut c = Command {
                 cmd: Cmd::Tool(t.id.clone()),
@@ -303,29 +306,29 @@ impl State {
         let mut add = |cmd: Cmd, cat: &str, label: &str, keys: &'static str, disabled: Option<String>| {
             out.push(Command { cmd, label: label.into(), category: cat.into(), keys, detail: String::new(), disabled });
         };
-        add(Cmd::Calculator, "Tools", "Raster calculator...", "", None);
+        add(Cmd::Calculator, "Tools", "Raster calculator...", "",blocked.clone());
         // Janus' own preparations, in Tools > Data preparation as Zeit's
         let prep = format!("Tools > {}", janus_zeit::DATA_PREPARATION);
-        add(Cmd::Regularize, &prep, "Regularize series...", "", None);
-        add(Cmd::Speckle, &prep, "Speckle filter...", "radar Sentinel-1 Lee Quegan", None);
-        add(Cmd::Harmonize, &prep, "Harmonize sensors...", "Landsat Sentinel-2 HLS bandpass", None);
-        add(Cmd::Warp, &prep, "Reproject, resample, clip...", "", None);
+        add(Cmd::Regularize, &prep, "Regularize series...", "",blocked.clone());
+        add(Cmd::Speckle, &prep, "Speckle filter...", "radar Sentinel-1 Lee Quegan",blocked.clone());
+        add(Cmd::Harmonize, &prep, "Harmonize sensors...", "Landsat Sentinel-2 HLS bandpass",blocked.clone());
+        add(Cmd::Warp, &prep, "Reproject, resample, clip...", "",blocked.clone());
         add(Cmd::BuildSeries, "File", "Build series...", "", None);
         add(Cmd::BuildVrt, "File", "Build VRT...", "mosaic stack gdalbuildvrt", None);
-        add(Cmd::SaveSeries, "File", "Save series as...", "", need(self.session.is_some(), "no series open"));
+        add(Cmd::SaveSeries, "File", "Save series as...", "", blocked.clone().or_else(|| need(self.session.is_some(), "no series open")));
         add(
             Cmd::DeepLearning,
             &format!("Tools > {}", janus_zeit::CLASSIFICATION),
             "Classification (Random Forest, TempCNN, L-TAE, Presto, U-TAE)...",
             "",
-            None,
+            blocked.clone(),
         );
         add(
             Cmd::TimeSeriesAnalysis,
             "Tools",
             "Time series analysis (FORCE)...",
             "TSA chain interpolate standardize temporal metrics fold trend CAT polar phenology clear-sky",
-            None,
+            blocked.clone(),
         );
         add(
             Cmd::AnalysisReadyData,

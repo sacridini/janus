@@ -30,6 +30,10 @@ pub struct RasterizeUi {
 
 impl State {
     pub(crate) fn open_rasterize(&mut self, vector: u32) {
+        // the map in a vector layer's CRS: not on the series (the menu says why)
+        if self.series_blocked().is_some() {
+            return;
+        }
         if self.raster.vector != Some(vector) {
             self.raster.field.clear();
             self.raster.name.clear();

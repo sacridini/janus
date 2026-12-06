@@ -360,7 +360,17 @@ impl State {
         // from the right: the tasks, the CRS, the scale, the zoom; then, in what is left, what is under the cursor
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             self.tasks_status(ui);
-            if let Some(s) = &self.session
+            // the map in a vector layer's CRS: which one, and the way back
+            if let Some(label) = self.status_view_label() {
+                let r = ui.add(egui::Button::new(RichText::new(label).strong().color(crate::theme::accent())).small());
+                if r.on_hover_text("The map is drawn in this vector layer's CRS: click to go back to the series' CRS")
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    self.leave_map_view(&ctx);
+                }
+                sep(ui);
+            } else if let Some(s) = &self.session
                 && !self.vectors_only()
             {
                 let info = &s.info;

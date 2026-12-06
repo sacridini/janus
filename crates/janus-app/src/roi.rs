@@ -173,6 +173,10 @@ impl State {
     /// cancels.
     pub(crate) fn roi_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Key;
+        if self.map_view_mode() {
+            self.series.poly = PolygonDraft::default();
+            return;
+        }
         let (r, enter, back, esc) = ctx.input(|i| {
             (
                 i.key_pressed(Key::R) && i.modifiers.is_none(),

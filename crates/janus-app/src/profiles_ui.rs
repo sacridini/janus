@@ -41,6 +41,10 @@ pub struct ProfilesUi {
 
 impl State {
     pub(crate) fn open_profiles(&mut self, vector: u32) {
+        // the map in a vector layer's CRS: not on the series (the menu says why)
+        if self.series_blocked().is_some() {
+            return;
+        }
         if self.profiles.vector != Some(vector) {
             // the first field (often the line's name or code) ticked
             let first = self.vectors.iter().find(|v| v.id == vector).is_some_and(|v| !v.data.fields.is_empty());

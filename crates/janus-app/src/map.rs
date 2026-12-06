@@ -326,13 +326,17 @@ impl State {
         let shift = ui.input(|i| i.modifiers.shift);
         // R: a polygon's vertices or a freehand outline (no pan, no pin)
         let at_pointer = resp.interact_pointer_pos().or(resp.hover_pos()).map(|p| src_at(m, p));
-        let drawing = self.transect_input(ui, resp, at_pointer)
-            || self.polygon_input(ui, resp, at_pointer)
-            || self.roi_edit_input(ui, resp, at_pointer);
+        // (not on the map in a vector layer's CRS: the series' ROI and transect are off there)
+        let in_view = self.map_view_mode();
+        let drawing = !in_view
+            && (self.transect_input(ui, resp, at_pointer)
+                || self.polygon_input(ui, resp, at_pointer)
+                || self.roi_edit_input(ui, resp, at_pointer));
         let poly_on = self.series.poly.on || drawing;
         let m = &mut self.map;
         // Shift + drag: an ROI rectangle (no pan, no pin)
         if !drawing
+            && !in_view
             && resp.drag_started_by(egui::PointerButton::Primary)
             && shift
             && let Some(p) = resp.interact_pointer_pos()
@@ -436,6 +440,7 @@ impl State {
         self.feature_menu_ui(resp, open_menu);
         if resp.hovered()
             && !poly_on
+            && !self.canvas_active()
             && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
             && let Some(id) = self.series.pins.last().map(|p| p.id)
         {
