@@ -2038,7 +2038,12 @@ impl State {
             self.remove_selected(ctx);
         }
         self.undo_shortcuts(ctx);
-        if ctx.egui_wants_keyboard_input() || self.session.is_none() {
+        if ctx.egui_wants_keyboard_input() {
+            return act;
+        }
+        if self.session.is_none() {
+            // no series: up and down still walk the layers on the list (vector layers, maps of runs)
+            self.step_shortcuts(ctx);
             return act;
         }
         self.interp_shortcuts(ctx);

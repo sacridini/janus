@@ -51,6 +51,19 @@ pub struct ContentsUi {
     step_areas: Vec<(u64, Rect)>,
     /// the date (band) shown changed by the up and down keys: its row is scrolled to
     scroll_step: bool,
+    /// the row the up and down keys moved to: scrolled to when drawn
+    scroll_to: Option<Sel>,
+}
+
+/// The row next to `cur` in the list (`dir` 1: below, -1: above), none past an end; with `cur` not on the list, the
+/// first row going down, the last going up.
+pub(crate) fn next_row(order: &[Sel], cur: Option<Sel>, dir: i64) -> Option<Sel> {
+    match cur.and_then(|c| order.iter().position(|&x| x == c)) {
+        Some(k) if dir > 0 => order.get(k + 1).copied(),
+        Some(k) => k.checked_sub(1).map(|k| order[k]),
+        None if dir > 0 => order.first().copied(),
+        None => order.last().copied(),
+    }
 }
 
 /// A series' row unfolded from the start: a stack's bands (what it holds).
@@ -101,6 +114,14 @@ impl ContentsUi {
     /// The row's Close item: the selection when the row is in it with others (how many), else the row alone.
     fn closes_selection(&self, s: Sel) -> Option<usize> {
         (self.selected.len() > 1 && self.selected.contains(&s)).then_some(self.selected.len())
+    }
+
+    /// The row `me` just drawn, scrolled into view if the up and down keys moved to it.
+    fn scroll_if_moved_to(&mut self, me: Sel, row: &Response) {
+        if self.scroll_to == Some(me) {
+            self.scroll_to = None;
+            row.scroll_to_me(None);
+        }
     }
 
     fn is_open(&self, key: &str, default: bool) -> bool {
@@ -980,6 +1001,7 @@ impl State {
                 ui.weak("Click: select it (Ctrl, Shift: several). Delete or Ctrl+D: close the ones selected.");
             };
             let out_row = out.row.on_hover_ui(tip);
+            contents.scroll_if_moved_to(me, &out_row);
             select_on_click(ui, &out_row, &out.more, me, contents);
             drag_to_reorder(ui, &out_row, pos, acts);
             let style_name = &mut contents.style_name;
@@ -1189,6 +1211,7 @@ impl State {
             tip += "\n\nClick: make it active. Double click: zoom to it. Drag: reorder.\nCtrl + click, Shift + click: \
                     select several. Delete or Ctrl+D: close the ones selected.";
             let out_row = out.row.on_hover_text(tip);
+            self.contents.scroll_if_moved_to(me, &out_row);
             select_on_click(ui, &out_row, &out.more, me, &mut self.contents);
             // Ctrl or Shift: the selection alone
             if out_row.clicked() && !is_active && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
@@ -1379,27 +1402,73 @@ impl State {
             .is_some_and(|s| self.contents.is_open(&format!("s{}", s.info.id), unfolded_at_first(&s.info)))
     }
 
-    /// Tab unfolds and folds the active series' dates (a stack's bands) in Layers; up and down show the one above or
-    /// below on the map, as a click on its row (the layer shown if it was hidden).
+    /// Tab unfolds and folds the active series' dates (a stack's bands) in Layers; up and down walk the list as it is
+    /// drawn (see `step_list`).
     pub(crate) fn step_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Key;
-        let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return };
-        if info.t() < 2 || self.layers.get(self.active).is_none_or(|l| l.canvas) {
-            return;
-        }
-        if take_tab(ctx, egui::Modifiers::NONE) {
+        if let Some(info) = self.session.as_ref().map(|s| s.info.clone())
+            && info.t() >= 2
+            && self.layers.get(self.active).is_some_and(|l| !l.canvas)
+            && take_tab(ctx, egui::Modifiers::NONE)
+        {
             self.contents.toggle(&format!("s{}", info.id), unfolded_at_first(&info));
+        }
+        if self.palette.open {
+            return;
         }
         let (up, down) = ctx.input(|i| {
             let pressed = |k| i.modifiers.is_none() && i.key_pressed(k);
             (pressed(Key::ArrowUp), pressed(Key::ArrowDown))
         });
         if up != down {
-            self.step_date(if down { 1 } else { -1 });
-            self.layers[self.active].visible = true;
-            self.map.dirty = true;
-            self.contents.scroll_step = true;
+            self.step_list(if down { 1 } else { -1 }, ctx);
         }
+    }
+
+    /// Up (-1) and down (1) move one row in Layers, as drawn: on the active series unfolded, its dates first (the
+    /// layer shown, as a click on a date), then the row above or below. A row is what a plain click on it does: the
+    /// layer selected alone, a series made active too. Group headers, web maps and the basemap are not visited (a
+    /// click on them selects no layer), nor the rows of a folded group or a filter hides. No wrap at the ends.
+    fn step_list(&mut self, dir: i64, ctx: &egui::Context) {
+        let active = self
+            .session
+            .as_ref()
+            .filter(|_| self.layers.get(self.active).is_some_and(|l| !l.canvas))
+            .map(|s| Sel::Series(s.info.id));
+        // the row now: the one selected alone (a series only if it is the active one), else the active series
+        let c = &self.contents;
+        let cur = (c.selected.len() == 1)
+            .then(|| c.selected.iter().next().copied())
+            .flatten()
+            .filter(|s| !matches!(s, Sel::Series(_)) || Some(*s) == active)
+            .or(active);
+        if cur.is_some()
+            && cur == active
+            && let Some(info) = self.session.as_ref().map(|s| s.info.clone())
+            && info.t() >= 2
+            && self.active_unfolded()
+        {
+            let (n, t0) = (info.t() as i64, self.display.t as i64);
+            let t = self.display.step_date(&info, self.display.t, dir);
+            // a step that wraps round (or leaves the dates) is the end of them: on to the next row
+            if (dir > 0 && t > t0 && t < n) || (dir < 0 && t < t0 && t >= 0) {
+                self.set_date(t as usize);
+                self.layers[self.active].visible = true;
+                self.map.dirty = true;
+                self.contents.scroll_step = true;
+                return;
+            }
+        }
+        let Some(next) = next_row(&self.contents.order, cur, dir) else { return };
+        self.contents.click(next, egui::Modifiers::NONE);
+        self.contents.scroll_to = Some(next);
+        if matches!(next, Sel::Series(_))
+            && let Some(i) = (0..self.layers.len()).find(|&i| self.sel_of(Item::Series(i)) == Some(next))
+            && i != self.active
+        {
+            self.set_active(i, ctx);
+        }
+        self.map.dirty = true;
     }
 
     /// A series' date being dragged: what letting it go does, by the pointer; let go outside the series' rows, it
@@ -1512,6 +1581,7 @@ impl State {
                 r.path,
                 if r.source.is_empty() { "a series" } else { &r.source }
             ));
+            self.contents.scroll_if_moved_to(me, &out_row);
             select_on_click(ui, &out_row, &out.more, me, &mut self.contents);
             drag_to_reorder(ui, &out_row, pos, acts);
             let mut menu = |ui: &mut Ui| {
@@ -1920,5 +1990,18 @@ mod tests {
         assert_eq!(sel(&c), [rows[0], rows[1], rows[2]]);
         assert_eq!(c.closes_selection(rows[1]), Some(3));
         assert_eq!(c.closes_selection(rows[3]), None);
+    }
+
+    /// Up and down on the list: the row above or below, none past an end, the ends for a row not on it.
+    #[test]
+    fn next_row_walks_the_list() {
+        let rows = [Sel::Series(1), Sel::Vector(2), Sel::Result(3)];
+        assert_eq!(next_row(&rows, Some(rows[0]), 1), Some(rows[1]));
+        assert_eq!(next_row(&rows, Some(rows[1]), -1), Some(rows[0]));
+        assert_eq!(next_row(&rows, Some(rows[2]), 1), None);
+        assert_eq!(next_row(&rows, Some(rows[0]), -1), None);
+        assert_eq!(next_row(&rows, Some(Sel::Vector(9)), 1), Some(rows[0]));
+        assert_eq!(next_row(&rows, None, -1), Some(rows[2]));
+        assert_eq!(next_row(&[], None, 1), None);
     }
 }
