@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v1.26.0",
+    "version": "1.26.0",
+    "date": "2026-12-06",
+    "blocks": [
+      {
+        "p": "The map in a vector layer's CRS: Layers > a vector layer's menu > Use this layer's CRS for the map draws the map in that CRS, as a GIS's project CRS, the series kept open and drawn reprojected (what works on the active series is off meanwhile, with a way back that puts its pins, ROI and transect back). A vector layer far from the series, outside its CRS's area of use, is reached by panning and Zoom to it. A right click on a feature on the map: Show in attribute table (its row picked and highlighted), Zoom to feature, Use as ROI or Follow as transect. Vector layers alone: no pixel outline and no pins. The map's keys (Tab, up and down on the dates) no longer stop when a button or a Layers row holds the focus"
+      }
+    ]
+  },
+  {
     "tag": "v1.25.0",
     "version": "1.25.0",
     "date": "2026-12-04",
