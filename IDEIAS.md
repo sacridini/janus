@@ -2487,6 +2487,24 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   widget que não é campo de texto focado (autoteste 420). Ficou para depois: com o mapa no CRS de um
   vetor, as janelas de ferramentas ficam escondidas e uma tarefa em andamento nelas só entrega o
   resultado na volta.
+- 1.27.0: quatro ferramentas de visualizador. A régua (`U` ou View > Measure distance and area;
+  `ruler.rs`, `janus-geo/src/measure.rs`): cliques são vértices e o arrasto ainda move o mapa, a
+  distância aparece ao lado de cada vértice e, de três em diante, o polígono é preenchido com área e
+  perímetro; geodésica no elipsoide WGS 84 (geographiclib) onde há georreferência, em pixels onde não
+  há; funciona no mapa em CRS de um vetor e só com vetores; `T` e `R` a desligam e ela os desliga
+  (autoteste 421). Propriedades da camada (Properties... no menu da camada e Layers > Layer properties
+  na paleta; `properties.rs`): Summary (arquivo, driver, tamanho em disco, grade, CRS com código,
+  unidades e área de uso, extensão, bandas, armazenamento, metadados, subdatasets; num vetor,
+  geometria, feições e campos) e o texto do gdalinfo / ogrinfo, lidos numa thread sem estatísticas
+  (autoteste 422). Modos de stretch no Display (`display.rs` `Stretch`, `panels.rs`): Auto,
+  percentis, mín-máx e média ± kσ por camada, guardados no estilo, e Visible area, que fixa o range
+  pelos pixels à vista (autoteste 423). Copy coordinate (`coord_menu.rs`, `janus-geo/src/coords.rs`,
+  `status.rs`, `settings.rs`, `navigation.rs`): o clique direito copia o ponto em graus decimais,
+  DMS, UTM, MGRS, CRS da camada e pixel; a barra de status escolhe o formato (Settings > Interface >
+  Coordinates); o Go to lê MGRS e UTM com letra de banda (autoteste 424). Ficou para depois: Visible
+  area só vale na série ativa, não nos mapas que uma execução gerou; UTM e MGRS não têm UPS perto dos
+  polos (nada além de 84 N e 80 S); uma letra de banda S colada de outra ferramenta é lida como
+  hemisfério sul.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
