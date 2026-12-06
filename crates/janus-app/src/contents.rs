@@ -58,6 +58,11 @@ fn unfolded_at_first(info: &janus_cube::CubeInfo) -> bool {
     info.stack && info.t() <= 16
 }
 
+/// The id of the last active row drawn in Layers (the self-test gives it the focus).
+pub(crate) fn active_row_id(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp(egui::Id::new("active row id")))
+}
+
 /// Whether Tab (with `m`) was pressed, taken from egui too: it would give the focus to a button, and the window's keys
 /// would stop there.
 pub(crate) fn take_tab(ctx: &egui::Context, m: egui::Modifiers) -> bool {
@@ -275,6 +280,9 @@ pub(crate) fn row(ui: &mut Ui, visible: Option<&mut bool>, r: &Row) -> RowOut {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
     let v = ui.visuals().clone();
     let id = resp.id;
+    if r.active {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("active row id"), id));
+    }
     let shown = visible.as_ref().is_none_or(|v| **v);
     // the background: the active row and the selected ones tinted, a bar of the accent at the active one's left, the
     // selected ones outlined; the row under the pointer lighter

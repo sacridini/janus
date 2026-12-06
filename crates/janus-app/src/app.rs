@@ -2003,6 +2003,17 @@ impl State {
         if chord(Modifiers::COMMAND, Key::G) {
             self.toggle_goto();
         }
+        // only a text field being edited keeps the keys. Any other widget with the focus (a Layers row or a button
+        // that Tab or the arrows reached) gives it up: with it, egui would use Tab and the arrows to move the focus
+        // between widgets and every key of the map would stop until a click elsewhere
+        if !ctx.text_edit_focused() {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+                m.move_focus(egui::FocusDirection::None);
+            });
+        }
         // the Layers list clicked last: Delete or Ctrl+D closes the layers selected on it (taken from the map's pins
         // and the ROI's vertices)
         if self.contents.focused
