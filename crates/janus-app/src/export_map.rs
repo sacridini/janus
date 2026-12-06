@@ -482,9 +482,9 @@ impl State {
             // vector layers under the ROI and the pins, as on the map: the ones the GPU drew are in the image
             // already, in their place in the drawing order
             for v in self.vectors.iter().filter(|v| v.visible && !v.px.is_empty() && !v.gpu.draws(v.placed_for)) {
-                let col: Rgba = v.color.to_array();
                 let dark = rgba(0, 0, 0, 170);
                 for (i, parts) in v.px.iter().enumerate() {
+                    let col: Rgba = v.feature_color(i).to_array();
                     let b = v.boxes[i];
                     if b[0] > b[2] {
                         continue;
@@ -676,6 +676,26 @@ impl State {
                     l.cmap = Some(top.cmap);
                 }
                 legends.push(l);
+            }
+            // the vector layers styled by a column: their classes, the ones drawn first at the bottom
+            let mut styled: Vec<&crate::vectors::VectorLayer> =
+                self.vectors.iter().filter(|v| v.visible && v.colors.is_empty() && v.vstyle.spec.on()).collect();
+            styled.sort_by_key(|v| v.z);
+            for v in styled {
+                let rows = v.vstyle.rows();
+                if !rows.is_empty() {
+                    let classes = rows.iter().map(|r| ([r.color[0], r.color[1], r.color[2], 255], r.label.clone()));
+                    legends.insert(
+                        0,
+                        Legend {
+                            caption: format!("{} - {}", v.name, v.vstyle.spec.field),
+                            cmap: None,
+                            lo: 0.0,
+                            hi: 1.0,
+                            classes: classes.collect(),
+                        },
+                    );
+                }
             }
             draw_legends(&mut cv, &legends, ps);
         }

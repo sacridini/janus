@@ -68,6 +68,8 @@ mod validation;
 mod vector_draw;
 #[path = "ui_test_vectors.rs"]
 mod vectors;
+#[path = "ui_test_vstyle.rs"]
+mod vstyle_check;
 #[path = "ui_test_web.rs"]
 mod web;
 #[path = "ui_test_welcome.rs"]
@@ -149,6 +151,8 @@ pub struct UiTest {
     tune: tune_test::TuneTest,
     /// stages 425-427: File > Open recent (ui_test_recent.rs)
     recent: recent_check::RecentTest,
+    /// stage 428: a vector layer's style by attribute (ui_test_vstyle.rs)
+    vstyle: vstyle_check::VStyleTest,
 }
 
 /// Frames in a row a window may widen (its content changed) before it is a window growing by itself.
@@ -1110,6 +1114,7 @@ impl State {
             423 => return self.test_stretch(st, t0, ctx),
             424 => return self.test_coords(st, t0, ctx),
             425..=427 => return self.test_recent(st, t0, ctx),
+            428 => return self.test_vstyle(st, t0, ctx),
             _ => {}
         }
         None

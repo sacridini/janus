@@ -10,6 +10,7 @@ pub mod plane;
 pub mod polygon_file;
 pub mod profiles;
 pub mod reproject;
+pub mod vector_style;
 pub mod vectors;
 pub mod wayback;
 

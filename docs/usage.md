@@ -422,7 +422,7 @@ Claude Desktop (`claude_desktop_config.json`):
 | Polygonal ROI | `R` (or View → Draw ROI polygon), then click the vertices and close it on the first one, with a double click or `Enter` (`Backspace` undoes a vertex, `Esc` cancels); or, after `R`, drag a freehand outline (lasso), closed when you let go. The statistics, the local PCA of embeddings, the similarity to the ROI and the scatter use the pixels whose centres are inside; a Zeit run on the ROI covers its bounding box. **Alt + click** a polygon of a vector layer (holes included) to make it the ROI; View → Clear ROI |
 | Edit ROI vertices | `Shift+R` (or View → Edit ROI vertices, the command palette) with an ROI, drawn or taken from a polygon of a vector layer (its file is not changed): a square at each vertex, a dot in the middle of each edge. Drag a vertex to move it; drag an edge's middle to add a vertex there; right click a vertex, or `Delete` / `Backspace` over it, to remove it (a ring keeps three). Each change is the ROI at once (its statistics read again) and a step of **Undo** (`Ctrl+Z`); `Shift+R`, `Esc` or `Enter` end the editing. A rectangle edited becomes a polygon of four vertices. Not a GIS editor: one ROI, its vertices only |
 | Save ROI as vector | View → **Save ROI as vector...** (or the command palette): the ROI (a rectangle or a polygon, holes kept) as a GeoPackage (`.gpkg`), GeoJSON (`.geojson`) or shapefile (`.shp`, its text in UTF-8), by the name's extension, in the active layer's CRS (a GeoJSON in WGS 84 when the CRS has no EPSG code, as RFC 7946 asks), a feature with `name`, `layer` and `pixels`; *Open it as a vector layer* adds it to the map. **Alt + click** it later makes the same ROI again, the same pixels inside. A project (File → Save project) keeps the ROI too |
-| Vector layers | File → Add vector layer..., the **Layers** panel (*Add vector layer...*), a drop or the command line: GeoJSON, Shapefile, GeoPackage (each of its layers), KML, FlatGeobuf, GML, GPX or a CSV of points; listed in the **Layers** panel with the series (a new one on top): show/hide, colour, labels (a column's values on the map), move, remove; right click → Zoom to it, Attribute table, Extract series, Interpret. Hovering a point shows its attributes (lines and polygons: hold `Alt`); see [Vector layers](#vector-layers) |
+| Vector layers | File → Add vector layer..., the **Layers** panel (*Add vector layer...*), a drop or the command line: GeoJSON, Shapefile, GeoPackage (each of its layers), KML, FlatGeobuf, GML, GPX or a CSV of points; listed in the **Layers** panel with the series (a new one on top): show/hide, colour, style by a column, labels (a column's values on the map), move, remove; right click → Zoom to it, Attribute table, Extract series, Interpret. Hovering a point shows its attributes (lines and polygons: hold `Alt`); see [Vector layers](#vector-layers) |
 | Series at points or polygons | a vector layer → **Extract series...**: the active layer or every visible one, a row per feature (a column per date) or a row per feature and date; CSV |
 | Interpretation (labelling) | a vector layer → **Interpret...** (the **Interpretation** panel): `←` / `→` (or `N` / `Shift+N`, Page Down / Page Up) next / previous feature, `O` the next without a label, `1`–`9` its label, `0` clears it, `D` the date of the change (the date on the map), `Shift+D` none, `Q` / `W` / `E` the confidence, `Shift+E` another event, `[` / `]` the date on the map; with *Fraction cover* (Validation card): drag over the pixel's cells on an image to paint, right-drag or `X` erases; notes; *Export table...*; with *Response: one label per year* (Validation design or the panel's *Response*): a bar of years (default: the cube's years; or `2018-2023`, `2017, 2019, 2021-2024`, `2000-2020/5`), class and confidence per year, *n/a*, `Tab` / `Shift+Tab` the next / previous year, validated when every year has one; a row per point and year on export |
 | Animation | File → Export animation (`Ctrl+Shift+A`): dates (from, to, step), frame rate, resolution, GIF / MP4 / WebM, date stamp, legend, scale bar, pins, ROI and vector layers; see [Animation](#animation-gif-mp4-webm) |
@@ -1746,6 +1746,20 @@ read as longitude and latitude).
   with *Copy style* (a saved style too), drawn in the map's PNG and the
   animation (*Pins, ROI and vector layers*). `--labels FIELD[,SIZE]` labels
   every vector layer (screenshots).
+- **Style by attribute** (the layer's menu → *Style...*): *Single* is the
+  layer's colour as before; *Categorized* gives each distinct value of a
+  column a colour of its own (numbers sorted as numbers, text as text; no
+  value in grey; past 63 values the rest share one *Other* colour, and the
+  window says so); *Graduated* cuts a numeric column in 2 to 12 classes, by
+  equal intervals or quantiles, with a colormap (a value that is not a number
+  is *no value*; a value on a bound is in the class above it). The window
+  lists the classes with their colour (a click picks another), value or range
+  and number of features; the column is read on a thread when asked. The
+  classes unfold under the layer's row in Layers (at most 12 lines), and are
+  in the PNG's legend. A colour a tool sets feature by feature (the validation
+  sample, the folds) is drawn instead of the style; the style's colours take
+  the layer's colour's opacity. Kept in the project, copied with *Copy style*
+  (a saved style too) and undone.
 - **Attributes**: a file opens with its geometries alone (OGR skips the
   fields: 200 000 polygons of 16 fields read in 0.23 s from a GeoPackage
   instead of 1.07 s, 0.68 s instead of 1.85 s from a Shapefile); the fields

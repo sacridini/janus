@@ -795,6 +795,7 @@ impl State {
             z,
             attrs: Default::default(),
             labels: Default::default(),
+            vstyle: Default::default(),
             pick: Default::default(),
         });
         self.ml.folds_view.layer = Some(id);

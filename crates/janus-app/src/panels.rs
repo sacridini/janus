@@ -506,7 +506,7 @@ pub(crate) fn section(ui: &mut Ui, title: &str) {
 }
 
 /// A colormap's gradient with its name, `width` points wide (ImPlot's ColormapButton).
-fn colormap_button(ui: &mut Ui, cmap: usize, width: f32) -> egui::Response {
+pub(crate) fn colormap_button(ui: &mut Ui, cmap: usize, width: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, crate::fit::scaled(ui, 20.0)), Sense::click());
     let cm = &colormaps::all()[cmap];
     let n = if cm.qualitative { cm.keys().count() } else { 48 };

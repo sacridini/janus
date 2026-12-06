@@ -32,6 +32,8 @@ pub struct SeriesStyle {
 pub struct VectorStyle {
     pub color: Color32,
     pub labels: crate::vector_labels::LabelStyle,
+    /// by a column's values (vector_style.rs)
+    pub by_field: crate::vector_style::StyleSpec,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +90,12 @@ impl LayerStyle {
     pub fn to_text(&self) -> String {
         match self {
             LayerStyle::Vector(v) => {
-                format!("vector;color={}{}", hex(&v.color.to_srgba_unmultiplied()), v.labels.to_text())
+                format!(
+                    "vector;color={}{}{}",
+                    hex(&v.color.to_srgba_unmultiplied()),
+                    v.labels.to_text(),
+                    v.by_field.to_text()
+                )
             }
             LayerStyle::Series(s) => {
                 let cmaps = colormaps::all();
@@ -135,6 +142,7 @@ impl LayerStyle {
             return Some(LayerStyle::Vector(Box::new(VectorStyle {
                 color: Color32::from_rgba_unmultiplied(r, g, b, a),
                 labels,
+                by_field: crate::vector_style::StyleSpec::from_fields(&|k| get(k).map(String::from)),
             })));
         }
         if kind != "series" {
@@ -200,11 +208,13 @@ impl State {
         match sel {
             // a run's map: its colours are its own (its row's details)
             Sel::Result(_) => None,
-            Sel::Vector(id) => {
-                self.vectors.iter().find(|v| v.id == id).map(|v| {
-                    LayerStyle::Vector(Box::new(VectorStyle { color: v.color, labels: v.labels.style.clone() }))
-                })
-            }
+            Sel::Vector(id) => self.vectors.iter().find(|v| v.id == id).map(|v| {
+                LayerStyle::Vector(Box::new(VectorStyle {
+                    color: v.color,
+                    labels: v.labels.style.clone(),
+                    by_field: v.vstyle.spec.clone(),
+                }))
+            }),
             Sel::Series(id) => {
                 let i = self.series_index(id)?;
                 let l = &self.layers[i];
@@ -232,6 +242,7 @@ impl State {
                 let Some(v) = self.vectors.iter_mut().find(|v| v.id == id) else { return false };
                 v.color = st.color;
                 v.labels.set_style(st.labels.clone());
+                v.vstyle.set_spec(st.by_field.clone());
             }
             (Sel::Series(id), LayerStyle::Series(st)) => {
                 let Some(i) = self.series_index(id) else { return false };
@@ -356,6 +367,7 @@ mod tests {
         let v = LayerStyle::Vector(Box::new(VectorStyle {
             color: Color32::from_rgba_unmultiplied(255, 128, 0, 200),
             labels: Default::default(),
+            by_field: Default::default(),
         }));
         assert_eq!(LayerStyle::from_text(&v.to_text()), Some(v));
         let labels = crate::vector_labels::LabelStyle {
@@ -365,7 +377,24 @@ mod tests {
             halo: true,
             halo_color: [10, 20, 30, 200],
         };
-        let v = LayerStyle::Vector(Box::new(VectorStyle { color: Color32::from_rgb(1, 2, 3), labels }));
+        let v = LayerStyle::Vector(Box::new(VectorStyle {
+            color: Color32::from_rgb(1, 2, 3),
+            labels,
+            by_field: Default::default(),
+        }));
+        assert_eq!(LayerStyle::from_text(&v.to_text()), Some(v));
+        // by a column: kept with the colour and the labels
+        let by_field = crate::vector_style::StyleSpec {
+            mode: crate::vector_style::Mode::Categorized,
+            field: "use".into(),
+            colors: vec![("v:road".into(), [1, 2, 3])],
+            ..Default::default()
+        };
+        let v = LayerStyle::Vector(Box::new(VectorStyle {
+            color: Color32::from_rgb(1, 2, 3),
+            labels: Default::default(),
+            by_field,
+        }));
         assert_eq!(LayerStyle::from_text(&v.to_text()), Some(v));
         // a style saved before labels: none
         let old = LayerStyle::from_text("vector;color=ff800080");

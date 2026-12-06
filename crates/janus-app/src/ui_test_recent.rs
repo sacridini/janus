@@ -100,7 +100,7 @@ impl State {
 }
 
 fn finish(st: &mut UiTest) -> Option<i32> {
-    st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
+    st.stage = 428; // a vector layer's style by attribute (ui_test_vstyle.rs), then 413 (the detached windows)
     st.since = Some(Instant::now());
     st.frames = 0;
     None

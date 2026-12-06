@@ -521,6 +521,8 @@ pub struct State {
     pub measure: crate::ruler::MeasureDraft,
     /// the layer properties window (properties.rs)
     pub props: crate::properties::PropsUi,
+    /// the window of a vector layer's style by attribute (vector_style.rs)
+    pub vstyle_ui: crate::vector_style::StyleUi,
     /// vector layers (drawn over every raster layer), the files being read, the feature under the cursor
     pub vectors: Vec<crate::vectors::VectorLayer>,
     pub vector_loads: crate::vectors::VectorLoads,
@@ -1031,6 +1033,7 @@ impl JanusApp {
                 transect_draft: Default::default(),
                 measure: Default::default(),
                 props: Default::default(),
+                vstyle_ui: Default::default(),
                 vectors: Vec::new(),
                 vector_loads: Default::default(),
                 windows_pending: None,
@@ -3075,6 +3078,7 @@ impl eframe::App for JanusApp {
         self.state.welcome_window(&ctx);
         self.state.series_tool_windows(&ctx);
         self.state.properties_window(&ctx);
+        self.state.vector_style_window(&ctx);
         self.state.ard_window(&ctx);
         self.state.stac_window(&ctx);
         self.state.climate_window(&ctx);

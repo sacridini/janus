@@ -55,7 +55,8 @@ pub struct VectorLayer {
     pub why: String,
     /// nothing of it over the active layer
     pub off_map: bool,
-    /// a colour per feature (labels), else the layer's
+    /// a colour per feature set by a tool (the validation sample, the folds, a model's classes), drawn instead of the
+    /// style, else the style's, else the layer's
     pub colors: Vec<Color32>,
     /// drawn by the GPU (vector_gpu.rs)
     pub gpu: crate::vector_gpu::LayerGpu,
@@ -67,8 +68,22 @@ pub struct VectorLayer {
     pub attrs: crate::attributes::LayerAttributes,
     /// its features' labels (vector_labels.rs)
     pub labels: crate::vector_labels::Labels,
+    /// its style by attribute: a colour per value or class of a column (vector_style.rs)
+    pub vstyle: crate::vector_style::StyleState,
     /// its features by place (the one under the cursor)
     pub pick: Arc<crate::vector_pick::BoxIndex>,
+}
+
+impl VectorLayer {
+    /// The colour of each feature when it is not the layer's: a tool's, else the style's (empty: the layer's).
+    pub fn feature_colors(&self) -> &[Color32] {
+        if self.colors.is_empty() { self.vstyle.colors() } else { &self.colors }
+    }
+
+    /// Feature i's colour.
+    pub fn feature_color(&self, i: usize) -> Color32 {
+        self.feature_colors().get(i).copied().unwrap_or(self.color)
+    }
 }
 
 /// A layer being placed on a thread: for the grid `key`, of the layer's data `data`. Dropped (superseded),
@@ -420,6 +435,7 @@ impl State {
                     z,
                     attrs: Default::default(),
                     labels: Default::default(),
+                    vstyle: Default::default(),
                     pick: Default::default(),
                 });
             }
@@ -427,6 +443,7 @@ impl State {
         }
         self.pump_placements(ctx);
         self.pump_vector_labels(ctx);
+        self.pump_vector_styles(ctx);
     }
 
     pub fn vector_index(&self, id: u32) -> Option<usize> {
@@ -554,7 +571,7 @@ impl State {
                 if on_gpu && !hot {
                     continue;
                 }
-                let col = v.colors.get(i).copied().unwrap_or(v.color);
+                let col = v.feature_color(i);
                 if f.kind == Kind::Point {
                     for r in parts.iter().filter(|r| r.len() >= 2) {
                         let c = at(r[0], r[1]);

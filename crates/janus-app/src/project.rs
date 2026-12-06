@@ -189,6 +189,9 @@ pub struct VectorEntry {
     pub web: Option<crate::web_layers::WebFeatureEntry>,
     /// its labels (vector_labels.rs)
     pub labels: crate::vector_labels::LabelStyle,
+    /// its style by attribute (vector_style.rs); single when absent
+    #[serde(skip_serializing_if = "crate::vector_style::StyleSpec::is_default")]
+    pub by_field: crate::vector_style::StyleSpec,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -457,6 +460,7 @@ impl State {
                 color: v.color.to_array(),
                 web: self.web.source_of(&v.data.path).map(|w| crate::web_layers::WebFeatureEntry::of(&w.req)),
                 labels: v.labels.style.clone(),
+                by_field: v.vstyle.spec.clone(),
             });
         }
         let mut result_key = std::collections::HashMap::new();
@@ -971,6 +975,7 @@ impl State {
                 (v.name, v.visible) = (e.name.clone(), e.visible);
                 v.color = egui::Color32::from_rgba_premultiplied(e.color[0], e.color[1], e.color[2], e.color[3]);
                 v.labels.set_style(e.labels.clone());
+                v.vstyle.set_spec(e.by_field.clone());
                 items.insert(format!("v{k}"), Item::Vector(j));
             }
         }

@@ -482,6 +482,8 @@ pub(crate) enum Act {
     PropertiesSeries(usize),
     PropertiesResult(usize),
     PropertiesVector(usize),
+    /// the window of a vector layer's style by attribute (vector_style.rs)
+    StyleVector(u32),
     /// the map drawn in a vector layer's CRS, and back to the series' (canvas_layer.rs)
     UseVectorCrs(usize),
     BackToSeriesCrs,
@@ -665,6 +667,7 @@ impl State {
                 Act::PropertiesSeries(i) => self.open_properties_series(i, &ctx),
                 Act::PropertiesResult(k) => self.open_properties_result(k, &ctx),
                 Act::PropertiesVector(i) => self.open_properties_vector(i, &ctx),
+                Act::StyleVector(id) => self.open_vector_style(id),
                 Act::UseVectorCrs(i) => self.use_vector_crs(i, &ctx),
                 Act::BackToSeriesCrs => self.leave_map_view(&ctx),
                 Act::ExportVector(i) => self.export_vector(i),
@@ -951,6 +954,12 @@ impl State {
         let crs_blocked = self.map_crs_blocked(li);
         let in_view = self.map_view_mode();
         let extra = self.row_extras(Sel::Vector(self.vectors[li].id));
+        // styled by a column: its classes unfold under the row (from the start); none while a tool colours the
+        // features (they are drawn in its colours)
+        let legend = self.vectors[li].vstyle.spec.on() && self.vectors[li].colors.is_empty();
+        let key = format!("v{}", self.vectors[li].id);
+        let open = self.contents.is_open(&key, true);
+        let mut fold_clicked = false;
         let v = &mut self.vectors[li];
         let d = v.data.clone();
         let warn = if !v.why.is_empty() {
@@ -977,12 +986,13 @@ impl State {
                 warn,
                 indent,
                 swatch: Swatch::Vector { color: v.color, points: d.points > 0, lines: d.lines > 0, areas: d.areas > 0 },
-                fold: None,
+                fold: legend.then_some(open),
             };
             let out = row(ui, Some(&mut v.visible), &r);
             if out.visible_changed {
                 self.map.dirty = true;
             }
+            fold_clicked = out.fold_clicked;
             let tip = |ui: &mut Ui| {
                 ui.label(&d.path);
                 ui.label(format!("{}, {} vertices, read in {:.0} ms", d.kind_text(), d.vertices, d.load_ms));
@@ -1017,6 +1027,14 @@ impl State {
                         self.map.dirty = true;
                     }
                 });
+                if ui
+                    .button("Style...")
+                    .on_hover_text("A colour per value of a column, or a numeric column in classes")
+                    .clicked()
+                {
+                    acts.push(Act::StyleVector(id));
+                    ui.close();
+                }
                 self.map.dirty |= crate::vector_labels::labels_menu(ui, v);
                 style_menu(ui, me, &extra, style_name, acts);
                 ui.separator();
@@ -1113,7 +1131,18 @@ impl State {
             if out_row.double_clicked() && !v.px.is_empty() {
                 acts.push(Act::ZoomVector(li));
             }
+            if legend && open {
+                ui.indent("vector classes", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0 + indent);
+                        ui.vertical(|ui| crate::vector_style::legend_ui(ui, &v.vstyle));
+                    });
+                });
+            }
         });
+        if fold_clicked {
+            self.contents.toggle(&key, true);
+        }
     }
 
     fn series_row(&mut self, ui: &mut Ui, i: usize, place: (usize, usize, usize), acts: &mut Vec<Act>) {

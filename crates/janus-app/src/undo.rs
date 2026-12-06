@@ -194,6 +194,9 @@ fn describe(a: &Snap, b: &Snap) -> String {
         if x.color != y.color {
             return format!("Colour of {}", y.name);
         }
+        if x.by_field != y.by_field {
+            return format!("Style of {}", y.name);
+        }
     }
     for (x, y) in a.p.results.iter().zip(&b.p.results) {
         if x.visible != y.visible {
@@ -569,6 +572,7 @@ impl State {
             let v = &mut self.vectors[j];
             (v.name, v.visible) = (e.name.clone(), e.visible);
             v.color = egui::Color32::from_rgba_premultiplied(e.color[0], e.color[1], e.color[2], e.color[3]);
+            v.vstyle.set_spec(e.by_field.clone());
         }
         for (k, e) in t.p.results.iter().enumerate() {
             let Some(r) = self.zeit.results.iter_mut().find(|r| r.id == t.results[k]) else { continue };

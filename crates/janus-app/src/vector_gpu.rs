@@ -567,6 +567,11 @@ pub struct LayerGpu {
 }
 
 impl LayerGpu {
+    /// The colours last made for the GPU, packed (a feature each; the self-test).
+    pub fn packed_colors(&self) -> &[u32] {
+        &self.colors
+    }
+
     /// Whether the GPU draws this placement of the layer (the CPU then draws only its highlighted feature).
     pub fn draws(&self, placed_for: u64) -> bool {
         self.ready.as_ref().is_some_and(|g| g.key == placed_for)
@@ -593,10 +598,11 @@ impl crate::app::State {
                 v.gpu = LayerGpu::default();
                 continue;
             }
-            let sig = colors_sig(v.color, &v.colors);
+            let per = v.feature_colors();
+            let sig = colors_sig(v.color, per);
             if sig != v.gpu.colors_sig || v.gpu.colors.len() != v.data.features.len() {
-                v.gpu.colors =
-                    (0..v.data.features.len()).map(|i| pack(v.colors.get(i).copied().unwrap_or(v.color))).collect();
+                let packed = (0..v.data.features.len()).map(|i| pack(per.get(i).copied().unwrap_or(v.color))).collect();
+                v.gpu.colors = packed;
                 v.gpu.colors_sig = sig;
             }
             if let Some(job) = &v.gpu.job {
