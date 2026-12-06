@@ -1,5 +1,20 @@
 [
   {
+    "tag": "v1.28.0",
+    "version": "1.28.0",
+    "date": "2026-12-07",
+    "blocks": [
+      {
+        "ul": [
+          "Up and down walk the Layers list as drawn (the layer above or below selected, as a click on its row), through the active series' dates first when it is unfolded with Tab",
+          "File > Open recent reopens the last ten files, folders, URLs and vector files opened (also in the palette)",
+          "Vector layers styled by a column: Style... in a vector layer's menu colours its features by category or graduated over a numeric column (equal interval or quantiles), with a legend in Layers and in the PNG export, kept in the style and the project",
+          "Select by expression: the attribute table selects features by an expression as in SQL's WHERE (n > 5 and kind = 'a', LIKE, IN, BETWEEN, IS NULL), drawn in yellow on the map, with Selected only, Zoom to selection and Export selected"
+        ]
+      }
+    ]
+  },
+  {
     "tag": "v1.27.0",
     "version": "1.27.0",
     "date": "2026-12-06",

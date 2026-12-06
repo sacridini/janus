@@ -50,14 +50,24 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.27.0; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.28.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.28.0">
+      <h2><a href="#v1.28.0">1.28.0</a><time datetime="2026-12-07">2026-12-07</time> <span class="rel-new">Latest</span></h2>
+      <ul>
+        <li>Up and down walk the Layers list as drawn (the layer above or below selected, as a click on its row), through the active series' dates first when it is unfolded with Tab</li>
+        <li>File &gt; Open recent reopens the last ten files, folders, URLs and vector files opened (also in the palette)</li>
+        <li>Vector layers styled by a column: Style... in a vector layer's menu colours its features by category or graduated over a numeric column (equal interval or quantiles), with a legend in Layers and in the PNG export, kept in the style and the project</li>
+        <li>Select by expression: the attribute table selects features by an expression as in SQL's WHERE (n &gt; 5 and kind = 'a', LIKE, IN, BETWEEN, IS NULL), drawn in yellow on the map, with Selected only, Zoom to selection and Export selected</li>
+      </ul>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.28.0">Release page on GitHub</a></p>
+    </section>
     <section id="v1.27.0">
-      <h2><a href="#v1.27.0">1.27.0</a><time datetime="2026-12-06">2026-12-06</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.27.0">1.27.0</a><time datetime="2026-12-06">2026-12-06</time></h2>
       <ul>
         <li>The ruler: U (View &gt; Measure distance and area) measures distances and areas on the map, geodesic on the WGS 84 ellipsoid, with Copy</li>
         <li>Layer properties: Properties... in a layer's menu (a series, a map a run made, a vector layer) shows the file, grid, CRS, extent, bands, storage, metadata and a vector layer's fields, and the gdalinfo / ogrinfo text</li>
@@ -156,13 +166,14 @@
       </ul>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.19.0">Release page on GitHub</a></p>
     </section>
-    <section id="v1.18.0">
-      <h2><a href="#v1.18.0">1.18.0</a><time datetime="2026-11-16">2026-11-16</time></h2>
-      <p>the validation's interpretation view after Dr. Matthias Baumann's Validation Viewer (HU Berlin): the panel in cards, its own layout, large image cards with the pixel, its subgrid and the exact point, RGB, CIR and SWIR combinations of the cube, Esri Wayback's high-resolution image of every year with a lightbox, reading ahead, a disk cache and offline work, one label per point or per year, and the fraction of each class; Level 1C to surface reflectance (FORCE) as a tool, GDAL's JPEG 2000 plugin in the packages, Zeit's compact (int8) embeddings, and a heap corruption when a Rust buffer was given to GDAL (mimalloc)</p>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.18.0">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.18.0"><summary><span class="rv">1.18.0</span><time datetime="2026-11-16">2026-11-16</time><span class="rs">the validation's interpretation view after Dr. Matthias Baumann's Validation Viewer (HU Berlin): the panel…</span></summary>
+        <div class="rel-body">
+          <p>the validation's interpretation view after Dr. Matthias Baumann's Validation Viewer (HU Berlin): the panel in cards, its own layout, large image cards with the pixel, its subgrid and the exact point, RGB, CIR and SWIR combinations of the cube, Esri Wayback's high-resolution image of every year with a lightbox, reading ahead, a disk cache and offline work, one label per point or per year, and the fraction of each class; Level 1C to surface reflectance (FORCE) as a tool, GDAL's JPEG 2000 plugin in the packages, Zeit's compact (int8) embeddings, and a heap corruption when a Rust buffer was given to GDAL (mimalloc)</p>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.18.0">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.17.2"><summary><span class="rv">1.17.2</span><time datetime="2026-11-08">2026-11-08</time><span class="rs">1.17.1 (Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1) published, with the…</span></summary>
         <div class="rel-body">
           <p>1.17.1 (Copy Python, rerun.py and the Python history scripts with Zeit 3.2 and 3.2.1) published, with the website's clips; its tag failed on a Linux test that depended on where the script's call wraps, which follows the length of the temporary folder's path. macOS's packaged-program check mounts the .dmg on a folder of its own instead of reading hdiutil's table</p>
