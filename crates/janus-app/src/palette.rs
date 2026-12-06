@@ -42,6 +42,7 @@ pub(crate) enum Cmd {
     Swipe,
     Transect,
     Measure,
+    StretchVisible,
     LayerProperties,
     ClearTransect,
     RoiPolygon,
@@ -391,6 +392,7 @@ impl State {
             need(n > 0, "select layers on the Layers panel"),
         );
         // the active layer's display
+        add(Cmd::StretchVisible, "Display", "Stretch to visible area", "", series_only.clone());
         if let Some(info) = &info {
             for m in MODE_ORDER {
                 let why = need(self.mode_available(m), "not for this layer (classes, a stack or one date)");
@@ -731,6 +733,9 @@ impl State {
             Cmd::Measure => {
                 let on = !self.measure.on;
                 self.set_measure(on);
+            }
+            Cmd::StretchVisible => {
+                self.stretch_to_visible();
             }
             Cmd::LayerProperties => self.open_properties_active(ctx),
             Cmd::ClearTransect => self.clear_transect(),

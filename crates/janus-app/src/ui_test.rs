@@ -50,6 +50,8 @@ mod properties_check;
 mod roi;
 #[path = "ui_test_scripts.rs"]
 mod scripts_check;
+#[path = "ui_test_stretch.rs"]
+mod stretch_check;
 #[path = "ui_test_topocorr.rs"]
 mod topocorr_test;
 #[path = "ui_test_tsa.rs"]
@@ -1099,6 +1101,7 @@ impl State {
             413..=419 => return self.test_detach_geom(st, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
+            423 => return self.test_stretch(st, t0, ctx),
             _ => {}
         }
         None

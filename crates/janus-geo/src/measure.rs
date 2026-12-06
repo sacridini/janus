@@ -96,7 +96,19 @@ pub fn format_distance(m: f64) -> String {
         let km = m / 1000.0;
         format!("{} km", grouped(km, if km >= 100.0 { 1 } else { 2 }))
     } else {
-        format!("{} m", grouped(m, if m >= 100.0 { 0 } else if m >= 10.0 { 1 } else { 2 }))
+        format!(
+            "{} m",
+            grouped(
+                m,
+                if m >= 100.0 {
+                    0
+                } else if m >= 10.0 {
+                    1
+                } else {
+                    2
+                }
+            )
+        )
     }
 }
 

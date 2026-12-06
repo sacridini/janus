@@ -429,6 +429,7 @@ impl State {
             rgb: [0, n / 2, n - 1],
             diff_ref: old.diff_ref.min(n as i32 - 1),
             per_date_range: old.per_date_range,
+            stretch: old.stretch,
             detail: old.detail,
             fps: old.fps,
             season: old.season,

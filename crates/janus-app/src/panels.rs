@@ -8,7 +8,7 @@ use janus_cube::{BandSelection, QaRule};
 use janus_gpu::{Mode, colormaps};
 
 use crate::app::State;
-use crate::display::{MODE_ORDER, mode_name_of, range_label};
+use crate::display::{MODE_ORDER, Stretch, mode_name_of, range_label};
 use crate::theme;
 
 /// A section's title with a line after it (ImGui's SeparatorText).
@@ -642,6 +642,7 @@ impl State {
             .map(|h| h[0]);
         let d = &mut self.display;
         let mut dirty = false;
+        let mut stretch_visible = false;
         ComboBox::from_id_salt("mode")
             .width(ui.available_width())
             .height(400.0)
@@ -793,13 +794,79 @@ impl State {
                 }
                 if ui
                     .add_sized([ui.available_width(), crate::fit::button_height(ui)], egui::Button::new("Auto"))
-                    .on_hover_text("Automatic range: 2-98% percentiles (symmetric for anomaly, difference and trend)")
+                    .on_hover_text(format!(
+                        "Automatic range: {} (symmetric for anomaly, difference and trend)",
+                        d.stretch.describe()
+                    ))
                     .clicked()
                 {
                     r.manual = false;
                     r.invalidate();
                 }
             });
+            // how the automatic range is taken, and the stretch of the pixels in view kept as a fixed range
+            let mut visible = false;
+            ui.horizontal_wrapped(|ui| {
+                let was = d.stretch;
+                let name = match d.stretch {
+                    Stretch::Percent { .. } => "Percentiles",
+                    Stretch::MinMax => "Min-max",
+                    Stretch::Sigma(_) => "Mean ± kσ",
+                };
+                let combo_w = crate::fit::combo_width(ui, ["Percentiles", "Min-max", "Mean ± kσ"]);
+                let field_w = crate::fit::button_width(ui, "100.0%").max(ui.spacing().interact_size.x);
+                egui::ComboBox::from_id_salt("stretch_kind")
+                    .selected_text(name)
+                    .width(combo_w)
+                    .show_ui(ui, |ui| {
+                        let is_p = matches!(d.stretch, Stretch::Percent { .. });
+                        let is_s = matches!(d.stretch, Stretch::Sigma(_));
+                        if ui.selectable_label(is_p, "Percentiles").clicked() && !is_p {
+                            d.stretch = Stretch::default();
+                        }
+                        if ui.selectable_label(d.stretch == Stretch::MinMax, "Min-max").clicked() {
+                            d.stretch = Stretch::MinMax;
+                        }
+                        if ui.selectable_label(is_s, "Mean ± kσ").clicked() && !is_s {
+                            d.stretch = Stretch::Sigma(2.0);
+                        }
+                    })
+                    .response
+                    .on_hover_text("How the automatic range is taken from the values");
+                let h = crate::fit::button_height(ui);
+                match &mut d.stretch {
+                    Stretch::Percent { lo, hi } => {
+                        // the two ends on one row
+                        crate::fit::wrap_before(ui, 2.0 * field_w + ui.spacing().item_spacing.x);
+                        ui.add_sized([field_w, h], egui::DragValue::new(lo).range(0.0..=50.0).speed(0.1).suffix("%"))
+                            .on_hover_text("Low percentile");
+                        crate::fit::wrap_before(ui, field_w);
+                        ui.add_sized([field_w, h], egui::DragValue::new(hi).range(50.0..=100.0).speed(0.1).suffix("%"))
+                            .on_hover_text("High percentile");
+                    }
+                    Stretch::Sigma(k) => {
+                        crate::fit::wrap_before(ui, field_w);
+                        ui.add_sized([field_w, h], egui::DragValue::new(k).range(0.5..=5.0).speed(0.05).prefix("k "))
+                            .on_hover_text("Standard deviations around the mean");
+                    }
+                    Stretch::MinMax => {}
+                }
+                if d.stretch != was {
+                    // the range follows the new stretch
+                    d.ranges[d.mode as usize].manual = false;
+                    d.ranges[d.mode as usize].invalidate();
+                    dirty = true;
+                }
+                // the rest of the row, or a row of its own when the rest is too narrow for it
+                let button_w = crate::fit::button_width(ui, "Visible area");
+                crate::fit::wrap_before(ui, button_w);
+                let w = ui.available_size_before_wrap().x.max(button_w);
+                visible = ui
+                    .add_sized([w, h], egui::Button::new("Visible area"))
+                    .on_hover_text("The stretch of the pixels in view, kept as a fixed range (Auto goes back)")
+                    .clicked();
+            });
+            stretch_visible = visible;
             // a stack: each band has its own range
             if crate::display::time_dependent(d.mode)
                 && !info.stack
@@ -857,6 +924,9 @@ impl State {
             .changed();
         if dirty {
             self.map.dirty = true;
+        }
+        if stretch_visible {
+            self.stretch_to_visible();
         }
     }
 

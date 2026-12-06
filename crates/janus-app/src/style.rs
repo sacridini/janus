@@ -10,6 +10,7 @@ use janus_gpu::{Blend, Mode, colormaps};
 use crate::app::State;
 use crate::classes::ClassEntry;
 use crate::contents::Sel;
+use crate::display::Stretch;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeriesStyle {
@@ -18,6 +19,8 @@ pub struct SeriesStyle {
     /// each mode's range: low, high, set by hand
     pub ranges: [(f32, f32, bool); 16],
     pub per_date_range: bool,
+    /// how the automatic ranges are taken (absent from the text: the default)
+    pub stretch: Stretch,
     pub rgb: [usize; 3],
     pub opacity: f32,
     pub blend: Blend,
@@ -105,6 +108,9 @@ impl LayerStyle {
                     s.opacity,
                     s.blend.name().to_lowercase(),
                 );
+                if s.stretch != Stretch::default() {
+                    out += &format!(";stretch={}", s.stretch.to_text());
+                }
                 if let Some(classes) = &s.classes {
                     let list: Vec<String> = classes
                         .iter()
@@ -173,6 +179,7 @@ impl LayerStyle {
             cmap,
             ranges,
             per_date_range: get("perdate") == Some("1"),
+            stretch: get("stretch").and_then(Stretch::from_text).unwrap_or_default(),
             rgb,
             opacity: get("opacity").and_then(|o| o.parse::<f32>().ok()).unwrap_or(1.0).clamp(0.0, 1.0),
             blend: get("blend").and_then(Blend::parse).unwrap_or_default(),
@@ -207,6 +214,7 @@ impl State {
                     cmap: d.cmap,
                     ranges: d.ranges.map(|r| (r.lo, r.hi, r.manual)),
                     per_date_range: d.per_date_range,
+                    stretch: d.stretch,
                     rgb: d.rgb,
                     opacity: l.opacity,
                     blend: l.blend,
@@ -247,6 +255,7 @@ impl State {
                     }
                 }
                 d.per_date_range = st.per_date_range;
+                d.stretch = st.stretch;
                 d.rgb = st.rgb.map(|b| b.min(n - 1));
                 c.apply_style(st.classes.as_deref());
                 let l = &mut self.layers[i];
@@ -316,6 +325,7 @@ mod tests {
             cmap: [colormaps::PLASMA; 16],
             ranges,
             per_date_range: true,
+            stretch: Stretch::Sigma(2.5),
             rgb: [3, 2, 1],
             opacity: 0.5,
             blend: Blend::Multiply,
@@ -327,7 +337,22 @@ mod tests {
                 count: 0,
             }]),
         }));
-        assert_eq!(LayerStyle::from_text(&s.to_text()), Some(s));
+        assert_eq!(LayerStyle::from_text(&s.to_text()), Some(s.clone()));
+        for st in [Stretch::Percent { lo: 5.0, hi: 99.5 }, Stretch::MinMax, Stretch::Sigma(3.0)] {
+            let mut s2 = s.clone();
+            if let LayerStyle::Series(b) = &mut s2 {
+                b.stretch = st;
+            }
+            assert_eq!(LayerStyle::from_text(&s2.to_text()), Some(s2));
+        }
+        // the default is left out of the text, and a text without it reads as the default
+        let mut d = s.clone();
+        if let LayerStyle::Series(b) = &mut d {
+            b.stretch = Stretch::default();
+        }
+        assert!(!d.to_text().contains("stretch="));
+        let LayerStyle::Series(back) = LayerStyle::from_text(&d.to_text()).unwrap() else { panic!() };
+        assert_eq!(back.stretch, Stretch::Percent { lo: 2.0, hi: 98.0 });
         let v = LayerStyle::Vector(Box::new(VectorStyle {
             color: Color32::from_rgba_unmultiplied(255, 128, 0, 200),
             labels: Default::default(),

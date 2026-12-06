@@ -81,7 +81,7 @@ impl State {
             _ => {
                 self.props.show = false;
                 *AT.lock().unwrap() = (0, None);
-                st.stage = 413; // the detached windows' geometry (413-419, ui_test_calc_detach.rs), then 299
+                st.stage = 423; // the stretch modes (423), the detached windows' geometry (413-419), then 299
                 st.since = Some(Instant::now());
                 st.frames = 0;
             }

@@ -142,6 +142,8 @@ pub struct Display {
     pub mode: Mode,
     pub cmap: [usize; 16],
     pub ranges: [Range; 16],
+    /// how the automatic ranges are taken from a sample
+    pub stretch: Stretch,
     /// the reference date of the difference: a date, or -1 the previous one
     pub diff_ref: i32,
     /// the automatic stretch of each date (else the same for every date: colours comparable through time)
@@ -252,6 +254,7 @@ impl Default for Display {
             mode: Mode::Value,
             cmap,
             ranges: [Range::default(); 16],
+            stretch: Stretch::default(),
             diff_ref: 0,
             per_date_range: false,
             detail: true,
@@ -293,26 +296,129 @@ fn percentiles(s: &mut [f32], q_lo: f64, q_hi: f64) -> (f32, f32) {
     (lo, hi)
 }
 
+/// How the automatic range is taken from a sample (one per layer, for every mode).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stretch {
+    /// the `lo` and `hi` percentiles (in percent)
+    Percent { lo: f32, hi: f32 },
+    /// the smallest and the largest value
+    MinMax,
+    /// the mean plus and minus k standard deviations
+    Sigma(f32),
+}
+
+impl Default for Stretch {
+    fn default() -> Self {
+        Stretch::Percent { lo: 2.0, hi: 98.0 }
+    }
+}
+
+impl Stretch {
+    /// A number that tells the stretches apart (folded into the range's key).
+    pub fn key(&self) -> u64 {
+        match *self {
+            Stretch::Percent { lo, hi } => 1 + (u64::from(lo.to_bits()) << 8) + (u64::from(hi.to_bits()) << 40),
+            Stretch::MinMax => 2,
+            Stretch::Sigma(k) => 3 + (u64::from(k.to_bits()) << 8),
+        }
+    }
+
+    /// The text kept in a style file: `p:2:98`, `mm` or `s:2`.
+    pub fn to_text(self) -> String {
+        match self {
+            Stretch::Percent { lo, hi } => format!("p:{lo}:{hi}"),
+            Stretch::MinMax => "mm".to_string(),
+            Stretch::Sigma(k) => format!("s:{k}"),
+        }
+    }
+
+    /// The stretch of `to_text`'s text (None when it is not one).
+    pub fn from_text(t: &str) -> Option<Stretch> {
+        let mut p = t.split(':');
+        match p.next()? {
+            "p" => {
+                let (lo, hi) = (p.next()?.parse::<f32>().ok()?, p.next()?.parse::<f32>().ok()?);
+                (lo.is_finite() && hi.is_finite()).then_some(Stretch::Percent { lo, hi })
+            }
+            "mm" => Some(Stretch::MinMax),
+            "s" => p.next()?.parse::<f32>().ok().filter(|k| k.is_finite()).map(Stretch::Sigma),
+            _ => None,
+        }
+    }
+
+    /// What the automatic range is, as a hover text.
+    pub fn describe(&self) -> String {
+        match *self {
+            Stretch::Percent { lo, hi } => format!("{lo}-{hi}% percentiles"),
+            Stretch::MinMax => "minimum to maximum".to_string(),
+            Stretch::Sigma(k) => format!("mean ± {k} standard deviations"),
+        }
+    }
+}
+
+/// Mean and standard deviation of a sample, in f64, and its mean square.
+fn moments(s: &[f32]) -> (f64, f64, f64) {
+    let n = s.len().max(1) as f64;
+    let mean = s.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let sq = s.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / n;
+    let var = s.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / n;
+    (mean, var.sqrt(), sq)
+}
+
 /// Automatic stretch of a sample: 2-98 %, symmetric around 0 for anomalies, differences and trends, 0-1 for R²,
 /// every date for the drop's date.
 pub(crate) fn auto_range(mode: Mode, s: &mut [f32]) -> (f32, f32) {
+    stretch_range(mode, Stretch::default(), s)
+}
+
+/// The range of a sample by `stretch`: the same exceptions of `auto_range` (symmetric modes, a drop's start at 0).
+pub(crate) fn stretch_range(mode: Mode, stretch: Stretch, s: &mut [f32]) -> (f32, f32) {
+    if s.is_empty() && !matches!(stretch, Stretch::Percent { .. }) {
+        return (0.0, 1.0);
+    }
+    let high = |s: &mut [f32]| match stretch {
+        Stretch::Percent { hi, .. } => percentiles(s, 0.0, f64::from(hi) / 100.0).1,
+        Stretch::MinMax => s.iter().copied().fold(f32::MIN, f32::max),
+        Stretch::Sigma(k) => {
+            let (m, sd, _) = moments(s);
+            (m + f64::from(k) * sd) as f32
+        }
+    };
     match mode {
         Mode::R2 => (0.0, 1.0),
-        Mode::Phase => {
-            let (_, hi) = percentiles(s, 0.0, 0.98);
-            (0.0, if hi > 0.0 { hi } else { 1e-6 })
-        }
         Mode::DropDate => percentiles(s, 0.0, 1.0),
-        Mode::DropMag => {
-            let (_, hi) = percentiles(s, 0.0, 0.98);
+        Mode::Phase | Mode::DropMag => {
+            let hi = high(s);
             (0.0, if hi > 0.0 { hi } else { 1e-6 })
         }
         Mode::Anomaly | Mode::Slope | Mode::Diff => {
-            s.iter_mut().for_each(|v| *v = v.abs());
-            let (_, hi) = percentiles(s, 0.0, 0.98);
+            let hi = match stretch {
+                Stretch::Percent { hi, .. } => {
+                    s.iter_mut().for_each(|v| *v = v.abs());
+                    percentiles(s, 0.0, f64::from(hi) / 100.0).1
+                }
+                Stretch::MinMax => s.iter().fold(0.0f32, |a, v| a.max(v.abs())),
+                Stretch::Sigma(k) => {
+                    let (_, _, sq) = moments(s);
+                    let h = (f64::from(k) * sq.sqrt()) as f32;
+                    if h > 0.0 { h } else { 1e-6 }
+                }
+            };
             (-hi, hi)
         }
-        _ => percentiles(s, 0.02, 0.98),
+        _ => match stretch {
+            Stretch::Percent { lo, hi } => percentiles(s, f64::from(lo) / 100.0, f64::from(hi) / 100.0),
+            Stretch::MinMax => {
+                let lo = s.iter().copied().fold(f32::MAX, f32::min);
+                let hi = s.iter().copied().fold(f32::MIN, f32::max);
+                (lo, if hi > lo { hi } else { lo + 1e-6 })
+            }
+            Stretch::Sigma(k) => {
+                let (m, sd, _) = moments(s);
+                let (lo, hi) = ((m - f64::from(k) * sd) as f32, (m + f64::from(k) * sd) as f32);
+                (lo, if hi > lo { hi } else { lo + 1e-6 })
+            }
+        },
     }
 }
 
@@ -416,19 +522,35 @@ impl Display {
 
     /// A sample of the values the mode shows: of date `t`, or of every date loaded.
     fn collect_sample(&self, s: &Session, t: Option<usize>, max_n: usize) -> Vec<f32> {
-        self.collect_sample_of(self.mode, s, t, max_n)
+        self.collect_sample_of(self.mode, s, t, max_n, None)
     }
 
     /// The automatic stretch of `mode` over every date (a map panel's own mode); None without values yet.
     pub fn auto_range_of(&self, mode: Mode, s: &Session) -> Option<(f32, f32)> {
-        let mut sample = self.collect_sample_of(mode, s, None, 500_000);
+        let mut sample = self.collect_sample_of(mode, s, None, 500_000, None);
         (!sample.is_empty()).then(|| auto_range(mode, &mut sample))
     }
 
-    /// A sample of the values `mode` shows: of date `t`, or of every date loaded.
-    fn collect_sample_of(&self, mode: Mode, s: &Session, t: Option<usize>, max_n: usize) -> Vec<f32> {
+    /// A sample of the values `mode` shows: of date `t`, or of every date loaded; of the overview pixels inside
+    /// `win` (x0, y0, x1, y1) or of all of them.
+    pub(crate) fn collect_sample_of(
+        &self,
+        mode: Mode,
+        s: &Session,
+        t: Option<usize>,
+        max_n: usize,
+        win: Option<[usize; 4]>,
+    ) -> Vec<f32> {
         let ov = &s.s.overview;
-        let px = ov.w * ov.h;
+        let [x0, y0, x1, y1] = win.unwrap_or([0, 0, ov.w, ov.h]);
+        let (x0, y0) = (x0.min(ov.w), y0.min(ov.h));
+        let (ww, wh) = (x1.min(ov.w).saturating_sub(x0), y1.min(ov.h).saturating_sub(y0));
+        let px = ww * wh;
+        if px == 0 {
+            return Vec::new();
+        }
+        // the k-th pixel of the window, as an index of the overview
+        let pidx = |k: usize| (y0 + k / ww) * ov.w + x0 + k % ww;
         let mut out = Vec::new();
         let stats = s.stats.as_ref();
         let over_layers = |out: &mut Vec<f32>, get: &dyn Fn(usize, usize) -> f32| {
@@ -443,7 +565,7 @@ impl Display {
             let step = (total / max_n).max(1);
             let mut i = (step / 2) % px;
             while i < total {
-                let v = get(layers[i / px], i % px);
+                let v = get(layers[i / px], pidx(i % px));
                 if !v.is_nan() {
                     out.push(v);
                 }
@@ -452,7 +574,7 @@ impl Display {
         };
         let over_pixels = |out: &mut Vec<f32>, get: &dyn Fn(usize) -> f32| {
             let step = (px / max_n).max(1);
-            out.extend((0..px).step_by(step).map(get).filter(|v| !v.is_nan()));
+            out.extend((0..px).step_by(step).map(|k| get(pidx(k))).filter(|v| !v.is_nan()));
         };
         let layer = |l: usize, p: usize| ov.layer(l).map_or(f32::NAN, |d| d[p]);
         match (mode, stats) {
@@ -479,20 +601,24 @@ impl Display {
             (Mode::Similarity, _) => {
                 // a few thousand pixels: drawn again as the cursor moves
                 let step = (px / max_n.min(6_000)).max(1);
-                out.extend((step / 2..px).step_by(step).map(|p| self.similarity_at(s, p)).filter(|v| !v.is_nan()));
+                out.extend(
+                    (step / 2..px).step_by(step).map(|p| self.similarity_at(s, pidx(p))).filter(|v| !v.is_nan()),
+                );
             }
             (Mode::Phase, _) => {
                 // the amplitudes (the stretch's), of some thousand pixels
                 let times = self.gpu_times(s);
                 let step = (px / max_n.min(20_000)).max(1);
-                out.extend((step / 2..px).step_by(step).filter_map(|p| self.phase_at(s, &times, p)).map(|h| h[1]));
+                out.extend(
+                    (step / 2..px).step_by(step).filter_map(|p| self.phase_at(s, &times, pidx(p))).map(|h| h[1]),
+                );
             }
             (Mode::Composite, _) => {
                 let (t0, t1) = self.temporal_window(&s.info, t.unwrap_or(self.t));
                 let step = (px / max_n.min(100_000)).max(1);
                 let mut p = (step / 2) % px;
                 while p < px {
-                    let v = self.composite_at(s, p, t0, t1);
+                    let v = self.composite_at(s, pidx(p), t0, t1);
                     if !v.is_nan() {
                         out.push(v);
                     }
@@ -547,7 +673,8 @@ impl Display {
             .wrapping_add(range_t.map_or(0, |t| t as u64 + 1) * 8)
             .wrapping_add(u64::from(per_date))
             .wrapping_add(ref_key.wrapping_mul(65536))
-            .wrapping_add((self.mode as u64) << 56);
+            .wrapping_add((self.mode as u64) << 56)
+            .wrapping_add(self.stretch.key().wrapping_mul(0x9E37_79B9_7F4A_7C15));
         if self.mode == Mode::Phase && self.phase.mean_key != version {
             // the brightness's range: the values' (Value mode's automatic stretch over every date)
             if let Some(r) = self.auto_range_of(Mode::Value, s) {
@@ -568,7 +695,7 @@ impl Display {
         } else if !r.manual && r.key != rkey {
             let mut sample = self.collect_sample(s, range_t, 2_000_000);
             if !sample.is_empty() {
-                let (lo, hi) = auto_range(self.mode, &mut sample);
+                let (lo, hi) = stretch_range(self.mode, self.stretch, &mut sample);
                 let r = &mut self.ranges[self.mode as usize];
                 (r.lo, r.hi, r.key) = (lo, hi, rkey);
                 changed = true;
@@ -610,5 +737,95 @@ impl Display {
             }
         }
         changed
+    }
+}
+
+impl crate::app::State {
+    /// The active series' stretch of the overview pixels in view, kept as a fixed range of its mode (Auto goes
+    /// back). Returns whether a range was set (not without a sample, or in a mode with a fixed one).
+    pub fn stretch_to_visible(&mut self) -> bool {
+        let Some(r) = crate::mosaic::visible_overview(self) else { return false };
+        let Some(s) = self.session.as_ref() else { return false };
+        let win = [r[0].floor() as usize, r[1].floor() as usize, r[2].ceil() as usize, r[3].ceil() as usize];
+        let d = &self.display;
+        let mode = d.mode;
+        if mode == Mode::R2 || (mode.needs_stats() && s.stats.is_none()) {
+            return false;
+        }
+        // as the automatic range: every date, or the date's own when the range is per date
+        let t = ((d.per_date_range || s.info.stack) && time_dependent(mode)).then_some(d.t);
+        let mut sample = d.collect_sample_of(mode, s, t, 2_000_000, Some(win));
+        if sample.is_empty() {
+            return false;
+        }
+        let (lo, hi) = stretch_range(mode, d.stretch, &mut sample);
+        self.display.ranges[mode as usize] = Range::fixed(lo, hi);
+        self.map.dirty = true;
+        true
+    }
+}
+
+#[cfg(test)]
+mod stretch_tests {
+    use super::*;
+
+    /// the automatic range as it was before the stretch modes
+    fn old_auto(mode: Mode, s: &mut [f32]) -> (f32, f32) {
+        match mode {
+            Mode::Anomaly | Mode::Slope | Mode::Diff => {
+                s.iter_mut().for_each(|v| *v = v.abs());
+                let (_, hi) = percentiles(s, 0.0, 0.98);
+                (-hi, hi)
+            }
+            _ => percentiles(s, 0.02, 0.98),
+        }
+    }
+
+    fn sample() -> Vec<f32> {
+        (0..1000).map(|i| ((i * 37) % 1000) as f32 / 10.0 - 30.0).collect()
+    }
+
+    #[test]
+    fn default_stretch_is_the_old_range() {
+        for mode in [Mode::Value, Mode::Anomaly, Mode::Slope] {
+            let (mut a, mut b) = (sample(), sample());
+            assert_eq!(stretch_range(mode, Stretch::default(), &mut a), old_auto(mode, &mut b));
+            let mut c = sample();
+            assert_eq!(auto_range(mode, &mut c), old_auto(mode, &mut b));
+        }
+    }
+
+    #[test]
+    fn min_max_and_sigma() {
+        let mut s = sample();
+        assert_eq!(stretch_range(Mode::Value, Stretch::MinMax, &mut s), (-30.0, 69.9));
+        let mut s = vec![1.0, 3.0, 5.0, 7.0];
+        let (lo, hi) = stretch_range(Mode::Value, Stretch::Sigma(1.0), &mut s);
+        let sd = 5.0f32.sqrt();
+        assert!((lo - (4.0 - sd)).abs() < 1e-5 && (hi - (4.0 + sd)).abs() < 1e-5);
+        let mut s = vec![-4.0, 1.0, 2.0, 3.0];
+        assert_eq!(stretch_range(Mode::Anomaly, Stretch::MinMax, &mut s), (-4.0, 4.0));
+        // symmetric by the root mean square
+        let mut s = vec![-2.0, 2.0, -2.0, 2.0];
+        assert_eq!(stretch_range(Mode::Diff, Stretch::Sigma(2.0), &mut s), (-4.0, 4.0));
+        // a drop's magnitude starts at 0
+        let mut s = vec![1.0, 2.0, 9.0];
+        assert_eq!(stretch_range(Mode::DropMag, Stretch::MinMax, &mut s), (0.0, 9.0));
+    }
+
+    #[test]
+    fn custom_percentiles() {
+        let mut s: Vec<f32> = (0..=100).map(|v| v as f32).collect();
+        assert_eq!(stretch_range(Mode::Value, Stretch::Percent { lo: 10.0, hi: 90.0 }, &mut s), (10.0, 90.0));
+    }
+
+    #[test]
+    fn stretch_text_and_key() {
+        for s in [Stretch::default(), Stretch::MinMax, Stretch::Sigma(2.5), Stretch::Percent { lo: 0.5, hi: 99.5 }] {
+            assert_eq!(Stretch::from_text(&s.to_text()), Some(s));
+        }
+        assert_eq!(Stretch::from_text("x:1"), None);
+        assert_ne!(Stretch::default().key(), Stretch::MinMax.key());
+        assert_ne!(Stretch::Sigma(1.0).key(), Stretch::Sigma(2.0).key());
     }
 }
