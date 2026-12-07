@@ -50,14 +50,23 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.28.0; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.29.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.29.0">
+      <h2><a href="#v1.29.0">1.29.0</a><time datetime="2026-12-07">2026-12-07</time> <span class="rel-new">Latest</span></h2>
+      <ul>
+        <li>A file of several bands without dates or band names whose bands have very different scales opens as a stack of variables, each band with its own stretch (a series sharing one range showed none of them, and Auto could not fix it)</li>
+        <li>Filled polygons: Style... of a vector layer has Fill polygons with an opacity, each polygon filled with its colour (the layer's, its category's or class's), kept in the style and the project, on the map and in the PNG export, holes told by nesting whatever way the rings turn</li>
+        <li>Labels in a vector layer's menu: the column picked in a submenu (the combo box closed the menu before it could be clicked), and clicks inside no longer close it</li>
+      </ul>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.0">Release page on GitHub</a></p>
+    </section>
     <section id="v1.28.0">
-      <h2><a href="#v1.28.0">1.28.0</a><time datetime="2026-12-07">2026-12-07</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.28.0">1.28.0</a><time datetime="2026-12-07">2026-12-07</time></h2>
       <ul>
         <li>Up and down walk the Layers list as drawn (the layer above or below selected, as a click on its row), through the active series' dates first when it is unfolded with Tab</li>
         <li>File &gt; Open recent reopens the last ten files, folders, URLs and vector files opened (also in the palette)</li>
@@ -157,17 +166,18 @@
       <p>the raster calculator's corr(x, y, lag=, method=), the correlation over time of two series (Pearson or Spearman, the driver y leading), and the month unit m in durations (lag(x, 1m), mean(x, 3m)); the phenology tool no longer says Zeit's phenology is a port of phenofit (it is written from the papers), and the phenology guide taken anew (27 seasons)</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.19.1">Release page on GitHub</a></p>
     </section>
-    <section id="v1.19.0">
-      <h2><a href="#v1.19.0">1.19.0</a><time datetime="2026-11-16">2026-11-16</time></h2>
-      <ul>
-        <li>the Analysis-ready data window (FORCE Level 2, phase 57): NBAR, the spectral adjustment to Sentinel-2A, Tasseled Cap and ImproPhe in one chain, the harmonized multiband series between the steps, To look at, a preview of the chain on the ROI with the swipe against the input series, Use in Time series analysis, provenance and Run again</li>
-        <li>the chain's Copy Python through pixel_script (the steps after NBAR or the adjustment read the harmonized series), checked in Zeit</li>
-        <li>the steps' runner (chain.rs) shared with the Time series analysis window</li>
-      </ul>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.19.0">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.19.0"><summary><span class="rv">1.19.0</span><time datetime="2026-11-16">2026-11-16</time><span class="rs">the Analysis-ready data window (FORCE Level 2, phase 57): NBAR, the spectral adjustment to Sentinel-2A…</span></summary>
+        <div class="rel-body">
+          <ul>
+            <li>the Analysis-ready data window (FORCE Level 2, phase 57): NBAR, the spectral adjustment to Sentinel-2A, Tasseled Cap and ImproPhe in one chain, the harmonized multiband series between the steps, To look at, a preview of the chain on the ROI with the swipe against the input series, Use in Time series analysis, provenance and Run again</li>
+            <li>the chain's Copy Python through pixel_script (the steps after NBAR or the adjustment read the harmonized series), checked in Zeit</li>
+            <li>the steps' runner (chain.rs) shared with the Time series analysis window</li>
+          </ul>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.19.0">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.18.0"><summary><span class="rv">1.18.0</span><time datetime="2026-11-16">2026-11-16</time><span class="rs">the validation's interpretation view after Dr. Matthias Baumann's Validation Viewer (HU Berlin): the panel…</span></summary>
         <div class="rel-body">
           <p>the validation's interpretation view after Dr. Matthias Baumann's Validation Viewer (HU Berlin): the panel in cards, its own layout, large image cards with the pixel, its subgrid and the exact point, RGB, CIR and SWIR combinations of the cube, Esri Wayback's high-resolution image of every year with a lightbox, reading ahead, a disk cache and offline work, one label per point or per year, and the fraction of each class; Level 1C to surface reflectance (FORCE) as a tool, GDAL's JPEG 2000 plugin in the packages, Zeit's compact (int8) embeddings, and a heap corruption when a Rust buffer was given to GDAL (mimalloc)</p>

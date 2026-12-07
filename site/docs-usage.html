@@ -111,7 +111,13 @@ A file whose bands have wavelengths (hyperspectral, e.g. EnMAP) opens as a
 a name that is not a date opens as a <strong>stack of variables</strong>: each band a map of
 its own (its own stretch and classes), picked by name over the map instead of
 played; no temporal statistics, trends or series chart, the value of every band
-under the cursor in Statistics (Display → <em>A stack of variables</em> switches it).</li>
+under the cursor in Statistics (Display → <em>A stack of variables</em> switches it).
+A file of bands with neither dates nor names opens as a series, unless its
+bands' scales are far apart (a stack of metrics: percentages, fractions,
+years): once its overview is read, when at least half of the bands spread
+over less than a tenth of the common range and the widest band's spread is
+50 times the narrowest's or more, it opens again as a stack, with a notice.
+A choice made with the box, or kept in a project, is never overridden.</li>
 <li><strong>Categorical series</strong> (land cover, masks, classifications): detected when
 the file has a colour table, category names or an attribute table, or when a
 date has only a few whole values. Each class gets the file's colour (or one of
@@ -1788,8 +1794,8 @@ one interpreted and those picked in the attribute table. The feature under
 the cursor (and <code>Alt</code> + click) is found through a grid of the features'
 boxes: 38 µs among those 1.2 million polygons (0.7 ms before).</li>
 <li><strong>Labels</strong> (the layer's menu → <em>Labels</em>): the values of a column (a
-field's name, a municipality, a CAR id...) written on the map, their size,
-colour and halo (an outline that keeps them legible over any image). A
+field's name, a municipality, a CAR id...; picked in its <em>Column</em> submenu)
+written on the map, their size, colour and halo (an outline that keeps them legible over any image). A
 polygon's label at its point inside (the one Alt + click and the
 interpretation use), a line's at the middle of its length, a point's to its
 right. A polygon or a line is labelled only when its box on screen is at
@@ -1815,8 +1821,11 @@ and number of features; the column is read on a thread when asked. The
 classes unfold under the layer's row in Layers (at most 12 lines), and are
 in the PNG's legend. A colour a tool sets feature by feature (the validation
 sample, the folds) is drawn instead of the style; the style's colours take
-the layer's colour's opacity. Kept in the project, copied with <em>Copy style</em>
-(a saved style too) and undone.</li>
+the layer's colour's opacity. <em>Fill polygons</em> fills each polygon with its
+colour (the layer's, or its category's or class's) at an opacity of its
+own (40 % at first); lines and points are not filled. A hole is told by
+nesting (even-odd), whatever way its ring turns. Kept in the project, copied
+with <em>Copy style</em> (a saved style too) and undone.</li>
 <li><strong>Attributes</strong>: a file opens with its geometries alone (OGR skips the
 fields: 200 000 polygons of 16 fields read in 0.23 s from a GeoPackage
 instead of 1.07 s, 0.68 s instead of 1.85 s from a Shapefile); the fields

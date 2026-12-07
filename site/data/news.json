@@ -1,5 +1,19 @@
 [
   {
+    "tag": "v1.29.0",
+    "version": "1.29.0",
+    "date": "2026-12-07",
+    "blocks": [
+      {
+        "ul": [
+          "A file of several bands without dates or band names whose bands have very different scales opens as a stack of variables, each band with its own stretch (a series sharing one range showed none of them, and Auto could not fix it)",
+          "Filled polygons: Style... of a vector layer has Fill polygons with an opacity, each polygon filled with its colour (the layer's, its category's or class's), kept in the style and the project, on the map and in the PNG export, holes told by nesting whatever way the rings turn",
+          "Labels in a vector layer's menu: the column picked in a submenu (the combo box closed the menu before it could be clicked), and clicks inside no longer close it"
+        ]
+      }
+    ]
+  },
+  {
     "tag": "v1.28.0",
     "version": "1.28.0",
     "date": "2026-12-07",
