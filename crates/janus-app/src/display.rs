@@ -296,6 +296,43 @@ fn percentiles(s: &mut [f32], q_lo: f64, q_hi: f64) -> (f32, f32) {
     (lo, hi)
 }
 
+/// The most values taken from each band to tell whether the bands' scales differ.
+pub const SCALE_SAMPLE: usize = 50_000;
+
+/// Whether the bands of one file are too different in scale to share a range: `per_band` holds each band's sample
+/// (no NaN). A band with fewer than 100 values is ignored; one whose 2-98% spread is under a tenth of the common
+/// range's does not fit it; true when at least half of the bands do not fit and the widest band's spread is 50 times
+/// the narrowest's or more (scales apart by orders of magnitude, not a series of a small area).
+pub fn bands_need_own_ranges(per_band: &[Vec<f32>]) -> bool {
+    let bands: Vec<&Vec<f32>> = per_band.iter().filter(|b| b.len() >= 100).collect();
+    if bands.len() < 2 {
+        return false;
+    }
+    // the same number of values from each band, so that each weighs the same in the common range
+    let n = bands.iter().map(|b| b.len()).min().unwrap_or(0).min(SCALE_SAMPLE);
+    let mut all = Vec::with_capacity(n * bands.len());
+    let mut spreads = Vec::with_capacity(bands.len());
+    for b in &bands {
+        let step = b.len() as f64 / n as f64;
+        let part: Vec<f32> = (0..n).map(|k| b[((k as f64 * step) as usize).min(b.len() - 1)]).collect();
+        all.extend_from_slice(&part);
+        let mut own = (*b).clone();
+        let (lo, hi) = percentiles(&mut own, 0.02, 0.98);
+        spreads.push(hi - lo);
+    }
+    let (lo, hi) = percentiles(&mut all, 0.02, 0.98);
+    let common = hi - lo;
+    if hi <= lo || common <= 1e-5 {
+        return false;
+    }
+    let outside = spreads.iter().filter(|&&w| w < 0.10 * common).count();
+    // and the bands' spreads apart by orders of magnitude: a series of a small area (each date narrow, the season
+    // wide) has spreads alike; a constant band (no spread) does not count
+    let real: Vec<f32> = spreads.iter().copied().filter(|&w| w > common * 1e-4).collect();
+    let (w_min, w_max) = real.iter().fold((f32::MAX, 0f32), |(a, b), &w| (a.min(w), b.max(w)));
+    outside * 2 >= bands.len() && real.len() >= 2 && w_max >= 50.0 * w_min
+}
+
 /// How the automatic range is taken from a sample (one per layer, for every mode).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stretch {
@@ -827,5 +864,62 @@ mod stretch_tests {
         assert_eq!(Stretch::from_text("x:1"), None);
         assert_ne!(Stretch::default().key(), Stretch::MinMax.key());
         assert_ne!(Stretch::Sigma(1.0).key(), Stretch::Sigma(2.0).key());
+    }
+
+    /// `n` values spread evenly over lo..hi.
+    fn uniform(lo: f32, hi: f32, n: usize) -> Vec<f32> {
+        (0..n).map(|k| lo + (hi - lo) * k as f32 / (n - 1) as f32).collect()
+    }
+
+    #[test]
+    fn bands_of_different_scales_get_own_ranges() {
+        // the seven bands of a stack of variables
+        let ranges =
+            [(0.0, 100.0), (0.0, 0.39), (0.0, 0.39), (2001.0, 2025.0), (0.0, 100.0), (0.0, 67.0), (0.0, 100.0)];
+        let bands: Vec<Vec<f32>> = ranges.iter().map(|&(a, b)| uniform(a, b, 5000)).collect();
+        assert!(bands_need_own_ranges(&bands));
+        // two bands, 0-100 and 0-0.4
+        assert!(bands_need_own_ranges(&[uniform(0.0, 100.0, 1000), uniform(0.0, 0.4, 1000)]));
+    }
+
+    #[test]
+    fn a_series_keeps_its_common_range() {
+        // an NDVI series with a light variation
+        let ndvi: Vec<Vec<f32>> = (0..12)
+            .map(|m| {
+                let c = 0.5 + 0.1 * (m as f32 / 2.0).sin();
+                uniform(c - 0.35, c + 0.35, 2000)
+            })
+            .collect();
+        assert!(!bands_need_own_ranges(&ndvi));
+        // a rainfall series with three dry months
+        let rain: Vec<Vec<f32>> =
+            (0..12).map(|m| if m < 3 { uniform(0.0, 2.0, 2000) } else { uniform(0.0, 300.0, 2000) }).collect();
+        assert!(!bands_need_own_ranges(&rain));
+        // NDVI of a small field: each date narrow (0.05), the season wide (0.2 to 0.8)
+        let field: Vec<Vec<f32>> = (0..12)
+            .map(|m| {
+                let c = 0.5 + 0.3 * (m as f32 * std::f32::consts::PI / 6.0).sin();
+                uniform(c - 0.025, c + 0.025, 2000)
+            })
+            .collect();
+        assert!(!bands_need_own_ranges(&field));
+        // temperature (K) of a small area: 2 K a date, 30 K over the year
+        let kelvin: Vec<Vec<f32>> = (0..12)
+            .map(|m| {
+                let c = 285.0 + 15.0 * (m as f32 * std::f32::consts::PI / 6.0).sin();
+                uniform(c - 1.0, c + 1.0, 2000)
+            })
+            .collect();
+        assert!(!bands_need_own_ranges(&kelvin));
+    }
+
+    #[test]
+    fn bands_with_few_values_are_ignored() {
+        // the only band with enough values: nothing to compare
+        assert!(!bands_need_own_ranges(&[uniform(0.0, 100.0, 1000), uniform(0.0, 0.4, 50)]));
+        // the short one does not count, the two others differ
+        assert!(bands_need_own_ranges(&[uniform(0.0, 100.0, 1000), uniform(0.0, 0.4, 50), uniform(0.0, 0.4, 1000)]));
+        assert!(!bands_need_own_ranges(&[]));
     }
 }

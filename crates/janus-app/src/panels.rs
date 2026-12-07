@@ -614,7 +614,8 @@ impl State {
                 .on_hover_text(
                     "On: each band is a variable of its own (its own stretch, its own classes), shown one at a \
                      time; no temporal statistics, trends or playback.\nOff: the bands are a series (dates in \
-                     order).\nSet from the bands' names (each named: a stack); opens the file again.",
+                     order).\nSet from the bands' names (each named: a stack), or when the bands have very different \
+                     scales; opens the file again.",
                 )
                 .changed()
             {

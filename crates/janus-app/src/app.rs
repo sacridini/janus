@@ -622,6 +622,8 @@ pub struct State {
     pub harmonize: crate::harmonize_ui::HarmonizeUi,
     /// the status bar and the notices of tasks that end
     pub status: crate::status::StatusUi,
+    /// the series (its `info.id`) whose bands' scales were already checked for a stack of variables
+    scales_checked: Option<u64>,
     /// the command palette (Ctrl+K)
     pub palette: crate::palette::PaletteUi,
     /// Go to (Ctrl+G), saved views, the minimap
@@ -1082,6 +1084,7 @@ impl JanusApp {
                 speckle: Default::default(),
                 harmonize: Default::default(),
                 status: Default::default(),
+                scales_checked: None,
                 palette: Default::default(),
                 nav: Default::default(),
                 val: Default::default(),
@@ -1365,6 +1368,50 @@ impl State {
         self.open_inputs(vec![path], true, ctx);
         if !before && let Some(o) = self.opening.as_mut() {
             o.recent = false;
+        }
+    }
+
+    /// Once the overview is complete, a one-file series of bands of very different scales (and no choice made by the
+    /// user) is opened again as a stack of variables, each band with its own stretch. Runs once per series.
+    fn check_band_scales(&mut self, ctx: &egui::Context) {
+        if self.opening.is_some() {
+            return;
+        }
+        let Some(s) = &self.session else { return };
+        let info = &s.info;
+        if self.scales_checked == Some(info.id) || info.sel.stack.is_some() || !s.s.overview.complete() {
+            return;
+        }
+        let one_file = info.layers.iter().all(|l| l.path == info.layers[0].path);
+        if info.t() < 2
+            || !one_file
+            || info.spectral
+            || info.time_is_date
+            || info.multidim
+            || info.bands_per_date > 1
+            || info.stack
+        {
+            return;
+        }
+        self.scales_checked = Some(info.id);
+        let ov = &s.s.overview;
+        let per_band: Vec<Vec<f32>> = (0..ov.t)
+            .map(|t| {
+                let d = ov.layer(t).unwrap_or(&[]);
+                let step = (d.len() / crate::display::SCALE_SAMPLE).max(1);
+                d.iter().step_by(step).copied().filter(|v| !v.is_nan()).collect()
+            })
+            .collect();
+        if crate::display::bands_need_own_ranges(&per_band) {
+            let sel = janus_cube::BandSelection { stack: Some(true), ..info.sel };
+            let i = self.active;
+            self.notify(
+                "Stack of variables",
+                "Bands of different scales: opened as a stack of variables (each band its own stretch); turn off \
+                 A stack of variables in Layer info to read them as a series.",
+                false,
+            );
+            self.reopen_layer(i, sel, ctx);
         }
     }
 
@@ -1975,6 +2022,7 @@ impl State {
         self.sync_layer_times();
         self.pump_series(ctx);
         self.update_similarity_ref();
+        self.check_band_scales(ctx);
         let (Some(s), Some(gpu)) = (&mut self.session, &mut self.gpu) else { return };
         if s.pump(gpu, ctx) {
             self.map.dirty = true;
