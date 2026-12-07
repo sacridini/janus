@@ -67,7 +67,14 @@ pub struct StyleSpec {
     pub quantile: bool,
     /// the colours set by hand, by class: "v:" and the value, "o" (Other), "n" (no value), "c:" and a graduated class
     pub colors: Vec<(String, [u8; 3])>,
+    /// whether the polygons are filled (with the colour of the layer or of each feature)
+    pub fill: bool,
+    /// the fills' opacity, 0 to 1
+    pub fill_opacity: f32,
 }
+
+/// The opacity of the fills when they are first turned on.
+pub const DEFAULT_FILL_OPACITY: f32 = 0.4;
 
 impl Default for StyleSpec {
     fn default() -> Self {
@@ -78,11 +85,18 @@ impl Default for StyleSpec {
             classes: 5,
             quantile: true,
             colors: Vec::new(),
+            fill: false,
+            fill_opacity: DEFAULT_FILL_OPACITY,
         }
     }
 }
 
 impl StyleSpec {
+    /// The opacity the GPU draws the fills with (0: no fills).
+    pub fn fill_alpha(&self) -> f32 {
+        if self.fill { self.fill_opacity.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == StyleSpec::default()
     }
@@ -121,8 +135,13 @@ impl StyleSpec {
     /// As fields of a style's text (style.rs): ";vmode=...;vfield=...;vcmap=...;vclasses=...;vmethod=...;vcolors=..."
     /// (nothing when it is single).
     pub fn to_text(&self) -> String {
+        let fill = if self.fill {
+            format!(";vfill={}", (self.fill_opacity.clamp(0.0, 1.0) * 100.0).round())
+        } else {
+            String::new()
+        };
         if self.mode == Mode::Single {
-            return String::new();
+            return fill;
         }
         let esc = crate::style::esc;
         let mut out = format!(
@@ -141,12 +160,15 @@ impl StyleSpec {
                 .collect();
             out += &format!(";vcolors={}", list.join("|"));
         }
-        out
+        out + &fill
     }
 
     /// Read back from a style's fields (`get`: a field's value); single when they are not there.
     pub fn from_fields(get: &dyn Fn(&str) -> Option<String>) -> StyleSpec {
-        let d = StyleSpec::default();
+        let mut d = StyleSpec::default();
+        if let Some(p) = get("vfill").and_then(|f| f.parse::<f32>().ok()) {
+            (d.fill, d.fill_opacity) = (true, (p / 100.0).clamp(0.0, 1.0));
+        }
         let Some(mode) = get("vmode").as_deref().and_then(Mode::parse).filter(|m| *m != Mode::Single) else {
             return d;
         };
@@ -172,6 +194,8 @@ impl StyleSpec {
             classes: get("vclasses").and_then(|c| c.parse().ok()).unwrap_or(d.classes).clamp(MIN_CLASSES, MAX_CLASSES),
             quantile: get("vmethod").as_deref() != Some("equal"),
             colors,
+            fill: d.fill,
+            fill_opacity: d.fill_opacity,
         }
     }
 }
@@ -634,6 +658,18 @@ impl State {
                 }
             }
         }
+        ui.separator();
+        ui.checkbox(&mut spec.fill, "Fill polygons")
+            .on_hover_text("Fill the polygons with their colour (the layer's, or each feature's by the style). Lines and points are not filled");
+        if spec.fill {
+            ui.horizontal(|ui| {
+                ui.label("Opacity");
+                let mut pct = (spec.fill_opacity * 100.0).round();
+                if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%").integer()).changed() {
+                    spec.fill_opacity = pct / 100.0;
+                }
+            });
+        }
         if spec != before {
             v.vstyle.set_spec(spec);
             dirty = true;
@@ -728,6 +764,8 @@ mod tests {
             classes: 7,
             quantile: false,
             colors: Vec::new(),
+            fill: true,
+            fill_opacity: 0.65,
         };
         spec.set_color("c:2", [10, 20, 30]);
         spec.set_color("v:a|b:c", [255, 0, 1]);
@@ -739,6 +777,40 @@ mod tests {
         // single: nothing in the text, single back
         assert_eq!(StyleSpec::default().to_text(), "");
         assert!(StyleSpec::from_fields(&|_| None).is_default());
+    }
+
+    #[test]
+    fn fill_round_trips_in_every_form() {
+        let get_of = |text: &str| {
+            let fields: Vec<(String, String)> = text
+                .split(';')
+                .filter_map(|p| p.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())))
+                .collect();
+            move |k: &str| fields.iter().find(|f| f.0 == k).map(|f| f.1.clone())
+        };
+        // single with a fill: only the fill is in the text
+        let single = StyleSpec { fill: true, fill_opacity: 0.25, ..Default::default() };
+        assert_eq!(single.to_text(), ";vfill=25");
+        assert_eq!(StyleSpec::from_fields(&get_of(&single.to_text())), single);
+        assert_eq!(single.fill_alpha(), 0.25);
+        // no fill: nothing, and no fill drawn whatever the opacity
+        let off = StyleSpec { fill: false, fill_opacity: 0.9, ..Default::default() };
+        assert_eq!(off.to_text(), "");
+        assert_eq!(off.fill_alpha(), 0.0);
+        // by a column
+        let cat = StyleSpec { fill: true, fill_opacity: 0.7, ..cat("use") };
+        assert_eq!(StyleSpec::from_fields(&get_of(&cat.to_text())), cat);
+        // a style saved before fills: not filled
+        assert!(!StyleSpec::from_fields(&get_of(&cat.to_text().replace(";vfill=70", ""))).fill);
+        // the project: kept, and a project from before fills reads as not filled
+        let e = crate::project::VectorEntry { by_field: single.clone(), ..Default::default() };
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<crate::project::VectorEntry>(&json).unwrap(), e);
+        let old: crate::project::VectorEntry = serde_json::from_str(
+            r#"{"layer": "x", "visible": true, "by_field": {"mode": "categorized", "field": "u"}}"#,
+        )
+        .unwrap();
+        assert!(!old.by_field.fill && old.by_field.fill_opacity == DEFAULT_FILL_OPACITY);
     }
 
     #[test]

@@ -55,6 +55,8 @@ pub struct Built {
     levels: Vec<Level>,
     /// the point features
     points: Level,
+    /// whether the areas have their triangles
+    pub filled: bool,
     pub ms: f64,
 }
 
@@ -71,6 +73,8 @@ pub struct VectorGpu {
     points: Option<(VectorGeometry, Vec<Range<u32>>)>,
     features: VectorFeatures,
     colors_hash: u64,
+    /// whether it was built with the areas' triangles
+    pub filled: bool,
     pub bytes: usize,
     /// points of each level
     pub level_points: Vec<usize>,
@@ -199,8 +203,8 @@ fn signed_area(r: &[[f64; 2]]) -> f64 {
     (0..n).map(|i| r[i][0] * r[(i + 1) % n][1] - r[(i + 1) % n][0] * r[i][1]).sum()
 }
 
-/// The triangles of a feature's rings (even-odd: each ring turning the first one's way starts a polygon, the
-/// others are its holes), as indices of the rings' points (`at`: where each ring's first point is).
+/// The triangles of a feature's rings (even-odd, by nesting: a ring inside an odd number of others is a hole),
+/// as indices of the rings' points (`at`: where each ring's first point is).
 fn triangulate(rings: &[Vec<[f64; 2]>], at: &[u32], out: &mut Vec<u32>) {
     let mut ec = earcut::Earcut::new();
     let (mut tris, mut data, mut holes, mut index): (Vec<u32>, Vec<[f64; 2]>, Vec<u32>, Vec<u32>) =
@@ -228,21 +232,78 @@ fn triangulate(rings: &[Vec<[f64; 2]>], at: &[u32], out: &mut Vec<u32>) {
         out.extend(tris.iter().map(|&i| index[i as usize]));
         group.clear();
     };
-    let (mut first_sign, mut group) = (0.0, Vec::new());
-    for (ri, r) in rings.iter().enumerate() {
-        if r.len() < 4 {
-            continue;
+    let valid: Vec<usize> = (0..rings.len()).filter(|&i| rings[i].len() >= 4).collect();
+    let mut group = Vec::new();
+    if valid.len() > MAX_NESTED_RINGS {
+        // too many rings to compare each with each: by their turning (a ring turning the first one's way starts a
+        // polygon, the others are its holes, as GeoJSON and shapefiles write them)
+        let mut first_sign = 0.0;
+        for &ri in &valid {
+            let s = signed_area(&rings[ri]).signum();
+            if first_sign == 0.0 {
+                first_sign = s;
+            }
+            if s == first_sign {
+                flush(&mut group, out);
+            }
+            group.push(ri);
         }
-        let s = signed_area(r).signum();
-        if first_sign == 0.0 {
-            first_sign = s;
-        }
-        if s == first_sign {
-            flush(&mut group, out);
-        }
-        group.push(ri);
+        flush(&mut group, out);
+        return;
     }
-    flush(&mut group, out);
+    // even-odd by nesting, whatever way the rings turn: a ring inside an odd number of others is a hole of the
+    // smallest of them; the others are polygons
+    let bbox = |r: &[[f64; 2]]| {
+        r.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, q| {
+            [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]
+        })
+    };
+    let boxes: Vec<[f64; 4]> = valid.iter().map(|&i| bbox(&rings[i])).collect();
+    let areas: Vec<f64> = valid.iter().map(|&i| signed_area(&rings[i]).abs()).collect();
+    let mut parent: Vec<Option<usize>> = vec![None; valid.len()];
+    let mut hole = vec![false; valid.len()];
+    for (a, &ra) in valid.iter().enumerate() {
+        let (r, ba) = (&rings[ra], boxes[a]);
+        // three of its points, the most of them inside (a point on the other's edge does not decide)
+        let probes = [r[0], r[r.len() / 3], r[2 * r.len() / 3]];
+        let mut depth = 0;
+        for (b, &rb) in valid.iter().enumerate() {
+            let bb = boxes[b];
+            if b == a || areas[b] <= areas[a] || bb[0] > ba[0] || bb[1] > ba[1] || bb[2] < ba[2] || bb[3] < ba[3] {
+                continue;
+            }
+            if probes.iter().filter(|&&p| ring_contains(&rings[rb], p)).count() >= 2 {
+                depth += 1;
+                if parent[a].is_none_or(|p| areas[b] < areas[p]) {
+                    parent[a] = Some(b);
+                }
+            }
+        }
+        hole[a] = depth % 2 == 1;
+    }
+    for o in (0..valid.len()).filter(|&o| !hole[o]) {
+        group.push(valid[o]);
+        group.extend((0..valid.len()).filter(|&h| hole[h] && parent[h] == Some(o)).map(|h| valid[h]));
+        flush(&mut group, out);
+    }
+}
+
+/// Rings of a feature past which its holes are told by the rings' turning rather than by their nesting (which
+/// compares each ring with each).
+const MAX_NESTED_RINGS: usize = 1000;
+
+/// Whether a point is inside a ring (even-odd).
+fn ring_contains(r: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let mut inside = false;
+    let mut j = r.len() - 1;
+    for i in 0..r.len() {
+        let (a, b) = (r[i], r[j]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
 }
 
 /// A 2-D Morton code of a point in [0, 1)^2 (16 bits each axis).
@@ -414,7 +475,17 @@ pub fn build(px: &[Polygon], kinds: &[Kind], fill: bool, key: u64) -> Built {
         l.tris.shrink_to_fit();
         l.dots.shrink_to_fit();
     }
-    Built { key, tols, bboxes, origins, piece_of, levels, points, ms: t0.elapsed().as_secs_f64() * 1000.0 }
+    Built {
+        key,
+        tols,
+        bboxes,
+        origins,
+        piece_of,
+        levels,
+        points,
+        filled: fill,
+        ms: t0.elapsed().as_secs_f64() * 1000.0,
+    }
 }
 
 impl Built {
@@ -490,6 +561,7 @@ impl VectorGpu {
             points,
             features,
             colors_hash: sig,
+            filled: b.filled,
             bytes,
             level_points,
             build_ms: b.ms,
@@ -514,7 +586,7 @@ impl VectorGpu {
         let level = self.tols.iter().rposition(|&t| t <= allowed).unwrap_or(0);
         let dark = [0.0, 0.0, 0.0, 170.0 / 255.0];
         if let Some((g, ranges, tri_ranges, dots)) = self.levels.get(level) {
-            if fill > 0.0 {
+            if fill > 0.0 && self.filled {
                 let style = VectorStyle { width: 0.0, halo: 0.0, halo_color: dark, alpha: fill };
                 gpu.draw_vector(f, g, VectorKind::Fill, runs(&self.bboxes, seen, tri_ranges), view, &style);
             }
@@ -537,6 +609,8 @@ impl VectorGpu {
 /// A build under way: the layer's placement it is for and its result.
 pub struct Job {
     pub key: u64,
+    /// whether it builds the areas' triangles
+    pub fill: bool,
     pub rx: Receiver<Built>,
 }
 
@@ -553,7 +627,7 @@ pub fn start(px: Arc<Vec<Polygon>>, kinds: Vec<Kind>, fill: bool, key: u64, wake
             wake();
         })
         .ok();
-    Job { key, rx }
+    Job { key, fill, rx }
 }
 
 /// A vector layer's GPU side: its geometry being built, or built for a placement.
@@ -575,6 +649,19 @@ impl LayerGpu {
     /// Whether the GPU draws this placement of the layer (the CPU then draws only its highlighted feature).
     pub fn draws(&self, placed_for: u64) -> bool {
         self.ready.as_ref().is_some_and(|g| g.key == placed_for)
+    }
+
+    /// Whether the layer has to be built (again) for this placement: it is not drawn, or fills are asked for and
+    /// what is drawn has no triangles; and no build under way is already for it. (Once built with fills, a layer
+    /// keeps them when they are turned off: turning them on again costs nothing.)
+    pub fn needs_build(&self, placed_for: u64, fill: bool) -> bool {
+        let built = self.ready.as_ref().is_some_and(|g| g.key == placed_for && (g.filled || !fill));
+        !built && self.job.as_ref().is_none_or(|j| j.key != placed_for || (fill && !j.fill))
+    }
+
+    /// The GPU's build of the layer has the triangles of the areas (the self-test).
+    pub fn has_fill_triangles(&self) -> bool {
+        self.ready.as_ref().is_some_and(|g| g.filled && g.levels.iter().any(|l| l.2.iter().any(|r| !r.is_empty())))
     }
 }
 
@@ -641,14 +728,15 @@ impl crate::app::State {
                     Err(_) => v.gpu.job = None,
                 }
             }
-            if !v.gpu.draws(key) && v.gpu.job.as_ref().is_none_or(|j| j.key != key) {
+            let fill = v.vstyle.spec.fill;
+            if v.gpu.needs_build(key, fill) {
                 let kinds = v.data.features.iter().map(|f| f.kind).collect();
                 if measure {
                     let m = crate::measure_vectors::process_memory_mb();
                     println!("  GPU build started: {:.0} MB (peak {:.0})", m.0, m.1);
                 }
                 let c = ctx.clone();
-                v.gpu.job = Some(start(v.px.clone(), kinds, false, key, move || c.request_repaint()));
+                v.gpu.job = Some(start(v.px.clone(), kinds, fill, key, move || c.request_repaint()));
             }
             if let Some(g) = v.gpu.ready.as_mut()
                 && g.set_colors(gpu, &v.gpu.colors, sig)
@@ -666,6 +754,8 @@ impl crate::app::State {
             h = h.wrapping_mul(31).wrapping_add(u64::from(v.id) * 2 + u64::from(on));
             if let Some(g) = v.gpu.ready.as_ref().filter(|_| on) {
                 h = h.wrapping_mul(31).wrapping_add(g.key ^ g.colors_hash);
+                let fill = if g.filled { v.vstyle.spec.fill_alpha() } else { 0.0 };
+                h = h.wrapping_mul(31).wrapping_add(u64::from(fill.to_bits()));
             }
         }
         h
@@ -734,6 +824,51 @@ mod tests {
         assert_eq!((last.pts.len(), last.dots.len()), (5 + 1, 300));
         assert!(b.levels.windows(2).all(|w| total(&w[1]) < total(&w[0])));
         assert_eq!(last.dot_ranges.iter().map(|r| r.len()).sum::<usize>(), 300);
+    }
+
+    /// The area the triangles of `rings` cover (their points one ring after the other).
+    fn filled_area(rings: &[Vec<[f64; 2]>]) -> f64 {
+        let mut at = Vec::new();
+        let mut pts = Vec::new();
+        for r in rings {
+            at.push(pts.len() as u32);
+            pts.extend_from_slice(r);
+        }
+        let mut tris = Vec::new();
+        triangulate(rings, &at, &mut tris);
+        tris.chunks(3)
+            .map(|t| {
+                let [a, b, c] = [pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]];
+                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn holes_are_left_out_whatever_way_they_turn() {
+        let square = |x0: f64, y0: f64, s: f64| vec![[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s], [x0, y0]];
+        let reversed = |mut r: Vec<[f64; 2]>| {
+            r.reverse();
+            r
+        };
+        // a hole turning the outer ring's way (GeoJSON written by hand, some GeoPackages) or the other way
+        assert!((filled_area(&[square(0.0, 0.0, 10.0), square(3.0, 3.0, 4.0)]) - 84.0).abs() < 1e-9);
+        assert!((filled_area(&[square(0.0, 0.0, 10.0), reversed(square(3.0, 3.0, 4.0))]) - 84.0).abs() < 1e-9);
+        // an island in the hole is filled; two polygons side by side, both filled
+        let island = [square(0.0, 0.0, 10.0), square(2.0, 2.0, 6.0), square(4.0, 4.0, 2.0)];
+        assert!((filled_area(&island) - (100.0 - 36.0 + 4.0)).abs() < 1e-9);
+        assert!((filled_area(&[square(0.0, 0.0, 2.0), reversed(square(5.0, 0.0, 3.0))]) - 13.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_a_filled_build_has_triangles() {
+        let square = vec![vec![0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0]];
+        let px: Vec<Polygon> = vec![square];
+        let tris = |b: &Built| b.levels.iter().map(|l| l.tris.len()).sum::<usize>();
+        let plain = build(&px, &[Kind::Area], false, 1);
+        assert!(!plain.filled && tris(&plain) == 0);
+        let filled = build(&px, &[Kind::Area], true, 1);
+        assert!(filled.filled && tris(&filled) == 6 * filled.levels.len());
     }
 
     #[test]

@@ -1065,7 +1065,7 @@ impl State {
                         if let Some(g) =
                             v.gpu.ready.as_ref().filter(|_| v.visible && !no_vectors && v.gpu.draws(v.placed_for))
                         {
-                            g.draw(gpu, f, &vv, seen, ppp, 0.0);
+                            g.draw(gpu, f, &vv, seen, ppp, v.vstyle.spec.fill_alpha());
                         }
                         vi += 1;
                     }

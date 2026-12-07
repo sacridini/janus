@@ -101,13 +101,16 @@ impl State {
             st.since = Some(Instant::now());
             return None;
         }
-        let Some(vi) = self.vstyle_layer("vstyle.geojson") else {
-            return if timed_out { fail("the layer did not open") } else { None };
+        // steps 8 and 9 work on the polygon layer, the points' having been closed
+        let vi = match self.vstyle_layer("vstyle.geojson") {
+            Some(vi) => vi,
+            None if step >= 8 => 0,
+            None => return if timed_out { fail("the layer did not open") } else { None },
         };
-        if !self.vector_loads.is_empty() || !self.vectors_settled() {
+        if step < 8 && (!self.vector_loads.is_empty() || !self.vectors_settled()) {
             return if timed_out { fail("the layer was not placed and drawn") } else { None };
         }
-        let id = self.vectors[vi].id;
+        let id = self.vectors.get(vi).map_or(0, |v| v.id);
         let n = N.len();
         let kinds: Vec<String> = KIND.iter().map(|k| k.unwrap_or("(no value)").to_string()).collect();
         let step_to = |st: &mut UiTest, k: usize| {
@@ -252,14 +255,56 @@ impl State {
                     Ok(true) => {}
                 }
                 self.remove_vector(vi);
-                st.vstyle.step = 0;
-                println!(
-                    "[{:5.1} s] vector style by attribute: categorized (a, b, c, no value), graduated by n (equal interval 8, 0, 1 + 1; quantile 3, 3, 3 + 1), single, kept in a style's text and in the project",
-                    t0.elapsed().as_secs_f64()
-                );
-                st.stage = 429; // select by expression (ui_test_vselect.rs), then 413 (the detached windows)
-                st.since = Some(Instant::now());
-                st.frames = 0;
+                // a polygon layer for the fill
+                let gj = "{\"type\": \"FeatureCollection\", \"features\": [\n{\"type\": \"Feature\", \"properties\": \
+                          {\"n\": 1}, \"geometry\": {\"type\": \"Polygon\", \"coordinates\": [[[-45.0, -15.0], \
+                          [-44.9, -15.0], [-44.9, -14.9], [-45.0, -14.9], [-45.0, -15.0]]]}}\n]}\n";
+                let dir = std::path::Path::new(&st.vstyle.file).parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                let path = dir.join("vfill.geojson").to_string_lossy().into_owned();
+                if let Err(e) = crate::exports::write_text_file(&path, gj) {
+                    return fail(&format!("the polygon GeoJSON cannot be written: {e}"));
+                }
+                self.open_inputs(vec![path], true, ctx);
+                step_to(st, 8);
+            }
+            8 | 9 => {
+                // the fill: the GPU's build gets the areas' triangles once it is asked for, and not before
+                let Some(pi) = self.vstyle_layer("vfill.geojson") else {
+                    return if timed_out { fail("the polygon layer did not open") } else { None };
+                };
+                if !self.vector_loads.is_empty() || !self.vectors_settled() {
+                    return if timed_out { fail("the polygon layer was not placed and drawn") } else { None };
+                }
+                let gpu = self.gpu.is_some() && !self.vectors[pi].px.is_empty() && self.vectors[pi].placed_for != 0;
+                if step == 8 {
+                    if gpu && self.vectors[pi].gpu.has_fill_triangles() {
+                        return fail("a layer not filled should be built without triangles");
+                    }
+                    if !self.vectors[pi].vstyle.spec.is_default() {
+                        return fail("a new layer should not be filled");
+                    }
+                    let s = StyleSpec { fill: true, fill_opacity: 0.5, ..Default::default() };
+                    self.vectors[pi].vstyle.set_spec(s);
+                    step_to(st, 9);
+                } else {
+                    if gpu && !self.vectors[pi].gpu.has_fill_triangles() {
+                        return if timed_out { fail("the GPU build has no triangles for the fill") } else { None };
+                    }
+                    let id = self.vectors[pi].id;
+                    let Some(style) = self.style_of(Sel::Vector(id)) else { return fail("the layer has no style") };
+                    if crate::style::LayerStyle::from_text(&style.to_text()) != Some(style.clone()) {
+                        return fail(&format!("the fill does not survive the style's text: {}", style.to_text()));
+                    }
+                    self.remove_vector(pi);
+                    st.vstyle.step = 0;
+                    println!(
+                        "[{:5.1} s] vector style by attribute: categorized (a, b, c, no value), graduated by n (equal interval 8, 0, 1 + 1; quantile 3, 3, 3 + 1), single, kept in a style's text and in the project; polygons filled (the GPU build has the triangles once asked)",
+                        t0.elapsed().as_secs_f64()
+                    );
+                    st.stage = 429; // select by expression (ui_test_vselect.rs), then 413 (the detached windows)
+                    st.since = Some(Instant::now());
+                    st.frames = 0;
+                }
             }
             _ => return fail("an unknown step"),
         }
