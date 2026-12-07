@@ -1408,7 +1408,7 @@ impl State {
             self.notify(
                 "Stack of variables",
                 "Bands of different scales: opened as a stack of variables (each band its own stretch); turn off \
-                 A stack of variables in Layer info to read them as a series.",
+                 A stack of variables in Display to read them as a series.",
                 false,
             );
             self.reopen_layer(i, sel, ctx);
