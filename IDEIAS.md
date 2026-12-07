@@ -2520,6 +2520,17 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   depois: a seleção não vai para o projeto nem para o desfazer; os atributos são texto (datas comparam
   como texto); dois testes de unidade (`figure`, `histogram`) caem só em debug num `debug_assert` do
   epaint (TexturesDelta descartado), em release passam.
+- 1.29.0: um arquivo de várias bandas sem datas nem nomes cujas bandas têm escalas muito diferentes
+  (uma pilha de métricas: 0-100, 0-0,4, anos 2001-2025) abre como pilha de variáveis, um stretch por
+  banda (`display.rs` `bands_need_own_ranges`, `app.rs` `check_band_scales`): com o overview lido,
+  pelo menos metade das bandas com largura 2-98 % abaixo de um décimo da do range comum e a mais larga
+  50 vezes a mais estreita; a escolha em Layer info ou no projeto vale sempre. O menu Labels de um
+  vetor escolhe a coluna num submenu (o ComboBox fechava o menu) e não fecha a cada clique dentro.
+  Style... ganhou Fill polygons com opacidade (`vector_style.rs`, `vector_gpu.rs`), guardado no texto
+  do estilo (`vfill=`), no projeto e no desfazer (autoteste 428); os furos agora saem por contenção
+  (par-ímpar), não pela orientação dos anéis. Ficou para depois: uma série sem datas cuja minoria de
+  bandas tem outra escala continua série (caixa à mão); sem GPU, e enquanto a GPU monta a camada, os
+  polígonos saem só com contorno.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 

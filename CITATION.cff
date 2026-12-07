@@ -7,7 +7,7 @@ authors:
   - family-names: "Lacerda"
     given-names: "Eduardo"
     orcid: "https://orcid.org/0000-0003-3803-5842"
-version: "1.28.0"
+version: "1.29.0"
 date-released: "2026-12-07"
 doi: "10.5281/zenodo.24515398"
 identifiers:
