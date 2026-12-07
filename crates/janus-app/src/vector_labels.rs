@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
+use egui::containers::menu::{MenuConfig, SubMenuButton};
 use egui::{Color32, FontFamily, FontId, Pos2, Rect, Ui, vec2};
 use janus_geo::plane::Polygon;
 use janus_geo::vectors::Kind;
@@ -521,18 +522,21 @@ pub fn labels_menu(ui: &mut Ui, v: &mut VectorLayer) -> bool {
     let mut changed = false;
     let st = &mut v.labels.style;
     let title = if st.on() { format!("Labels: {}", st.field) } else { "Labels".to_string() };
-    ui.menu_button(title, |ui| {
-        let none = "(none)".to_string();
-        egui::ComboBox::from_id_salt("label column")
-            .selected_text(if st.on() { st.field.clone() } else { none.clone() })
-            .show_ui(ui, |ui| {
-                changed |= ui.selectable_value(&mut st.field, String::new(), none).changed();
+    // a click inside keeps the submenu open (a menu's default closes it at any click: the column, the size and the
+    // halo could not be set); the column a submenu of its own, not a combo box, whose list, outside the menu, closed
+    // it before it could be clicked
+    let stay = || MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    SubMenuButton::new(title).config(stay()).ui(ui, |ui| {
+        let shown = if st.on() { st.field.as_str() } else { "(none)" };
+        let (column, _) = SubMenuButton::new(format!("Column: {shown}")).config(stay()).ui(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                changed |= ui.selectable_value(&mut st.field, String::new(), "(none)").changed();
                 for f in &v.data.fields {
                     changed |= ui.selectable_value(&mut st.field, f.clone(), f).changed();
                 }
-            })
-            .response
-            .on_hover_text("The column whose values label the features on the map");
+            });
+        });
+        column.on_hover_text("The column whose values label the features on the map");
         if v.data.fields.is_empty() {
             ui.weak("This layer has no columns.");
         }
