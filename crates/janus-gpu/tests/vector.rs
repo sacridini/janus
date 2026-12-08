@@ -193,3 +193,32 @@ fn layers_drawn_in_order() {
     // the raster draw pushed after them covers them
     assert_eq!(at(20, 30), [255, 255, 255]);
 }
+
+/// A filled square is drawn in its feature's colour, under its outline.
+#[test]
+fn fills_drawn() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let colors: Vec<u32> = COLORS.iter().map(|c| u32::from_le_bytes(*c)).collect();
+    let features = gpu.create_vector_features(&colors, &[0, 0, 0], &[[0.0, 0.0]]);
+    let p = |x, y, f| VectorPoint { x, y, f };
+    let pts =
+        [p(20.0, 20.0, 0), p(80.0, 20.0, 0), p(80.0, 80.0, 0), p(20.0, 80.0, 0), p(20.0, 20.0, 0), VectorPoint::BREAK];
+    let g = gpu.upload_vector_geometry(&pts, &[0, 1, 2, 0, 2, 3], &features);
+    let view = VectorView { a: [1.0, 1.0], centre: [0.0, 0.0], t0: [0.0, 0.0] };
+    let mut f = gpu.begin_map(0, [W, H], [BG[0], BG[1], BG[2], 1.0]);
+    let fs = VectorStyle { width: 0.0, halo: 0.0, halo_color: [0.0; 4], alpha: 1.0 };
+    gpu.draw_vector(&mut f, &g, VectorKind::Fill, vec![0..6], &view, &fs);
+    gpu.draw_vector(&mut f, &g, VectorKind::Lines, vec![0..pts.len() as u32], &view, &style(1.0));
+    gpu.end_map(f);
+    let (_, _, px) = gpu.read_target(0).unwrap();
+    let at = |x: u32, y: u32| {
+        let i = ((y * W + x) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    assert_eq!(at(50, 50), [COLORS[0][0], COLORS[0][1], COLORS[0][2]]);
+}

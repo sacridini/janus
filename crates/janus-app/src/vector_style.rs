@@ -669,6 +669,12 @@ impl State {
                     spec.fill_opacity = pct / 100.0;
                 }
             });
+            if v.gpu.filling() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Filling the polygons...");
+                });
+            }
         }
         if spec != before {
             v.vstyle.set_spec(spec);

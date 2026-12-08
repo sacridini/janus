@@ -56,6 +56,7 @@ janus-zeit = { path = "../janus-zeit" }
 janus-gpu = { path = "../janus-gpu" }
 janus-session = { path = "../janus-session" }
 janus-validation = { path = "../janus-validation" }
+lyon_tessellation = "1"
 mimalloc = { version = "0.1", default-features = false }
 # mi_collect: the memory freed by a large job given back to the system (vectors.rs: give_back)
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }

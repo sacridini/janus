@@ -8,8 +8,9 @@
 //!   PIECE_POINTS points; each piece's points relative to its centre (float32 keeps its precision zoomed in, the
 //!   centres given to the shader in two floats). A level is one buffer, its pieces one after the other: the pieces
 //!   in view, near each other along the curve, make a few runs, a draw call each.
-//! - Fills (when the layer is filled): each polygon's triangles (earcut), its holes the rings turning the other
-//!   way.
+//! - Fills (when the layer is filled): each feature's triangles, tessellated by lyon with the even-odd rule (holes
+//!   and islands told by nesting, whatever way the rings turn; rings crossing each other add points of their own,
+//!   after the lines' points, that only the triangles use).
 //! - Dots: a ring smaller than a level's tolerance is a point of that level, drawn as a square as wide as a line
 //!   (one instance instead of the three of a line of two equal points and its break: a state's CAR zoomed out is
 //!   mostly dots).
@@ -25,6 +26,11 @@ use std::sync::mpsc::Receiver;
 use janus_geo::plane::Polygon;
 use janus_geo::vectors::Kind;
 use janus_gpu::{Gpu, MapFrame, VectorFeatures, VectorGeometry, VectorKind, VectorPoint, VectorStyle, VectorView};
+use lyon_tessellation::path::Path;
+use lyon_tessellation::{
+    FillGeometryBuilder, FillOptions, FillTessellator, FillVertex, GeometryBuilder, GeometryBuilderError, VertexId,
+    VertexSource,
+};
 use rayon::prelude::*;
 
 /// Points of a piece, at most (at full detail).
@@ -197,113 +203,90 @@ impl Simplified {
     }
 }
 
-/// Twice the signed area of a ring.
-fn signed_area(r: &[[f64; 2]]) -> f64 {
-    let n = r.len();
-    (0..n).map(|i| r[i][0] * r[(i + 1) % n][1] - r[(i + 1) % n][0] * r[i][1]).sum()
+/// The mark of a triangle index that is one of the extra points (the crossings of rings, which the tessellation
+/// adds): its index there, until the piece's line points are known.
+const EXTRA: u32 = 1 << 31;
+
+/// What lyon's tessellation of a feature is written to: the triangles as indices of the piece's points, a vertex at
+/// a ring's point being that point, any other (a crossing) one more extra point.
+struct FillOut<'a> {
+    /// each lyon endpoint's index in the piece's points
+    ends: &'a [u32],
+    feature: u32,
+    tris: &'a mut Vec<u32>,
+    extras: &'a mut Vec<VectorPoint>,
 }
 
-/// The triangles of a feature's rings (even-odd, by nesting: a ring inside an odd number of others is a hole),
-/// as indices of the rings' points (`at`: where each ring's first point is).
-fn triangulate(rings: &[Vec<[f64; 2]>], at: &[u32], out: &mut Vec<u32>) {
-    let mut ec = earcut::Earcut::new();
-    let (mut tris, mut data, mut holes, mut index): (Vec<u32>, Vec<[f64; 2]>, Vec<u32>, Vec<u32>) =
-        (vec![], vec![], vec![], vec![]);
-    let mut flush = |group: &mut Vec<usize>, out: &mut Vec<u32>| {
-        if group.is_empty() {
-            return;
-        }
-        data.clear();
-        holes.clear();
-        index.clear();
-        for (k, &ri) in group.iter().enumerate() {
-            let r = &rings[ri];
-            // the closing point left out (earcut closes the rings)
-            let n = if r.len() > 1 && r.first() == r.last() { r.len() - 1 } else { r.len() };
-            if k > 0 {
-                holes.push(data.len() as u32);
-            }
-            for (j, q) in r.iter().take(n).enumerate() {
-                data.push(*q);
-                index.push(at[ri] + j as u32);
+impl GeometryBuilder for FillOut<'_> {
+    fn add_triangle(&mut self, a: VertexId, b: VertexId, c: VertexId) {
+        self.tris.extend([a.0, b.0, c.0]);
+    }
+}
+
+impl FillGeometryBuilder for FillOut<'_> {
+    fn add_fill_vertex(&mut self, v: FillVertex) -> Result<VertexId, GeometryBuilderError> {
+        for s in v.sources() {
+            if let VertexSource::Endpoint { id } = s
+                && let Some(&i) = self.ends.get(id.to_usize())
+            {
+                return Ok(VertexId(i));
             }
         }
-        ec.earcut(data.iter().copied(), &holes, &mut tris);
-        out.extend(tris.iter().map(|&i| index[i as usize]));
-        group.clear();
-    };
-    let valid: Vec<usize> = (0..rings.len()).filter(|&i| rings[i].len() >= 4).collect();
-    let mut group = Vec::new();
-    if valid.len() > MAX_NESTED_RINGS {
-        // too many rings to compare each with each: by their turning (a ring turning the first one's way starts a
-        // polygon, the others are its holes, as GeoJSON and shapefiles write them)
-        let mut first_sign = 0.0;
-        for &ri in &valid {
-            let s = signed_area(&rings[ri]).signum();
-            if first_sign == 0.0 {
-                first_sign = s;
-            }
-            if s == first_sign {
-                flush(&mut group, out);
-            }
-            group.push(ri);
+        let p = v.position();
+        self.extras.push(VectorPoint { x: p.x, y: p.y, f: self.feature });
+        Ok(VertexId(EXTRA | (self.extras.len() as u32 - 1)))
+    }
+}
+
+/// The triangles of a feature's rings, even-odd (a ring inside an odd number of others is a hole, whatever way it
+/// turns; crossing rings are cut at their crossings): `spans` each ring's (first point, count) in `pts`, appended to
+/// `tris` as indices of `pts`, or of `extras` (the points added, marked EXTRA) for the crossings. A feature that
+/// cannot be tessellated is left without triangles.
+fn fill_rings(
+    tess: &mut FillTessellator,
+    pts: &[VectorPoint],
+    spans: &[(usize, usize)],
+    feature: u32,
+    tris: &mut Vec<u32>,
+    extras: &mut Vec<VectorPoint>,
+) {
+    let mut ends: Vec<u32> = Vec::new();
+    let mut path = Path::builder();
+    for &(start, n) in spans {
+        // the closing point left out (the sub-path is closed)
+        let ring = &pts[start..start + n];
+        let m = if n > 1 && ring[0].x == ring[n - 1].x && ring[0].y == ring[n - 1].y { n - 1 } else { n };
+        let ring = &ring[..m];
+        // three distinct points at least
+        let xy = |q: &VectorPoint| (q.x, q.y);
+        let second = ring.iter().map(xy).find(|&q| q != xy(&ring[0]));
+        if m < 3 || !second.is_some_and(|b| ring.iter().map(xy).any(|q| q != xy(&ring[0]) && q != b)) {
+            continue;
         }
-        flush(&mut group, out);
+        for (j, q) in ring.iter().enumerate() {
+            let at = lyon_tessellation::math::point(q.x, q.y);
+            if j == 0 {
+                path.begin(at);
+            } else {
+                path.line_to(at);
+            }
+            ends.push((start + j) as u32);
+        }
+        // closing a sub-path makes an endpoint of its own (the first point again)
+        ends.push(start as u32);
+        path.end(true);
+    }
+    if ends.is_empty() {
         return;
     }
-    // even-odd by nesting, whatever way the rings turn: a ring inside an odd number of others is a hole of the
-    // smallest of them; the others are polygons
-    let bbox = |r: &[[f64; 2]]| {
-        r.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, q| {
-            [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]
-        })
-    };
-    let boxes: Vec<[f64; 4]> = valid.iter().map(|&i| bbox(&rings[i])).collect();
-    let areas: Vec<f64> = valid.iter().map(|&i| signed_area(&rings[i]).abs()).collect();
-    let mut parent: Vec<Option<usize>> = vec![None; valid.len()];
-    let mut hole = vec![false; valid.len()];
-    for (a, &ra) in valid.iter().enumerate() {
-        let (r, ba) = (&rings[ra], boxes[a]);
-        // three of its points, the most of them inside (a point on the other's edge does not decide)
-        let probes = [r[0], r[r.len() / 3], r[2 * r.len() / 3]];
-        let mut depth = 0;
-        for (b, &rb) in valid.iter().enumerate() {
-            let bb = boxes[b];
-            if b == a || areas[b] <= areas[a] || bb[0] > ba[0] || bb[1] > ba[1] || bb[2] < ba[2] || bb[3] < ba[3] {
-                continue;
-            }
-            if probes.iter().filter(|&&p| ring_contains(&rings[rb], p)).count() >= 2 {
-                depth += 1;
-                if parent[a].is_none_or(|p| areas[b] < areas[p]) {
-                    parent[a] = Some(b);
-                }
-            }
-        }
-        hole[a] = depth % 2 == 1;
+    let (t0, e0) = (tris.len(), extras.len());
+    let mut out = FillOut { ends: &ends, feature, tris, extras };
+    // with the ids: a vertex then names the endpoint it is
+    let path = path.build();
+    if tess.tessellate_with_ids(path.id_iter(), &path, None, &FillOptions::even_odd(), &mut out).is_err() {
+        tris.truncate(t0);
+        extras.truncate(e0);
     }
-    for o in (0..valid.len()).filter(|&o| !hole[o]) {
-        group.push(valid[o]);
-        group.extend((0..valid.len()).filter(|&h| hole[h] && parent[h] == Some(o)).map(|h| valid[h]));
-        flush(&mut group, out);
-    }
-}
-
-/// Rings of a feature past which its holes are told by the rings' turning rather than by their nesting (which
-/// compares each ring with each).
-const MAX_NESTED_RINGS: usize = 1000;
-
-/// Whether a point is inside a ring (even-odd).
-fn ring_contains(r: &[[f64; 2]], p: [f64; 2]) -> bool {
-    let mut inside = false;
-    let mut j = r.len() - 1;
-    for i in 0..r.len() {
-        let (a, b) = (r[i], r[j]);
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
 }
 
 /// A 2-D Morton code of a point in [0, 1)^2 (16 bits each axis).
@@ -390,7 +373,10 @@ pub fn build(px: &[Polygon], kinds: &[Kind], fill: bool, key: u64) -> Built {
     }
     let tols: Vec<f64> = tols.iter().zip(&keep).filter(|(_, k)| **k).map(|(t, _)| *t).collect();
     // each piece: its box, origin, point features and levels
-    type Piece = ([f64; 4], [f64; 2], Vec<VectorPoint>, Vec<(Vec<VectorPoint>, Vec<u32>, Vec<VectorPoint>)>);
+    // a level: its points (the lines', then the extra points of the fills), how many are the lines', its triangles
+    // and its dots
+    type PieceLevel = (Vec<VectorPoint>, usize, Vec<u32>, Vec<VectorPoint>);
+    type Piece = ([f64; 4], [f64; 2], Vec<VectorPoint>, Vec<PieceLevel>);
     let make = |feats: &Vec<usize>| -> Piece {
         let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for &i in feats {
@@ -409,15 +395,14 @@ pub fn build(px: &[Polygon], kinds: &[Kind], fill: bool, key: u64) -> Built {
         }
         let shapes = simplify(feats);
         let mut levels = Vec::with_capacity(tols.len());
-        let (mut at, mut ring) = (Vec::new(), Vec::new());
-        let mut rings: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut tess = FillTessellator::new();
         for &tol in &tols {
-            let (mut pts, mut tris, mut dots) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut pts, mut tris, mut dots, mut extras) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for (i, s) in &shapes {
                 let filled = fill && kinds[*i] == Kind::Area;
                 // each ring a line of its own: a break after it
-                at.clear();
-                rings.clear();
+                spans.clear();
                 for r in s {
                     if tol > 0.0 && r.size < tol {
                         if let Some(&q) = r.pts.first() {
@@ -429,19 +414,20 @@ pub fn build(px: &[Polygon], kinds: &[Kind], fill: bool, key: u64) -> Built {
                     if !r.at(tol, &mut |q| pts.push(rel(q, *i))) {
                         continue;
                     }
-                    at.push(start as u32);
-                    if filled {
-                        ring.clear();
-                        r.at(tol, &mut |q| ring.push(q));
-                        rings.push(ring.clone());
-                    }
+                    spans.push((start, pts.len() - start));
                     pts.push(VectorPoint::BREAK);
                 }
                 if filled {
-                    triangulate(&rings, &at, &mut tris);
+                    fill_rings(&mut tess, &pts, &spans, *i as u32, &mut tris, &mut extras);
                 }
             }
-            levels.push((pts, tris, dots));
+            // the extra points after the lines' (the lines' range stops before them)
+            let lines = pts.len();
+            for t in tris.iter_mut().filter(|t| **t & EXTRA != 0) {
+                *t = (*t & !EXTRA) + lines as u32;
+            }
+            pts.extend(extras);
+            levels.push((pts, lines, tris, dots));
         }
         (b, origin, points, levels)
     };
@@ -458,12 +444,12 @@ pub fn build(px: &[Polygon], kinds: &[Kind], fill: bool, key: u64) -> Built {
             let s = points.pts.len() as u32;
             points.pts.extend(pp);
             points.ranges.push(s..points.pts.len() as u32);
-            for (l, (pts, tris, dots)) in levels.iter_mut().zip(ls) {
+            for (l, (pts, lines, tris, dots)) in levels.iter_mut().zip(ls) {
                 let (s, ts, ds) = (l.pts.len() as u32, l.tris.len() as u32, l.dots.len() as u32);
                 l.tris.extend(tris.iter().map(|t| t + s));
                 l.pts.extend(pts);
                 l.dots.extend(dots);
-                l.ranges.push(s..l.pts.len() as u32);
+                l.ranges.push(s..s + lines as u32);
                 l.tri_ranges.push(ts..l.tris.len() as u32);
                 l.dot_ranges.push(ds..l.dots.len() as u32);
             }
@@ -519,8 +505,9 @@ fn runs(bboxes: &[[f64; 4]], view: [f64; 4], ranges: &[Range<u32>]) -> Vec<Range
             continue;
         }
         let r = ranges[k].clone();
+        // one run while the ranges follow each other (a piece's lines stop before the extra points of its fills)
         match out.last_mut() {
-            Some(o) if last + 1 == k => o.end = r.end,
+            Some(o) if last + 1 == k && o.end == r.start => o.end = r.end,
             _ => out.push(r),
         }
         last = k;
@@ -657,6 +644,11 @@ impl LayerGpu {
     pub fn needs_build(&self, placed_for: u64, fill: bool) -> bool {
         let built = self.ready.as_ref().is_some_and(|g| g.key == placed_for && (g.filled || !fill));
         !built && self.job.as_ref().is_none_or(|j| j.key != placed_for || (fill && !j.fill))
+    }
+
+    /// Whether a build with the fills is under way, and what is ready (if anything) has none.
+    pub fn filling(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.fill) && !self.ready.as_ref().is_some_and(|g| g.filled)
     }
 
     /// The GPU's build of the layer has the triangles of the areas (the self-test).
@@ -826,20 +818,31 @@ mod tests {
         assert_eq!(last.dot_ranges.iter().map(|r| r.len()).sum::<usize>(), 300);
     }
 
-    /// The area the triangles of `rings` cover (their points one ring after the other).
-    fn filled_area(rings: &[Vec<[f64; 2]>]) -> f64 {
-        let mut at = Vec::new();
-        let mut pts = Vec::new();
+    /// The triangles of `rings` (closed, one feature) and the extra points: (the points of the rings one after the
+    /// other, the triangles as indices of them and then of the extras, the extras).
+    fn tessellated(rings: &[Vec<[f64; 2]>]) -> (Vec<VectorPoint>, Vec<u32>, Vec<VectorPoint>) {
+        let (mut pts, mut spans) = (Vec::new(), Vec::new());
         for r in rings {
-            at.push(pts.len() as u32);
-            pts.extend_from_slice(r);
+            spans.push((pts.len(), r.len()));
+            pts.extend(r.iter().map(|q| VectorPoint { x: q[0] as f32, y: q[1] as f32, f: 0 }));
+            pts.push(VectorPoint::BREAK);
         }
-        let mut tris = Vec::new();
-        triangulate(rings, &at, &mut tris);
+        let (mut tris, mut extras) = (Vec::new(), Vec::new());
+        fill_rings(&mut FillTessellator::new(), &pts, &spans, 0, &mut tris, &mut extras);
+        let n = pts.len() as u32;
+        let tris = tris.into_iter().map(|t| if t & EXTRA != 0 { (t & !EXTRA) + n } else { t }).collect();
+        (pts, tris, extras)
+    }
+
+    /// The area the triangles of `rings` cover.
+    fn filled_area(rings: &[Vec<[f64; 2]>]) -> f64 {
+        let (pts, tris, extras) = tessellated(rings);
+        let all: Vec<VectorPoint> = pts.into_iter().chain(extras).collect();
+        assert!(tris.iter().all(|&t| (t as usize) < all.len()));
         tris.chunks(3)
             .map(|t| {
-                let [a, b, c] = [pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]];
-                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| all[i as usize]);
+                ((b.x - a.x) as f64 * (c.y - a.y) as f64 - (c.x - a.x) as f64 * (b.y - a.y) as f64).abs() / 2.0
             })
             .sum()
     }
@@ -858,6 +861,51 @@ mod tests {
         let island = [square(0.0, 0.0, 10.0), square(2.0, 2.0, 6.0), square(4.0, 4.0, 2.0)];
         assert!((filled_area(&island) - (100.0 - 36.0 + 4.0)).abs() < 1e-9);
         assert!((filled_area(&[square(0.0, 0.0, 2.0), reversed(square(5.0, 0.0, 3.0))]) - 13.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_polygon_with_thousands_of_holes_is_filled_at_once() {
+        let square = |x0: f64, y0: f64, s: f64| vec![[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s], [x0, y0]];
+        // 2000 holes of 1 x 1 in 100 columns of 20 rows, one pixel apart, none touching
+        let mut rings = vec![square(0.0, 0.0, 202.0)];
+        rings.extend((0..2000).map(|k| square(2.0 * (k % 100) as f64 + 1.0, 2.0 * (k / 100) as f64 + 1.0, 1.0)));
+        let (_, _, extras) = tessellated(&rings);
+        assert!(extras.is_empty());
+        assert!((filled_area(&rings) - (202.0 * 202.0 - 2000.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn runs_join_only_ranges_that_follow_each_other() {
+        let boxes = [[0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 2.0, 1.0], [2.0, 0.0, 3.0, 1.0]];
+        let all = [0.0, 0.0, 3.0, 1.0];
+        // the triangles: one run; the lines, with the extra points of the first piece's fills between: two
+        assert_eq!(runs(&boxes, all, &[0..6, 6..9, 9..12]), vec![0..12]);
+        assert_eq!(runs(&boxes, all, &[0..5, 8..12, 12..20]), vec![0..5, 8..20]);
+        // a piece out of view breaks a run
+        assert_eq!(runs(&boxes, [0.0, 0.0, 0.5, 1.0], &[0..6, 6..9, 9..12]), vec![0..6]);
+    }
+
+    #[test]
+    fn crossing_rings_add_points_the_lines_do_not_draw() {
+        // two squares of one feature overlapping: the crossings are points of their own, the overlap a hole (even-odd)
+        let rings = [
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]],
+            vec![[5.0, 5.0], [15.0, 5.0], [15.0, 15.0], [5.0, 15.0], [5.0, 5.0]],
+        ];
+        let (pts, tris, extras) = tessellated(&rings);
+        assert!(!extras.is_empty());
+        assert!(tris.iter().all(|&t| (t as usize) < pts.len() + extras.len()));
+        assert!((filled_area(&rings) - (200.0 - 2.0 * 25.0)).abs() < 1e-6);
+        // built: the lines' ranges stop before the extra points
+        let px: Vec<Polygon> = vec![rings.iter().map(|r| r.iter().flatten().copied().collect()).collect()];
+        let b = build(&px, &[Kind::Area], true, 1);
+        for l in &b.levels {
+            let drawn: u32 = l.ranges.iter().map(|r| r.end - r.start).sum();
+            assert_eq!(drawn as usize, 2 * (5 + 1));
+            assert!(l.pts.len() > drawn as usize);
+            assert!(l.tris.iter().all(|&t| (t as usize) < l.pts.len()));
+            assert!(l.tris.iter().any(|&t| t >= drawn));
+        }
     }
 
     #[test]
