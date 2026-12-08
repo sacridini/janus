@@ -2531,6 +2531,13 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   (par-ímpar), não pela orientação dos anéis. Ficou para depois: uma série sem datas cuja minoria de
   bandas tem outra escala continua série (caixa à mão); sem GPU, e enquanto a GPU monta a camada, os
   polígonos saem só com contorno.
+- 1.29.1: o preenchimento dos polígonos é triangulado pelo lyon (`lyon_tessellation`, par-ímpar) no
+  lugar do earcut, cuja ligação dos furos crescia com o quadrado do número deles: no Ecoregions2017
+  (847 feições, 15 milhões de vértices, uma com 22.220 anéis) o fill levava ~85 s e agora ~2 s além
+  dos contornos. Os pontos onde anéis se cruzam entram como pontos extras da peça, depois das linhas,
+  e `runs()` só junta intervalos contíguos (senão saíam retas atravessando o mapa). Style... mostra
+  "Filling the polygons..." enquanto o fill é montado. O botão Update baixa e já instala (o Janus
+  fecha, salva a sessão e abre de novo), sem o clique em Install now.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
