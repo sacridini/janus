@@ -2538,6 +2538,11 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   e `runs()` só junta intervalos contíguos (senão saíam retas atravessando o mapa). Style... mostra
   "Filling the polygons..." enquanto o fill é montado. O botão Update baixa e já instala (o Janus
   fecha, salva a sessão e abre de novo), sem o clique em Install now.
+- 1.29.2: o estilo Categorized dá classe e cor a cada valor distinto da coluna (a paleta de 32 cores
+  se repete), sem a classe Other cinza depois dos 63 primeiros: o BR_Municipios_2021 por CD_MUN só
+  coloria Rondônia e parte do Acre. Só as listas têm limite (`MAX_LISTED`, 63): a janela Style
+  lista as 63 primeiras classes e a sem valor, `rows(limit)` monta só essas linhas a cada quadro, e
+  a legenda em Layers e a do mapa exportado continuam curtas.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
