@@ -129,6 +129,8 @@ pub struct UpdateUi {
     started: bool,
     /// the newer version found was announced (a notice)
     pub announced: bool,
+    /// the installer run as soon as it is downloaded (Update, Download and install), the dialog open or not
+    install_when_downloaded: bool,
 }
 
 impl UpdateUi {
@@ -185,16 +187,30 @@ impl UpdateUi {
     }
 
     /// The menu bar's Update: the dialog opened and, for the installed program, the new installer downloaded at once
-    /// (the dialog then installs it); else the dialog's Download (a build or a copy, another platform).
+    /// and run once downloaded (Janus closes and opens again); else the dialog's Download (a build or a copy, another
+    /// platform).
     pub(crate) fn start_update(&mut self, ctx: &egui::Context) {
         self.open = true;
-        if let Status::Known(r) = self.status()
-            && newer(&r.version, VERSION)
-            && r.package.is_some()
-            && installed_dir().is_some()
-        {
-            self.download(r, ctx);
+        if installed_dir().is_none() {
+            return;
         }
+        match self.status() {
+            Status::Known(r) | Status::DownloadFailed(r, _) if newer(&r.version, VERSION) && r.package.is_some() => {
+                self.download_and_install(r, ctx);
+            }
+            // a download under way or done: installed once it is there
+            Status::Downloading(_) | Status::Downloaded(..) => {
+                self.install_when_downloaded = true;
+                ctx.request_repaint();
+            }
+            _ => {}
+        }
+    }
+
+    /// The release's installer downloaded, then run.
+    fn download_and_install(&mut self, r: Release, ctx: &egui::Context) {
+        self.install_when_downloaded = true;
+        self.download(r, ctx);
     }
 
     /// A release as if GitHub had named it (the UI self-test).
@@ -252,6 +268,7 @@ fn mb(bytes: u64) -> String {
 impl State {
     /// Help > Check for updates: the version running, the latest one, its notes, its download and installation.
     pub(crate) fn update_window(&mut self, ctx: &egui::Context) {
+        self.install_when_downloaded(ctx);
         if !self.update.open {
             return;
         }
@@ -263,6 +280,34 @@ impl State {
             .default_width(420.0)
             .show(ctx, |ui| self.update_ui(ui));
         self.update.open &= open;
+    }
+
+    /// The installer downloaded after Update (or Download and install) run at once, the dialog open or not.
+    fn install_when_downloaded(&mut self, ctx: &egui::Context) {
+        if !self.update.install_when_downloaded {
+            return;
+        }
+        match self.update.status() {
+            Status::Downloaded(r, path) => {
+                self.update.install_when_downloaded = false;
+                self.install_update(ctx, r, &path);
+            }
+            Status::Downloading(_) => {}
+            // cancelled, failed: nothing to install (the dialog says why)
+            _ => self.update.install_when_downloaded = false,
+        }
+    }
+
+    /// The downloaded installer run over the installed Janus, which closes (its session saved as when it closes).
+    fn install_update(&mut self, ctx: &egui::Context, r: Release, path: &Path) {
+        let Some(dir) = installed_dir() else { return };
+        match run_installer(path, &dir) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => {
+                self.update.open = true;
+                self.update.set(Status::DownloadFailed(r, e));
+            }
+        }
     }
 
     fn update_ui(&mut self, ui: &mut Ui) {
@@ -302,7 +347,7 @@ impl State {
                     if installed.is_some() {
                         let label = format!("Download and install ({})", mb(*size));
                         if ui.add(egui::Button::new(RichText::new(label).strong())).clicked() {
-                            self.update.download(r.clone(), &ctx);
+                            self.update.download_and_install(r.clone(), &ctx);
                         }
                     } else {
                         let tip = if cfg!(windows) {
@@ -326,20 +371,21 @@ impl State {
                     let text = if total > 0 { format!("{} of {}", mb(got), mb(total)) } else { mb(got) };
                     ui.add(egui::ProgressBar::new(f).text(text).desired_width(crate::fit::scaled(ui, 300.0)));
                     if ui.button("Cancel").clicked() {
+                        self.update.install_when_downloaded = false;
                         self.update.cancel.store(true, Ordering::Relaxed);
                     }
                 });
+                if self.update.install_when_downloaded {
+                    ui.weak("Once downloaded, Janus closes, the new version is installed and Janus opens again.");
+                }
             }
             Status::Downloaded(r, path) => {
                 self.newer_release(ui, &r);
                 ui.label("Downloaded. Janus closes, the new version is installed and Janus opens again.");
                 if ui.add(egui::Button::new(RichText::new(format!("Install {} now", r.version)).strong())).clicked()
-                    && let Some(dir) = &installed
+                    && installed.is_some()
                 {
-                    match run_installer(&path, dir) {
-                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => self.update.set(Status::DownloadFailed(r.clone(), e)),
-                    }
+                    self.install_update(&ctx, r.clone(), &path);
                 }
             }
             Status::DownloadFailed(r, e) => {
@@ -347,7 +393,11 @@ impl State {
                 ui.colored_label(theme::warning(), "The download failed.");
                 ui.add(egui::Label::new(RichText::new(e).weak().small()).wrap());
                 if ui.button("Try again").clicked() {
-                    self.update.download(r, &ctx);
+                    if installed.is_some() {
+                        self.update.download_and_install(r, &ctx);
+                    } else {
+                        self.update.download(r, &ctx);
+                    }
                 }
             }
         }
