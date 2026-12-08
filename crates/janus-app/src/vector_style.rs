@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::{Color32, Ui, vec2};
-use janus_geo::vector_style::{self as vs, Classes, Key, MAX_CATEGORIES, Method};
+use janus_geo::vector_style::{self as vs, Classes, Key, MAX_LISTED, Method};
 use janus_geo::vectors::VectorData;
 use janus_gpu::colormaps;
 use serde::{Deserialize, Serialize};
@@ -25,9 +25,8 @@ pub const MIN_CLASSES: usize = 2;
 pub const MAX_CLASSES: usize = 12;
 /// The legend's rows under a layer's row, at most.
 const LEGEND_ROWS: usize = 12;
-/// What no value and the values past the limit are drawn in.
+/// What no value is drawn in.
 const NULL_COLOR: [u8; 3] = [110, 110, 110];
-const OTHER_COLOR: [u8; 3] = [190, 190, 190];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,7 +204,6 @@ fn color_key(key: &Key, class: usize) -> String {
     match key {
         Key::Value(v) => format!("v:{v}"),
         Key::Range { .. } => format!("c:{class}"),
-        Key::Other => "o".to_string(),
         Key::Null => "n".to_string(),
     }
 }
@@ -214,7 +212,7 @@ fn color_key(key: &Key, class: usize) -> String {
 pub fn classify(spec: &StyleSpec, values: &[String]) -> Classes {
     match spec.mode {
         Mode::Single => Classes::default(),
-        Mode::Categorized => vs::categorize(values, MAX_CATEGORIES),
+        Mode::Categorized => vs::categorize(values),
         Mode::Graduated => vs::graduate(values, spec.classes.clamp(MIN_CLASSES, MAX_CLASSES), spec.method()),
     }
 }
@@ -225,7 +223,7 @@ pub fn colormap_of(spec: &StyleSpec) -> usize {
 }
 
 /// Each class' colour: the one set by hand, else a categorical colour (by order), or a colormap's (by order along
-/// it); grey for no value, a lighter grey for Other.
+/// it); grey for no value. Every distinct value has a colour (they repeat past the palette).
 pub fn class_colors(spec: &StyleSpec, classes: &Classes) -> Vec<[u8; 3]> {
     let ranges = classes.keys.iter().filter(|k| matches!(k, Key::Range { .. })).count();
     let cm = &colormaps::all()[colormap_of(spec)];
@@ -241,7 +239,6 @@ pub fn class_colors(spec: &StyleSpec, classes: &Classes) -> Vec<[u8; 3]> {
                     let c = cm.sample(t);
                     [c[0], c[1], c[2]]
                 }
-                Key::Other => OTHER_COLOR,
                 Key::Null => NULL_COLOR,
             })
         })
@@ -340,13 +337,21 @@ impl StyleState {
         self.classes.as_ref().map_or(0, |c| c.classes.distinct)
     }
 
-    /// The classes, with their colours and counts (none until the column is read).
-    pub fn rows(&self) -> Vec<ClassRow> {
+    /// How many classes there are.
+    pub fn class_count(&self) -> usize {
+        self.classes.as_ref().filter(|c| c.look.is_some()).map_or(0, |c| c.classes.keys.len())
+    }
+
+    /// The first `limit` classes, with their colours and counts, and the Null class after them when it is past the
+    /// limit (none until the column is read). Only these rows are built: a column can have thousands of values.
+    pub fn rows(&self, limit: usize) -> Vec<ClassRow> {
         let Some(c) = self.classes.as_ref().filter(|c| c.look.is_some()) else { return Vec::new() };
-        c.classes
-            .keys
-            .iter()
+        let keys = &c.classes.keys;
+        let last = keys.len().checked_sub(1).filter(|&l| l >= limit && keys[l] == Key::Null);
+        keys.iter()
             .enumerate()
+            .take(limit)
+            .chain(last.map(|l| (l, &keys[l])))
             .map(|(k, key)| ClassRow {
                 key: color_key(key, k),
                 label: key.label(),
@@ -466,7 +471,7 @@ fn swatch(ui: &mut Ui, color: [u8; 3]) {
 /// The classes of a style under a layer's row in Layers: a swatch, the value or range and its count a row, at most
 /// LEGEND_ROWS of them.
 pub(crate) fn legend_ui(ui: &mut Ui, state: &StyleState) {
-    let rows = state.rows();
+    let rows = state.rows(LEGEND_ROWS);
     if rows.is_empty() {
         if state.reading() {
             ui.horizontal(|ui| {
@@ -478,14 +483,14 @@ pub(crate) fn legend_ui(ui: &mut Ui, state: &StyleState) {
         }
         return;
     }
-    for r in rows.iter().take(LEGEND_ROWS) {
+    for r in &rows {
         ui.horizontal(|ui| {
             swatch(ui, r.color);
             crate::fit::truncated(ui, egui::Label::new(format!("{} ({})", r.label, r.count)));
         });
     }
-    if rows.len() > LEGEND_ROWS {
-        ui.weak(format!("... {} more", rows.len() - LEGEND_ROWS));
+    if state.class_count() > rows.len() {
+        ui.weak(format!("... {} more", state.class_count() - rows.len()));
     }
 }
 
@@ -617,7 +622,7 @@ impl State {
                 }
                 // the classes of the style as it stands
                 let st = &v.vstyle;
-                let rows = st.rows();
+                let rows = st.rows(MAX_LISTED);
                 if rows.is_empty() {
                     if st.reading() {
                         ui.horizontal(|ui| {
@@ -628,9 +633,9 @@ impl State {
                         ui.colored_label(crate::theme::warning(), &st.error);
                     }
                 } else {
-                    if rows.iter().any(|r| r.key == "o") {
+                    if st.distinct() > MAX_LISTED {
                         ui.weak(format!(
-                            "The first {MAX_CATEGORIES} of {} values have a colour each; the others share Other.",
+                            "{} values, each with its own colour (colours repeat); the first {MAX_LISTED} are listed here.",
                             st.distinct()
                         ));
                     }
@@ -735,6 +740,28 @@ mod tests {
     }
 
     #[test]
+    fn many_values_each_get_a_colour() {
+        let ctx = egui::Context::default();
+        let data = Arc::new(VectorData { fields: vec!["use".into()], ..Default::default() });
+        let mut vals: Vec<String> = (0..100).map(|i| format!("v{i:03}")).collect();
+        vals.push(String::new());
+        let mut st = StyleState::default();
+        st.set_spec(cat("use"));
+        st.set_column(Arc::as_ptr(&data) as usize, vals);
+        assert!(st.pump(&data, None, 255, &ctx));
+        assert_eq!(st.class_count(), 101);
+        assert_eq!(st.distinct(), 100);
+        assert_eq!(st.colors().len(), 101);
+        assert!(st.colors().iter().all(|c| *c != Color32::GRAY && *c != Color32::from_rgb(190, 190, 190)));
+        // the table is capped, the Null row kept
+        let rows = st.rows(MAX_LISTED);
+        assert_eq!(rows.len(), MAX_LISTED + 1);
+        assert_eq!(rows[MAX_LISTED - 1].label, format!("v{:03}", MAX_LISTED - 1));
+        assert_eq!(rows[MAX_LISTED].key, "n");
+        assert_eq!(st.rows(1000).len(), 101);
+    }
+
+    #[test]
     fn pump_makes_classes_and_colors_from_a_column() {
         let ctx = egui::Context::default();
         let data = Arc::new(VectorData { fields: vec!["use".into()], ..Default::default() });
@@ -745,7 +772,7 @@ mod tests {
         st.set_spec(cat("use"));
         st.set_column(Arc::as_ptr(&data) as usize, text(&["a", "b", "a"]));
         assert!(st.pump(&data, None, 255, &ctx));
-        let rows = st.rows();
+        let rows = st.rows(MAX_LISTED);
         assert_eq!(rows.iter().map(|r| (r.label.as_str(), r.count)).collect::<Vec<_>>(), vec![("a", 2), ("b", 1)]);
         assert_eq!(st.colors().len(), 3);
         assert_eq!(st.colors()[0], st.colors()[2]);
@@ -758,7 +785,7 @@ mod tests {
         // back to single
         st.set_spec(StyleSpec::default());
         assert!(st.pump(&data, None, 255, &ctx));
-        assert!(st.colors().is_empty() && st.rows().is_empty());
+        assert!(st.colors().is_empty() && st.rows(MAX_LISTED).is_empty());
     }
 
     #[test]

@@ -1755,8 +1755,8 @@ read as longitude and latitude).
 - **Style by attribute** (the layer's menu → *Style...*): *Single* is the
   layer's colour as before; *Categorized* gives each distinct value of a
   column a colour of its own (numbers sorted as numbers, text as text; no
-  value in grey; past 63 values the rest share one *Other* colour, and the
-  window says so); *Graduated* cuts a numeric column in 2 to 12 classes, by
+  value in grey; with many values the colours repeat, and the window lists
+  the first 63); *Graduated* cuts a numeric column in 2 to 12 classes, by
   equal intervals or quantiles, with a colormap (a value that is not a number
   is *no value*; a value on a bound is in the class above it). The window
   lists the classes with their colour (a click picks another), value or range

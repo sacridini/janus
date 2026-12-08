@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-/// Distinct values given a class of their own by `categorize`; the rest share one "Other" class.
-pub const MAX_CATEGORIES: usize = 63;
+/// Classes a table or a legend lists at most (every distinct value has a class and a colour of its own anyway).
+pub const MAX_LISTED: usize = 63;
 
 /// How a numeric column is cut into classes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,8 +24,6 @@ pub enum Key {
     Value(String),
     /// a range: its bounds, the upper one inside when it is the last class
     Range { lo: f64, hi: f64, last: bool },
-    /// the distinct values past the ones given a class
-    Other,
     /// no value: empty, or not a number for a graduated style
     Null,
 }
@@ -38,7 +36,7 @@ pub struct Classes {
     pub counts: Vec<usize>,
     /// each feature's class (an index into `keys`)
     pub of: Vec<u32>,
-    /// the distinct values of a categorized column (those past the ones given a class are in Other)
+    /// the distinct values of a categorized column (each has a class)
     pub distinct: usize,
 }
 
@@ -75,26 +73,20 @@ pub fn distinct_sorted(values: &[String]) -> Vec<String> {
     out
 }
 
-/// A class per distinct value, in `distinct_sorted`'s order: the first `max` get one, the rest an Other class; the
-/// empty ones a Null class last (when there are any).
-pub fn categorize(values: &[String], max: usize) -> Classes {
+/// A class per distinct value, in `distinct_sorted`'s order; the empty ones a Null class last (when there are any).
+pub fn categorize(values: &[String]) -> Classes {
     let distinct = distinct_sorted(values);
-    let kept = distinct.len().min(max);
-    let index: BTreeMap<&str, u32> = distinct[..kept].iter().enumerate().map(|(k, v)| (v.as_str(), k as u32)).collect();
-    let other = (distinct.len() > kept).then_some(kept as u32);
-    let null = kept as u32 + u32::from(other.is_some());
+    let index: BTreeMap<&str, u32> = distinct.iter().enumerate().map(|(k, v)| (v.as_str(), k as u32)).collect();
+    let null = distinct.len() as u32;
     let mut of = Vec::with_capacity(values.len());
-    let mut counts = vec![0usize; null as usize + 1];
+    let mut counts = vec![0usize; distinct.len() + 1];
     for v in values {
         let v = v.trim();
-        let k = if v.is_empty() { null } else { index.get(v).copied().or(other).unwrap_or(null) };
+        let k = if v.is_empty() { null } else { index.get(v).copied().unwrap_or(null) };
         counts[k as usize] += 1;
         of.push(k);
     }
-    let mut keys: Vec<Key> = distinct[..kept].iter().map(|v| Key::Value(v.clone())).collect();
-    if other.is_some() {
-        keys.push(Key::Other);
-    }
+    let mut keys: Vec<Key> = distinct.iter().map(|v| Key::Value(v.clone())).collect();
     if counts[null as usize] > 0 {
         keys.push(Key::Null);
     }
@@ -174,7 +166,6 @@ impl Key {
         match self {
             Key::Value(v) => v.clone(),
             Key::Range { lo, hi, .. } => format!("{} to {}", num(*lo), num(*hi)),
-            Key::Other => "Other".to_string(),
             Key::Null => "(no value)".to_string(),
         }
     }
@@ -200,8 +191,8 @@ mod tests {
     }
 
     #[test]
-    fn categories_count_nulls_and_other() {
-        let c = categorize(&text(&["road", "pasture", "", "road", "crop"]), 63);
+    fn categories_count_nulls() {
+        let c = categorize(&text(&["road", "pasture", "", "road", "crop"]));
         assert_eq!(
             c.keys,
             vec![Key::Value("crop".into()), Key::Value("pasture".into()), Key::Value("road".into()), Key::Null]
@@ -209,17 +200,17 @@ mod tests {
         assert_eq!(c.counts, vec![1, 1, 2, 1]);
         assert_eq!(c.of, vec![2, 1, 3, 2, 0]);
         // no nulls: no Null class
-        assert_eq!(categorize(&text(&["a", "b"]), 63).keys.len(), 2);
-        // past the limit: the first ones kept, the rest in Other
+        assert_eq!(categorize(&text(&["a", "b"])).keys.len(), 2);
+        // many values: every one has a class, the Null class last
         let vals: Vec<String> = (0..70).map(|i| i.to_string()).chain(["".to_string()]).collect();
-        let c = categorize(&vals, MAX_CATEGORIES);
-        assert_eq!(c.keys.len(), 63 + 2);
-        assert_eq!(c.keys[63], Key::Other);
-        assert_eq!(c.keys[64], Key::Null);
-        assert_eq!(c.counts[63], 7);
-        assert_eq!(c.of[69], 63);
-        assert_eq!(c.of[70], 64);
-        assert_eq!(c.keys[62], Key::Value("62".into()));
+        let c = categorize(&vals);
+        assert_eq!(c.keys.len(), 71);
+        assert_eq!(c.keys[69], Key::Value("69".into()));
+        assert_eq!(c.keys[70], Key::Null);
+        assert_eq!(c.counts[70], 1);
+        assert_eq!(c.of[69], 69);
+        assert_eq!(c.of[70], 70);
+        assert_eq!(c.distinct, 70);
     }
 
     #[test]

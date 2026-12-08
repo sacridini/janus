@@ -682,7 +682,7 @@ impl State {
                 self.vectors.iter().filter(|v| v.visible && v.colors.is_empty() && v.vstyle.spec.on()).collect();
             styled.sort_by_key(|v| v.z);
             for v in styled {
-                let rows = v.vstyle.rows();
+                let rows = v.vstyle.rows(janus_geo::vector_style::MAX_LISTED);
                 if !rows.is_empty() {
                     let classes = rows.iter().map(|r| ([r.color[0], r.color[1], r.color[2], 255], r.label.clone()));
                     legends.insert(

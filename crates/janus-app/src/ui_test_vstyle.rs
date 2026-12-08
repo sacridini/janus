@@ -39,7 +39,7 @@ impl State {
     /// path is given as well, once it has the layer); Ok(false): not yet.
     fn vstyle_drawn_as(&self, vi: usize, labels: &[String]) -> Result<bool, String> {
         let v = &self.vectors[vi];
-        let rows = v.vstyle.rows();
+        let rows = v.vstyle.rows(janus_geo::vector_style::MAX_LISTED);
         if rows.is_empty() || v.vstyle.colors().len() != labels.len() {
             return Ok(false);
         }
@@ -131,7 +131,7 @@ impl State {
                     Ok(false) => return if timed_out { fail("the categorized colours") } else { None },
                     Ok(true) => {}
                 }
-                let rows = self.vectors[vi].vstyle.rows();
+                let rows = self.vectors[vi].vstyle.rows(janus_geo::vector_style::MAX_LISTED);
                 let got: Vec<(String, usize)> = rows.iter().map(|r| (r.label.clone(), r.count)).collect();
                 let want: Vec<(String, usize)> =
                     [("a", 3), ("b", 3), ("c", 3), ("(no value)", 1)].map(|(l, c)| (l.to_string(), c)).to_vec();
@@ -149,7 +149,7 @@ impl State {
                 step_to(st, 3);
             }
             3 => {
-                let rows = self.vectors[vi].vstyle.rows();
+                let rows = self.vectors[vi].vstyle.rows(janus_geo::vector_style::MAX_LISTED);
                 if rows.iter().find(|r| r.label == "b").is_none_or(|r| r.color != [1, 2, 3]) {
                     return if timed_out { fail("the colour set by hand") } else { None };
                 }
@@ -184,7 +184,7 @@ impl State {
                         }
                     })
                     .collect();
-                let rows = self.vectors[vi].vstyle.rows();
+                let rows = self.vectors[vi].vstyle.rows(janus_geo::vector_style::MAX_LISTED);
                 if self.vectors[vi].vstyle.spec.quantile != quantile || rows.len() != want.len() {
                     return if timed_out { fail("the graduated classes") } else { None };
                 }
