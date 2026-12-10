@@ -2564,6 +2564,11 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   servidor não tem (204/404, todo transparente) não é desenhado (fica guardado sem textura), então o
   tile mais grosso aparece ali; na 1.29.3 ele marcava a pilha e deixava um buraco (o autoteste da
   interface falhou no Linux, e a 1.29.3 e a 1.29.4 não chegaram a ser publicadas).
+- 1.29.6: um painel de mapa não pisca mais: uma camada encoberta no mapa principal (outra opaca por cima,
+  como 3 arquivos da mesma extensão em 3 abas de mapa) soltava os tiles de detalhe a cada quadro, e o
+  painel que a mostra os pedia de novo, alternando entre os tiles e o overview (e relendo do disco as
+  páginas de um arquivo intercalado por pixel). Agora ela só os solta quando nenhuma vista os desenhou
+  nos últimos 2 quadros (`TileManager::release_unused`).
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
