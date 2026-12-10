@@ -401,3 +401,73 @@ fn phase_map() {
         }
     }
 }
+
+/// An 8-bit raster's values (0..255 and nodata) stored as 16-bit floats draw and compute exactly as 32-bit ones:
+/// the cube and a tile, in the Value mode with a colormap and with class colours, and the statistics.
+#[test]
+fn half_floats_match_f32() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let (w, h, t) = (16usize, 8usize, 4usize);
+    let times: Vec<f32> = (0..t).map(|i| 2000.0 + i as f32).collect();
+    let value = |i: usize, p: usize| -> f32 {
+        if (p + i).is_multiple_of(13) { f32::NAN } else { ((p * 37 + i * 101) % 256) as f32 }
+    };
+    let layers: Vec<Vec<f32>> = (0..t).map(|i| (0..w * h).map(|p| value(i, p)).collect()).collect();
+    assert!(layers.iter().all(|l| janus_gpu::fits_half(l)));
+    assert!(!janus_gpu::fits_half(&[0.1]) && !janus_gpu::fits_half(&[2049.0]) && janus_gpu::fits_half(&[f32::NAN]));
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let mut cubes = Vec::new();
+    for half in [false, true] {
+        let mut cube = gpu.create_cube_with(w as u32, h as u32, t as u32, &times, half);
+        for (i, l) in layers.iter().enumerate() {
+            cube.upload_layer(i as u32, l);
+        }
+        cubes.push(cube);
+    }
+    assert!(cubes[1].bytes() < cubes[0].bytes());
+    let tile: Vec<f32> = (0..8 * 8).map(|p| if p % 9 == 0 { f32::NAN } else { (p * 4 % 256) as f32 }).collect();
+    let tiles = [gpu.create_tile(8, 8, &tile), gpu.create_tile_half(8, 8, &tile)];
+    let mut table = vec![0u8; CLASS_LUT_SIZE as usize * 4];
+    for c in 0..CLASS_LUT_SIZE as usize {
+        table[c * 4..c * 4 + 4].copy_from_slice(&[(c * 7) as u8, (c * 3) as u8, (255 - c % 256) as u8, 255]);
+    }
+    let lut = gpu.create_class_lut(&table);
+    // (the target, the cube or the tile, the class colours)
+    let mut shots: Vec<Vec<u8>> = Vec::new();
+    for half in [0usize, 1] {
+        for classes in [false, true] {
+            let mut p = LayerParams::new(Mode::Value, [2, 0, 0], [0.0, 255.0]);
+            if classes {
+                p.class_lut = Some(lut.clone());
+            }
+            let mut f = gpu.begin_map(0, [w as u32, h as u32], [0.0; 4]);
+            gpu.draw_cube(&mut f, &cubes[half], [0.0, 0.0, w as f32, h as f32], &p, colormaps::VIRIDIS, 1.0);
+            gpu.end_map(f);
+            shots.push(gpu.read_target(0).unwrap().2);
+            let mut f = gpu.begin_map(1, [16, 16], [0.0; 4]);
+            gpu.draw_tile(&mut f, &cubes[half], &tiles[half], [0.0, 0.0, 16.0, 16.0], &p, colormaps::VIRIDIS, 1.0);
+            gpu.end_map(f);
+            shots.push(gpu.read_target(1).unwrap().2);
+        }
+    }
+    for k in 0..4 {
+        assert!(shots[k] == shots[k + 4], "draw {k} differs between f32 and f16");
+        assert!(shots[k].iter().any(|&b| b != 0), "draw {k} is empty");
+    }
+    let s = [
+        gpu.compute_stats_async(&cubes[0], || {}).wait().unwrap(),
+        gpu.compute_stats_async(&cubes[1], || {}).wait().unwrap(),
+    ];
+    for p in 0..w * h {
+        for k in 0..4 {
+            for (a, b) in [(s[0].s0[p][k], s[1].s0[p][k]), (s[0].s1[p][k], s[1].s1[p][k])] {
+                assert!((a.is_nan() && b.is_nan()) || (a - b).abs() <= 1e-5 * a.abs().max(1.0), "pixel {p}: {a} {b}");
+            }
+        }
+        assert!(s[0].s2[p] == s[1].s2[p] || (s[0].s2[p].is_nan() && s[1].s2[p].is_nan()));
+    }
+}

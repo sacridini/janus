@@ -276,11 +276,27 @@ pub struct GpuCube {
     group: wgpu::BindGroup,
     stats_group: wgpu::BindGroup,
     loaded: Vec<bool>,
+    /// the dates are stored as 16-bit floats (create_cube_with)
+    half: bool,
+}
+
+/// Whether every value is stored exactly as a 16-bit float (NaN, the nodata, included): integers up to 2048 are,
+/// so the values of an 8-bit raster are.
+pub fn fits_half(values: &[f32]) -> bool {
+    values.iter().all(|&v| v.is_nan() || f32::from(half::f16::from_f32(v)) == v)
 }
 
 impl GpuCube {
-    /// Sends date `i` of the overview (w × h floats).
+    /// Sends date `i` of the overview (w × h floats; as 16-bit floats if the cube is, see create_cube_with).
     pub fn upload_layer(&mut self, i: u32, data: &[f32]) {
+        let narrow: Vec<half::f16>;
+        let (bytes, texel): (&[u8], u32) = if self.half {
+            debug_assert!(fits_half(data), "a value of date {i} is not exact as a 16-bit float");
+            narrow = data.iter().map(|&v| half::f16::from_f32(v)).collect();
+            (bytemuck::cast_slice(&narrow), 2)
+        } else {
+            (bytemuck::cast_slice(data), 4)
+        };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
@@ -288,11 +304,20 @@ impl GpuCube {
                 origin: wgpu::Origin3d { x: 0, y: 0, z: i },
                 aspect: wgpu::TextureAspect::All,
             },
-            bytemuck::cast_slice(data),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.w * 4), rows_per_image: Some(self.h) },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.w * texel),
+                rows_per_image: Some(self.h),
+            },
             wgpu::Extent3d { width: self.w, height: self.h, depth_or_array_layers: 1 },
         );
         self.loaded[i as usize] = true;
+    }
+
+    /// Whether the dates are stored as 16-bit floats.
+    pub fn is_half(&self) -> bool {
+        self.half
     }
 
     pub fn loaded(&self, i: usize) -> bool {
@@ -312,9 +337,10 @@ impl GpuCube {
         self.queue.write_buffer(&self.reference, 0, bytemuck::cast_slice(&v));
     }
 
-    /// Bytes on the GPU: the dates and the statistics (w × h × (T + 9) floats).
+    /// Bytes on the GPU: the dates (4 bytes a value, 2 if half) and the statistics (9 floats a pixel).
     pub fn bytes(&self) -> usize {
-        self.w as usize * self.h as usize * (self.t as usize + 9) * 4
+        let dates = self.t as usize * if self.half { 2 } else { 4 };
+        self.w as usize * self.h as usize * (dates + 9 * 4)
     }
 }
 
@@ -771,6 +797,14 @@ impl Gpu {
         self.create_texture(wgpu::TextureFormat::R32Float, w, h, bytemuck::cast_slice(data))
     }
 
+    /// A detail tile of w × h values stored as 16-bit floats, half the memory: only for values exact in them
+    /// ([`fits_half`]), those of an 8-bit raster.
+    pub fn create_tile_half(&self, w: u32, h: u32, data: &[f32]) -> GpuTexture {
+        debug_assert!(fits_half(data), "a value of the tile is not exact as a 16-bit float");
+        let narrow: Vec<half::f16> = data.iter().map(|&v| half::f16::from_f32(v)).collect();
+        self.create_texture(wgpu::TextureFormat::R16Float, w, h, bytemuck::cast_slice(&narrow))
+    }
+
     /// An RGBA image (rows from the top): a basemap tile, a composite.
     pub fn create_image(&self, w: u32, h: u32, rgba: &[u8]) -> GpuTexture {
         self.create_texture(wgpu::TextureFormat::Rgba8Unorm, w, h, rgba)
@@ -789,6 +823,12 @@ impl Gpu {
     /// A new cube of w × h × t on the GPU (the dates sent with upload_layer), `times` the dates in years since the
     /// first (NaN = outside the season).
     pub fn create_cube(&self, w: u32, h: u32, t: u32, times: &[f32]) -> GpuCube {
+        self.create_cube_with(w, h, t, times, false)
+    }
+
+    /// As create_cube, the dates stored as 16-bit floats if `half` (half the memory; the values must be exact in
+    /// them, see [`fits_half`]).
+    pub fn create_cube_with(&self, w: u32, h: u32, t: u32, times: &[f32], half: bool) -> GpuCube {
         let d = &self.device;
         // two layers at least on OpenGL (set_backend)
         let texture = d.create_texture(&wgpu::TextureDescriptor {
@@ -797,7 +837,7 @@ impl Gpu {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Float,
+            format: if half { wgpu::TextureFormat::R16Float } else { wgpu::TextureFormat::R32Float },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -880,6 +920,7 @@ impl Gpu {
             group,
             stats_group,
             loaded: vec![false; t as usize],
+            half,
         }
     }
 

@@ -177,6 +177,8 @@ pub struct Tile<T> {
     pub y: f64,
     pub sw: f64,
     pub sh: f64,
+    /// its bytes on the GPU
+    bytes: usize,
     last_used: u64,
 }
 
@@ -198,6 +200,8 @@ pub struct TileManager<T> {
     max_level: Option<u32>,
     max_bytes: usize,
     bytes: usize,
+    /// bytes a texel takes on the GPU (4: f32, 2: 16-bit floats)
+    texel_bytes: usize,
     frame: u64,
     resident: HashMap<u64, Tile<T>>,
     shared: Arc<Mutex<Shared>>,
@@ -239,6 +243,7 @@ impl<T> TileManager<T> {
             max_level,
             max_bytes,
             bytes: 0,
+            texel_bytes: 4,
             frame: 0,
             resident: HashMap::new(),
             shared: Arc::default(),
@@ -246,6 +251,12 @@ impl<T> TileManager<T> {
             load_ms_sum: 0.0,
             loads: 0,
         }
+    }
+
+    /// The tiles `make` creates take 2 bytes a texel (16-bit floats) instead of 4, for the tiles uploaded from now on:
+    /// the same budget holds twice as many.
+    pub fn set_half(&mut self, half: bool) {
+        self.texel_bytes = if half { 2 } else { 4 };
     }
 
     /// Once per frame, whatever the number of map panels calling update(): requests not renewed for 2 frames are
@@ -365,9 +376,11 @@ impl<T> TileManager<T> {
             if self.resident.contains_key(&r.key) {
                 continue;
             }
-            let tile = Tile { tex: make(r), w: r.w, h: r.h, x: r.x, y: r.y, sw: r.sw, sh: r.sh, last_used: self.frame };
+            let bytes = r.w * r.h * self.texel_bytes;
+            let tile =
+                Tile { tex: make(r), w: r.w, h: r.h, x: r.x, y: r.y, sw: r.sw, sh: r.sh, bytes, last_used: self.frame };
             self.resident.insert(r.key, tile);
-            self.bytes += r.w * r.h * 4;
+            self.bytes += bytes;
             self.load_ms_sum += r.ms;
             self.loads += 1;
         }
@@ -386,7 +399,7 @@ impl<T> TileManager<T> {
                 break;
             }
             if let Some(t) = self.resident.remove(&key) {
-                self.bytes -= t.w * t.h * 4;
+                self.bytes -= t.bytes;
             }
         }
     }

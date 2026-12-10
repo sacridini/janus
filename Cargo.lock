@@ -4722,6 +4722,7 @@ name = "janus-gpu"
 version = "1.29.3"
 dependencies = [
  "bytemuck",
+ "half",
  "pollster 0.4.0",
  "wgpu",
 ]

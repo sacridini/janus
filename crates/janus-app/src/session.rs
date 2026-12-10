@@ -116,14 +116,36 @@ impl Session {
     /// collects the exact series read. Returns whether the map changed.
     pub fn pump(&mut self, gpu: &mut Gpu, ctx: &egui::Context) -> bool {
         let ov = self.s.overview.clone();
-        let cube = self
-            .cube
-            .get_or_insert_with(|| gpu.create_cube(ov.w as u32, ov.h as u32, ov.t as u32, &self.s.times_years));
         let ready = ov.take_ready();
-        for &t in &ready {
-            if let Some(layer) = ov.layer(t) {
-                cube.upload_layer(t as u32, layer);
-                self.uploaded[t] = true;
+        // the cube is made once the first date is at hand: an 8-bit file's values are exact as 16-bit floats, half
+        // the GPU memory, if what the first date holds is
+        if self.cube.is_none() && (!ready.is_empty() || ov.complete()) {
+            let first = ready.first().and_then(|&t| ov.layer(t));
+            let half = janus_session::values_are_raw_bytes(&self.info) && first.is_some_and(janus_gpu::fits_half);
+            self.tiles.set_half(half);
+            self.cube = Some(gpu.create_cube_with(ov.w as u32, ov.h as u32, ov.t as u32, &self.s.times_years, half));
+        }
+        // a later date that is not (a file of another type among the dates): the cube made again in 32-bit floats,
+        // the dates already sent sent again from the overview, the tiles read again
+        let narrow = self.cube.as_ref().is_some_and(|c| c.is_half());
+        if narrow && ready.iter().any(|&t| ov.layer(t).is_some_and(|l| !janus_gpu::fits_half(l))) {
+            let mut cube = gpu.create_cube_with(ov.w as u32, ov.h as u32, ov.t as u32, &self.s.times_years, false);
+            for t in (0..self.uploaded.len()).filter(|&t| self.uploaded[t]) {
+                if let Some(layer) = ov.layer(t) {
+                    cube.upload_layer(t as u32, layer);
+                }
+            }
+            self.cube = Some(cube);
+            self.tiles.set_half(false);
+            self.tiles.clear();
+            (self.stats, self.stats_job) = (None, None);
+        }
+        if let Some(cube) = self.cube.as_mut() {
+            for &t in &ready {
+                if let Some(layer) = ov.layer(t) {
+                    cube.upload_layer(t as u32, layer);
+                    self.uploaded[t] = true;
+                }
             }
         }
         let mut changed = !ready.is_empty();
@@ -135,13 +157,24 @@ impl Session {
             if all_up && self.ready_ms.is_none() {
                 self.ready_ms = Some(self.opened.elapsed().as_secs_f64() * 1000.0);
             }
-        } else if self.stats.is_none() && self.stats_job.is_none() && all_up {
+        } else if self.stats.is_none()
+            && self.stats_job.is_none()
+            && all_up
+            && let Some(cube) = &self.cube
+        {
             let c = ctx.clone();
             self.stats_job = Some(gpu.compute_stats_async(cube, move || c.request_repaint()));
         }
         // the tiles read since the last frame, to the GPU (16 at most per frame, as the C++)
         self.tiles.tick();
-        if self.tiles.upload_ready(16, |d| gpu.create_tile(d.w as u32, d.h as u32, &d.data)) {
+        let half = self.cube.as_ref().is_some_and(|c| c.is_half());
+        if self.tiles.upload_ready(16, |d| {
+            if half {
+                gpu.create_tile_half(d.w as u32, d.h as u32, &d.data)
+            } else {
+                gpu.create_tile(d.w as u32, d.h as u32, &d.data)
+            }
+        }) {
             changed = true;
         }
         if let Some(job) = &self.stats_job

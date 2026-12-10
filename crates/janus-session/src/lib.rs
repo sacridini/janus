@@ -17,6 +17,20 @@ use janus_cube::{CubeInfo, CubeReader, with_thread_reader};
 
 pub use tiles::{TileManager, ViewRect};
 
+/// Whether the values the series' reader gives are the raw integers of an 8-bit file, exact as 16-bit floats (every
+/// integer to 2048 is; nodata is NaN): a Byte or Int8 file, no scale or offset on any band, and nothing computed
+/// from the bands (a normalized difference, an expression, Zeit's compact embeddings decoded to floats). The quality
+/// band only turns values into NaN. Overviews and tiles are read nearest, so they stay integers. `data_type` is the
+/// first file's: the caller still checks the first values it holds (`janus_gpu::fits_half`).
+pub fn values_are_raw_bytes(info: &CubeInfo) -> bool {
+    matches!(info.data_type.as_str(), "Byte" | "Int8")
+        && info.encoding.is_none()
+        && info.expr.is_none()
+        && info.sel.expr.is_none()
+        && info.sel.nd_band <= 0
+        && info.layers.iter().all(|l| l.meta.scale == 1.0 && l.meta.offset == 0.0)
+}
+
 pub fn logical_cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
@@ -536,5 +550,52 @@ impl Drop for Session {
         self.full_res.abandon();
         self.overview.abandon();
         self.series.latest_hover.store(u64::MAX, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use janus_cube::Layer;
+
+    fn byte_cube() -> CubeInfo {
+        CubeInfo {
+            data_type: "Byte".into(),
+            layers: vec![Layer::default(), Layer::default()],
+            sel: janus_cube::BandSelection::default(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn raw_bytes_qualify() {
+        assert!(values_are_raw_bytes(&byte_cube()));
+        let mut i = byte_cube();
+        i.data_type = "Int8".into();
+        // a quality band only masks
+        i.sel.qa_band = 2;
+        i.sel.qa_rule = janus_cube::QaRule::Fmask;
+        assert!(values_are_raw_bytes(&i));
+    }
+
+    #[test]
+    fn computed_or_wider_values_do_not() {
+        for ty in ["UInt16", "Int16", "Float32", "Float64", "UInt32", ""] {
+            let mut i = byte_cube();
+            i.data_type = ty.into();
+            assert!(!values_are_raw_bytes(&i), "{ty}");
+        }
+        let mut i = byte_cube();
+        i.layers[1].meta.scale = 0.0001;
+        assert!(!values_are_raw_bytes(&i), "scaled");
+        let mut i = byte_cube();
+        i.layers[0].meta.offset = -1.0;
+        assert!(!values_are_raw_bytes(&i), "offset");
+        let mut i = byte_cube();
+        i.sel.nd_band = 2;
+        assert!(!values_are_raw_bytes(&i), "normalized difference");
+        let mut i = byte_cube();
+        i.encoding = Some(janus_cube::Encoding::Scaled);
+        assert!(!values_are_raw_bytes(&i), "compact embeddings");
     }
 }
