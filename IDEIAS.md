@@ -2552,6 +2552,14 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   reprojetado, no mapa, nas outras camadas, nos painéis e nos compostos; uma camada translúcida ou
   com mescla é misturada uma vez em todo lugar, e as reprojetadas translúcidas ganham detalhe. As
   linhas vetoriais ficam com os 7 bits baixos do stencil.
+- 1.29.4: rasters de 8 bits ocupam metade da memória de GPU: uma série Byte ou Int8 sem scale, offset
+  nem valores calculados das bandas (diferença normalizada, expressão, embeddings compactos) vai para
+  a GPU em floats de 16 bits, o overview e os tiles de detalhe (`R16Float`: todo inteiro até 2048 e o
+  NaN são exatos; overview e tiles são lidos por vizinho mais próximo), conferido na primeira data
+  enviada (`janus_session::values_are_raw_bytes`, `janus_gpu::fits_half`); uma data depois que não
+  caiba (um arquivo de outro tipo na série) refaz o cubo em 32 bits a partir do overview. O orçamento
+  dos tiles conta os bytes reais (cabem o dobro). No FaR de 21 anos (8999 x 2625), ~375 MB a menos de
+  memória de GPU por camada numa GPU integrada, com os mapas idênticos pixel a pixel.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
