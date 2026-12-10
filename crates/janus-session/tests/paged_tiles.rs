@@ -98,6 +98,16 @@ fn dates_paged_from_memory() {
     }
     assert_eq!(tiles.paged_bytes(), Some(level0 + page(W.div_ceil(2), H.div_ceil(2))));
 
+    // drawn by a map panel (visible, just above) while the main map, where the layer is covered, wants none: kept
+    // the next frame (released there each frame, the panel flickered), let go once no view drew them for 2 frames
+    tiles.tick();
+    tiles.release_unused();
+    assert!(tiles.gpu_tiles() > 0, "a panel's tiles kept");
+    tiles.tick();
+    tiles.release_unused();
+    assert_eq!(tiles.gpu_tiles(), 0, "tiles no view draws let go");
+    assert_eq!(tiles.paged_bytes(), Some(0));
+
     // let go with the tiles
     tiles.clear();
     assert_eq!(tiles.paged_bytes(), Some(0));

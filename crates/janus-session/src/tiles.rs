@@ -203,6 +203,8 @@ pub struct TileManager<T> {
     /// bytes a texel takes on the GPU (4: f32, 2: 16-bit floats)
     texel_bytes: usize,
     frame: u64,
+    /// the last frame a view drew some of the tiles (visible, visible_pairs)
+    last_drawn: u64,
     resident: HashMap<u64, Tile<T>>,
     shared: Arc<Mutex<Shared>>,
     shared_frame: Arc<AtomicU64>,
@@ -245,6 +247,7 @@ impl<T> TileManager<T> {
             bytes: 0,
             texel_bytes: 4,
             frame: 0,
+            last_drawn: 0,
             resident: HashMap::new(),
             shared: Arc::default(),
             shared_frame: Arc::default(),
@@ -418,6 +421,9 @@ impl<T> TileManager<T> {
                 }
             }
         }
+        if !keys.is_empty() {
+            self.last_drawn = frame;
+        }
         keys.iter().map(|k| &self.resident[k]).collect()
     }
 
@@ -438,11 +444,23 @@ impl<T> TileManager<T> {
                 }
             }
         }
+        if !keys.is_empty() {
+            self.last_drawn = frame;
+        }
         keys.iter().map(|(a, b)| (&self.resident[a], &self.resident[b])).collect()
     }
 
     pub fn gpu_bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Every tile let go, as clear(), unless a view drew some of them this frame or the one before: a map panel
+    /// showing the layer keeps its tiles while the main map, where the layer is hidden or covered, does not want
+    /// them (cleared every frame, the panel showed its overview and its tiles in turn: flickering).
+    pub fn release_unused(&mut self) {
+        if self.last_drawn + 1 < self.frame {
+            self.clear();
+        }
     }
 
     /// Every tile let go (the layer no longer active, or zoomed out: it draws its overview; a view that shows it

@@ -560,7 +560,8 @@ impl State {
                 tiles = s.tiles.visible(d.t, &lv);
             }
         } else if s.tiles.gpu_tiles() > 0 {
-            s.tiles.clear(); // up to 384 MB a layer: 41 maps stacked kept theirs
+            // up to 384 MB a layer: 41 maps stacked kept theirs; but not those a map panel draws
+            s.tiles.release_unused();
         }
         let Some(cube) = s.cube.as_ref().filter(|_| ready) else { return };
         let Some((q, warp)) = l.place.quad(info, 0.0, 0.0, info.width as f64, info.height as f64) else { return };
