@@ -108,11 +108,14 @@ impl BasemapState {
         let v = [view.x0, view.y0, view.x1, view.y1];
         b.update(&v, view.scale);
         let mut any = false;
+        // the coarse stand-ins and the finer tiles over them are a stack: each place shows the finest
+        f.begin_stack();
         b.for_each_visible(&v, view.scale, |tex, grid, p| {
             let warp = Warp { grid: grid.clone(), quad: p.warp_quad, src: p.warp_src };
             gpu.draw_image(f, tex, to_px(&p.quad), 1.0, Some(&warp), false);
             any = true;
         });
+        f.end_stack();
         // opacity: the tiles (of several levels, overlapping) drawn opaque, then faded towards the background, so
         // each place is blended once
         if any && self.ui.opacity < 1.0 {

@@ -339,10 +339,13 @@ pub(crate) fn draw_web_map(
     let v = [view.x0, view.y0, view.x1, view.y1];
     b.update(&v, view.scale);
     let alpha = w.opacity;
+    // the coarse stand-ins and the finer tiles over them are a stack: each place shows the finest, blended once
+    f.begin_stack();
     b.for_each_visible_once(&v, view.scale, |tex, grid, p| {
         let warp = Warp { grid: grid.clone(), quad: p.warp_quad, src: p.warp_src };
         gpu.draw_image(f, tex, to_px(p.quad), alpha, Some(&warp), false);
     });
+    f.end_stack();
 }
 
 impl State {

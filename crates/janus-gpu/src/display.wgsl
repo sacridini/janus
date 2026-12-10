@@ -279,6 +279,16 @@ fn warped_uv(vuv: vec2<f32>) -> vec2<f32> {
     return (l - u.warp_src.xy) / u.warp_src.zw;
 }
 
+// A stack's mark (Gpu::end_stack): the places the draw covers, nodata and transparent pixels included, no colours.
+@fragment
+fn fs_mark(in: VOut) -> @location(0) vec4<f32> {
+    if (u.warp == 1) {
+        let w = warped_uv(in.uv);
+        if (is_nan(w.x) || is_nan(w.y) || w.x < 0.0 || w.y < 0.0 || w.x >= 1.0 || w.y >= 1.0) { discard; }
+    }
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (u.source == 3) {

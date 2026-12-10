@@ -173,6 +173,81 @@ fn statistics_and_map() {
     assert!((px[0] as i32 - 128).abs() <= 1 && px[1] == 0 && (px[2] as i32 - 128).abs() <= 1, "{:?}", &px[0..4]);
 }
 
+/// A 4 x 4 target with an overview of value 1 and a tile of the same rect with a nodata texel at the top right,
+/// both through an identity warp if `warped`, as a stack; `alpha` their opacity, `bg` the clear colour.
+fn nodata_stack(warped: bool, alpha: f32, bg: [f32; 4], then: impl Fn(&Gpu, &mut janus_gpu::MapFrame)) -> Vec<u8> {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return Vec::new();
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let mut cube = gpu.create_cube(2, 2, 1, &[0.0]);
+    cube.upload_layer(0, &[1.0; 4]);
+    let tex = gpu.create_tile(2, 2, &[1.0, f32::NAN, 1.0, 1.0]);
+    let mut params = LayerParams::new(Mode::Value, [0, 0, 0], [0.0, 1.0]);
+    if warped {
+        // the grid's nodes hold the layer's uv: the identity
+        let grid = gpu.create_warp_grid(2, 2, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        params.warp = Some(janus_gpu::Warp { grid, quad: [0.0, 0.0, 1.0, 1.0], src: [0.0, 0.0, 1.0, 1.0] });
+    }
+    let rect = [0.0, 0.0, 4.0, 4.0];
+    let mut f = gpu.begin_map(0, [4, 4], bg);
+    f.begin_stack();
+    gpu.draw_cube(&mut f, &cube, rect, &params, colormaps::VIRIDIS, alpha);
+    gpu.draw_tile(&mut f, &cube, &tex, rect, &params, colormaps::VIRIDIS, alpha);
+    f.end_stack();
+    then(&gpu, &mut f);
+    gpu.end_map(f);
+    gpu.read_target(0).unwrap().2
+}
+
+/// The tile's nodata texel shows the background, not the overview's value, in a stack: straight and warped.
+#[test]
+fn stack_nodata_hides_what_is_under() {
+    for warped in [false, true] {
+        let px = nodata_stack(warped, 1.0, [0.0; 4], |_, _| {});
+        if px.is_empty() {
+            return;
+        }
+        for y in 0..4 {
+            for x in 0..4 {
+                let a = px[(y * 4 + x) * 4 + 3];
+                assert_eq!(a, if x >= 2 && y < 2 { 0 } else { 255 }, "warped {warped}: pixel ({x}, {y})");
+            }
+        }
+    }
+}
+
+/// A translucent stack is blended once where both images cover, not twice.
+#[test]
+fn stack_blends_once() {
+    for warped in [false, true] {
+        let px = nodata_stack(warped, 0.5, [0.0, 0.0, 0.0, 1.0], |_, _| {});
+        if px.is_empty() {
+            return;
+        }
+        // value 1 is viridis' yellow (R 253): half of it over black
+        let r = |x: usize, y: usize| px[(y * 4 + x) * 4] as i32;
+        assert!((r(0, 3) - 127).abs() <= 3, "warped {warped}: covered by both: {}", r(0, 3));
+        assert_eq!(r(3, 0), 0, "warped {warped}: nodata of the tile over the overview");
+    }
+}
+
+/// After a stack the marks are cleared: a later draw over the same area is drawn everywhere.
+#[test]
+fn stack_leaves_later_draws_alone() {
+    let px = nodata_stack(false, 1.0, [0.0; 4], |gpu, f| {
+        gpu.fill_rect(f, [0.0, 0.0, 4.0, 4.0], [1.0, 0.0, 0.0, 1.0]);
+    });
+    if px.is_empty() {
+        return;
+    }
+    for (i, p) in px.chunks(4).enumerate() {
+        assert_eq!(p, [255, 0, 0, 255], "pixel {i}");
+    }
+}
+
 #[test]
 fn blend_modes() {
     let Some((_one, device, queue, backend)) = device() else {

@@ -536,11 +536,13 @@ impl State {
         if let Some(c) = l.composite.as_mut().filter(|c| c.on) {
             // three bands as RGB: the images read while it was active
             let place = &l.place;
+            f.begin_stack();
             c.draw(d.t, info.t(), |tex, w| {
                 if let Some((q, warp)) = place.quad(info, w[0], w[1], w[2], w[3]) {
                     gpu.draw_image(f, tex, to_map(q), l.opacity, warp.as_ref(), true);
                 }
             });
+            f.end_stack();
             return;
         }
         let mut params = d.layer_params(s);
@@ -549,16 +551,8 @@ impl State {
         }
         let cmap = d.cmap[params.mode as usize];
         let ready = d.ready(s, &params);
-        // translucent or blended over a reprojected layer: its overview only (the tiles' squares would show darker)
-        let straight = l.place.reproj.is_none();
-        let plain = l.opacity >= 1.0 && l.blend == janus_gpu::Blend::Normal;
-        let detail = view.filter(|_| {
-            ready
-                && d.detail
-                && params.mode == janus_gpu::Mode::Value
-                && !s.s.defer_random_reads()
-                && (plain || straight)
-        });
+        let detail =
+            view.filter(|_| ready && d.detail && params.mode == janus_gpu::Mode::Value && !s.s.defer_random_reads());
         let mut tiles = Vec::new();
         if let Some(v) = detail {
             let lv = l.place.view(v.x0, v.y0, v.x1, v.y1, v.scale);
@@ -576,21 +570,14 @@ impl State {
             .iter()
             .filter_map(|t| l.place.quad(info, t.x, t.y, t.x + t.sw, t.y + t.sh).map(|(q, w)| (to_map(q), w)))
             .collect();
-        if !plain && !quads.is_empty() {
-            // the overview only where no tile goes (straight: the tiles are rectangles on the map)
-            let holes: Vec<[f32; 4]> = quads.iter().map(|(r, _)| *r).collect();
-            for clip in janus_gpu::uncovered(full, &holes) {
-                f.clip = Some(clip);
-                gpu.draw_cube(f, cube, full, &params, cmap, l.opacity);
-            }
-            f.clip = None;
-        } else {
-            gpu.draw_cube(f, cube, full, &params, cmap, l.opacity);
-        }
+        // the overview and the tiles over it are a stack: each place shows the finest, blended once
+        f.begin_stack();
+        gpu.draw_cube(f, cube, full, &params, cmap, l.opacity);
         for (tile, (rect, warp)) in tiles.iter().zip(quads) {
             params.warp = warp;
             gpu.draw_tile(f, cube, &tile.tex, rect, &params, cmap, l.opacity);
         }
+        f.end_stack();
     }
 
     /// Which layers not active are seen in the map's view (map space: the active layer's pixels), top down: visible,

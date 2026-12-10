@@ -174,7 +174,8 @@ impl VectorPipelines {
             })
         };
         // the lines' first pass keeps each pixel's least distance; the second blends the colour of the segment at
-        // that distance (depth equal) once (where the stencil is not yet the draw's number, which it then becomes)
+        // that distance (depth equal) once (where the stencil's low 7 bits are not yet the draw's number, which they
+        // then become; the top bit is the stacks of images)
         let depth = |write: bool, compare, stencil| wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(write),
@@ -188,7 +189,7 @@ impl VectorPipelines {
             depth_fail_op: wgpu::StencilOperation::Keep,
             pass_op: wgpu::StencilOperation::Replace,
         };
-        let once = wgpu::StencilState { front: once, back: once, read_mask: 0xff, write_mask: 0xff };
+        let once = wgpu::StencilState { front: once, back: once, read_mask: 0x7f, write_mask: 0x7f };
         let less = depth(true, wgpu::CompareFunction::Less, Default::default());
         let equal = depth(false, wgpu::CompareFunction::Equal, once);
         VectorPipelines {
@@ -410,7 +411,7 @@ impl Gpu {
                 for r in &d.ranges {
                     pass.draw(0..6, r.clone());
                 }
-                pass.set_stencil_reference(i as u32 % 255 + 1);
+                pass.set_stencil_reference(i as u32 % 127 + 1);
                 pass.set_pipeline(&self.vector.lines);
             }
             VectorKind::Points { .. } => pass.set_pipeline(&self.vector.points),

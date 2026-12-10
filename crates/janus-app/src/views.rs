@@ -765,11 +765,13 @@ fn draw_view_layer(
     let t = if v.own_date { v.t.min(n - 1) } else { d.t.min(n - 1) };
     if let Some(c) = l.composite.filter(|c| c.on && !v.own_mode) {
         let place = l.place;
+        f.begin_stack();
         c.draw(t, n, |tex, w| {
             if let Some((q, warp)) = place.quad(&info, w[0], w[1], w[2], w[3]) {
                 gpu.draw_image(f, tex, to_map(q), 1.0, warp.as_ref(), true);
             }
         });
+        f.end_stack();
         let _ = l.name;
         return;
     }
@@ -810,6 +812,8 @@ fn draw_view_layer(
         _ => up(t as i32),
     };
     let Some(cube) = &s.cube else { return };
+    // the overview and the tiles over it are a stack: each place shows the finest
+    f.begin_stack();
     if ready && let Some((q, warp)) = l.place.quad(&info, 0.0, 0.0, info.width as f64, info.height as f64) {
         params.warp = warp;
         gpu.draw_cube(f, cube, to_map(q), &params, cmap, 1.0);
@@ -841,4 +845,5 @@ fn draw_view_layer(
             }
         }
     }
+    f.end_stack();
 }

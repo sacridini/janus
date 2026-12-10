@@ -328,8 +328,21 @@ pub struct Target {
     depth: wgpu::TextureView,
 }
 
+/// What a draw of a map frame does to the stencil's top bit (STACK_BIT).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawKind {
+    /// colours where the bit is clear
+    Draw,
+    /// sets the bit where the draw covers (no colours)
+    Mark,
+    /// clears the bit
+    Unmark,
+}
+
 /// One draw of a map frame.
+#[derive(Clone)]
 struct PendingDraw {
+    kind: DrawKind,
     uniform: DrawUniform,
     cube_group: wgpu::BindGroup,
     textures: wgpu::BindGroup,
@@ -351,6 +364,50 @@ pub struct MapFrame {
     pub clip: Option<[u32; 4]>,
     /// the draws pushed while set combine with what is under them this way
     pub blend: Blend,
+    /// where the open stack began (MapFrame::begin_stack): its draws' and the vector draws' counts
+    stack: Option<(usize, usize)>,
+}
+
+impl MapFrame {
+    /// Begins a stack of images of one thing at several resolutions (an overview, then detail tiles over it): the
+    /// draws pushed until `end_stack`, bottom to top, are drawn so that each place shows only the topmost (last
+    /// pushed) of them that covers it, its nodata or transparent pixels included (what is under them, of another
+    /// pixel grid, does not show through), and each place is blended once. No vector draw may be pushed inside.
+    pub fn begin_stack(&mut self) {
+        debug_assert!(self.stack.is_none(), "stacks do not nest");
+        self.stack = Some((self.draws.len(), self.vdraws.len()));
+    }
+
+    /// Ends the stack: its draws go from the top down, each marking the places it covers (the next ones skip
+    /// them), and a last draw clears the marks.
+    pub fn end_stack(&mut self) {
+        let Some((start, vectors)) = self.stack.take() else { return };
+        debug_assert_eq!(self.vdraws.len(), vectors, "no vector draw inside a stack");
+        if self.draws.len() - start < 2 {
+            return;
+        }
+        let stack: Vec<PendingDraw> = self.draws.drain(start..).rev().collect();
+        let mut unmark = stack[0].clone();
+        unmark.kind = DrawKind::Unmark;
+        unmark.clip = None;
+        unmark.uniform = DrawUniform {
+            rect: [-1.0, 1.0, 1.0, -1.0],
+            source: 3,
+            alpha: 1.0,
+            nan_bits: NAN_BITS,
+            ..Default::default()
+        };
+        let last = stack.len() - 1;
+        for (i, d) in stack.into_iter().enumerate() {
+            let mut mark = d.clone();
+            mark.kind = DrawKind::Mark;
+            self.draws.push(d);
+            if i < last {
+                self.draws.push(mark);
+            }
+        }
+        self.draws.push(unmark);
+    }
 }
 
 pub struct Gpu {
@@ -358,6 +415,8 @@ pub struct Gpu {
     queue: wgpu::Queue,
     /// the display pipeline of each blend mode (Blend as index)
     display: Vec<wgpu::RenderPipeline>,
+    /// the pipeline of a stack's marks: no colours, the stencil's top bit set
+    mark: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     cube_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
@@ -382,10 +441,14 @@ pub struct Gpu {
 /// The targets' format: the sRGB bytes as they are, blended as they are (GL's blending of the C++).
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// The targets' depth and stencil, used by the vector lines only (vector.wgsl).
+/// The stencil's top bit, set while a stack of images is drawn (MapFrame::begin_stack): a display draw passes where
+/// it is clear. The vector lines use the low 7 bits.
+const STACK_BIT: u32 = 0x80;
+
+/// The targets' depth and stencil, used by the vector lines (vector.wgsl) and the stacks of images.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 
-/// The depth and stencil of the draws that neither test nor write them (all but the vector lines).
+/// The depth and stencil of the draws that neither test nor write them (the vector fills and points).
 fn no_depth() -> Option<wgpu::DepthStencilState> {
     Some(wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
@@ -503,39 +566,62 @@ impl Gpu {
             bind_group_layouts: &[Some(&uniform_layout), Some(&cube_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
+        // a display draw passes where the stack's bit is clear (everywhere outside a stack in progress); a mark sets it
+        let stack = |compare, pass_op, write_mask| {
+            let face = wgpu::StencilFaceState {
+                compare,
+                fail_op: wgpu::StencilOperation::Keep,
+                depth_fail_op: wgpu::StencilOperation::Keep,
+                pass_op,
+            };
+            Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState { front: face, back: face, read_mask: STACK_BIT, write_mask },
+                bias: Default::default(),
+            })
+        };
+        let display_pipeline = |label: &str, fs: &str, blend, write_mask, depth_stencil| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    // Normal: SRC_ALPHA, ONE_MINUS_SRC_ALPHA (gpu_gl.cpp); an opaque draw (alpha 1) replaces
+                    targets: &[Some(wgpu::ColorTargetState { format: TARGET_FORMAT, blend, write_mask })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let display = Blend::ALL
             .map(|b| {
-                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(b.name()),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some("vs"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleStrip,
-                        ..Default::default()
-                    },
-                    depth_stencil: no_depth(),
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some("fs"),
-                        compilation_options: Default::default(),
-                        // Normal: SRC_ALPHA, ONE_MINUS_SRC_ALPHA (gpu_gl.cpp); an opaque draw (alpha 1) replaces
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: TARGET_FORMAT,
-                            blend: Some(b.state()),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+                let depth = stack(wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep, 0);
+                display_pipeline(b.name(), "fs", Some(b.state()), wgpu::ColorWrites::ALL, depth)
             })
             .to_vec();
+        let mark = display_pipeline(
+            "mark",
+            "fs_mark",
+            None,
+            wgpu::ColorWrites::empty(),
+            stack(wgpu::CompareFunction::Always, wgpu::StencilOperation::Replace, STACK_BIT),
+        );
 
         let stats_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("stats"),
@@ -612,6 +698,7 @@ impl Gpu {
             device: d.clone(),
             queue: queue.clone(),
             display,
+            mark,
             uniform_layout,
             cube_layout,
             texture_layout,
@@ -918,6 +1005,7 @@ impl Gpu {
             vdraws: Vec::new(),
             clip: None,
             blend: Blend::Normal,
+            stack: None,
         }
     }
 
@@ -987,7 +1075,14 @@ impl Gpu {
     pub fn draw_cube(&self, f: &mut MapFrame, c: &GpuCube, rect: [f32; 4], p: &LayerParams, cmap: usize, alpha: f32) {
         let uniform = self.layer_uniform(f, rect, p, 0, alpha);
         let textures = self.textures(Some(cmap), None, None, Some(p));
-        f.draws.push(PendingDraw { uniform, cube_group: c.group.clone(), textures, blend: f.blend, clip: f.clip });
+        f.draws.push(PendingDraw {
+            kind: DrawKind::Draw,
+            uniform,
+            cube_group: c.group.clone(),
+            textures,
+            blend: f.blend,
+            clip: f.clip,
+        });
     }
 
     /// A detail tile (with the cube's statistics for the modes that need them).
@@ -1004,7 +1099,14 @@ impl Gpu {
     ) {
         let uniform = self.layer_uniform(f, rect, p, 1, alpha);
         let textures = self.textures(Some(cmap), Some(tile), None, Some(p));
-        f.draws.push(PendingDraw { uniform, cube_group: c.group.clone(), textures, blend: f.blend, clip: f.clip });
+        f.draws.push(PendingDraw {
+            kind: DrawKind::Draw,
+            uniform,
+            cube_group: c.group.clone(),
+            textures,
+            blend: f.blend,
+            clip: f.clip,
+        });
     }
 
     /// A single-band raster (e.g. a Zeit result) through its own colormap and range.
@@ -1037,7 +1139,14 @@ impl Gpu {
     ) {
         let uniform = self.layer_uniform(f, rect, p, 1, alpha);
         let textures = self.textures(Some(cmap), Some(tex), None, Some(p));
-        f.draws.push(PendingDraw { uniform, cube_group: self.no_cube(), textures, blend: f.blend, clip: f.clip });
+        f.draws.push(PendingDraw {
+            kind: DrawKind::Draw,
+            uniform,
+            cube_group: self.no_cube(),
+            textures,
+            blend: f.blend,
+            clip: f.clip,
+        });
     }
 
     /// An RGBA image blended by its own alpha × `alpha`, bilinear (or `nearest`), through a warp if given.
@@ -1062,7 +1171,14 @@ impl Gpu {
             p.warp = Some(w.clone());
         }
         let textures = self.textures(None, None, Some((tex, nearest)), Some(&p));
-        f.draws.push(PendingDraw { uniform: u, cube_group: self.no_cube(), textures, blend: f.blend, clip: f.clip });
+        f.draws.push(PendingDraw {
+            kind: DrawKind::Draw,
+            uniform: u,
+            cube_group: self.no_cube(),
+            textures,
+            blend: f.blend,
+            clip: f.clip,
+        });
     }
 
     /// A rectangle of one colour (sRGB, alpha its opacity) blended over the map.
@@ -1071,7 +1187,14 @@ impl Gpu {
         u.source = 3;
         u.color = rgba;
         let textures = self.textures(None, None, None, None);
-        f.draws.push(PendingDraw { uniform: u, cube_group: self.no_cube(), textures, blend: f.blend, clip: f.clip });
+        f.draws.push(PendingDraw {
+            kind: DrawKind::Draw,
+            uniform: u,
+            cube_group: self.no_cube(),
+            textures,
+            blend: f.blend,
+            clip: f.clip,
+        });
     }
 
     /// Draws the frame's draws in order, in one pass.
@@ -1152,7 +1275,13 @@ impl Gpu {
                         k += 1;
                     }
                 }
-                pass.set_pipeline(&self.display[d.blend as usize]);
+                let (pipeline, reference) = match d.kind {
+                    DrawKind::Draw => (&self.display[d.blend as usize], 0),
+                    DrawKind::Mark => (&self.mark, STACK_BIT),
+                    DrawKind::Unmark => (&self.mark, 0),
+                };
+                pass.set_pipeline(pipeline);
+                pass.set_stencil_reference(reference);
                 let [x, y, w, h] = d.clip.unwrap_or([0, 0, tw, th]);
                 let (x, y) = (x.min(tw), y.min(th));
                 let (w, h) = (w.min(tw - x), h.min(th - y));
@@ -1203,68 +1332,5 @@ impl Gpu {
             out.extend_from_slice(&data[y * row as usize..y * row as usize + w as usize * 4]);
         }
         Some((w, h, out))
-    }
-}
-
-/// The parts of `full` (x0, y0, x1, y1 in a target's pixels) that none of `holes` covers, as scissor rectangles
-/// (x, y, w, h): what is drawn under tiles drawn over it, so that a translucent layer is blended once. Edges are
-/// rounded as the rasterizer covers pixels (a pixel's centre inside); rows of the same cut merge.
-pub fn uncovered(full: [f32; 4], holes: &[[f32; 4]]) -> Vec<[u32; 4]> {
-    let px = |v: f32| v.round().max(0.0) as u32;
-    let r = |q: &[f32; 4]| [px(q[0].min(q[2])), px(q[1].min(q[3])), px(q[0].max(q[2])), px(q[1].max(q[3]))];
-    let f = r(&full);
-    let holes: Vec<[u32; 4]> = holes.iter().map(r).filter(|h| h[0] < h[2] && h[1] < h[3]).collect();
-    let mut ys: Vec<u32> = vec![f[1], f[3]];
-    for h in &holes {
-        ys.extend([h[1].clamp(f[1], f[3]), h[3].clamp(f[1], f[3])]);
-    }
-    ys.sort_unstable();
-    ys.dedup();
-    let mut out: Vec<[u32; 4]> = Vec::new();
-    for b in ys.windows(2) {
-        let (y0, y1) = (b[0], b[1]);
-        // the holes across this band, as x intervals, and the gaps between them
-        let mut spans: Vec<(u32, u32)> =
-            holes.iter().filter(|h| h[1] <= y0 && h[3] >= y1).map(|h| (h[0].max(f[0]), h[2].min(f[2]))).collect();
-        spans.sort_unstable();
-        let mut x = f[0];
-        let mut gaps = Vec::new();
-        for (a, e) in spans {
-            if a > x {
-                gaps.push((x, a));
-            }
-            x = x.max(e);
-        }
-        if x < f[2] {
-            gaps.push((x, f[2]));
-        }
-        for (a, e) in gaps {
-            // the band above with the same gap grows down
-            match out.iter_mut().find(|o| o[0] == a && o[2] == e - a && o[1] + o[3] == y0) {
-                Some(o) => o[3] += y1 - y0,
-                None => out.push([a, y0, e - a, y1 - y0]),
-            }
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod uncovered_tests {
-    use super::uncovered;
-
-    #[test]
-    fn holes_cut_out() {
-        // nothing over it: the whole
-        assert_eq!(uncovered([0.0, 0.0, 100.0, 50.0], &[]), vec![[0, 0, 100, 50]]);
-        // a tile in the middle: four parts, their area the rest
-        let parts = uncovered([0.0, 0.0, 100.0, 100.0], &[[20.0, 30.0, 60.0, 70.0]]);
-        let area: u32 = parts.iter().map(|p| p[2] * p[3]).sum();
-        assert_eq!(area, 100 * 100 - 40 * 40);
-        // two tiles side by side covering all: nothing
-        assert!(uncovered([0.0, 0.0, 100.0, 100.0], &[[0.0, 0.0, 50.4, 100.0], [50.4, 0.0, 100.0, 100.0]]).is_empty());
-        // a tile past the edge
-        let parts = uncovered([10.0, 10.0, 50.0, 50.0], &[[-20.0, -20.0, 30.0, 30.0]]);
-        assert_eq!(parts.iter().map(|p| p[2] * p[3]).sum::<u32>(), 40 * 40 - 20 * 20);
     }
 }
