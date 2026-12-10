@@ -390,7 +390,9 @@ pub struct Placement {
 }
 
 struct Tile<T> {
-    tex: T,
+    /// None: a tile with no pixel to show (the server does not have it: 204/404), read but not drawn, so the
+    /// coarser levels under it show there (a stack's top image hides what is under it, transparent pixels too)
+    tex: Option<T>,
     last_used: u64,
     /// map_version the placement was computed for
     placed_for: u64,
@@ -883,9 +885,12 @@ impl<T> Basemap<T> {
             if self.gpu.contains_key(&r.key) {
                 continue;
             }
-            let tex = make(&r.rgba, ts as u32);
+            let blank = r.rgba.iter().skip(3).step_by(4).all(|&a| a == 0);
+            let tex = (!blank).then(|| make(&r.rgba, ts as u32));
             self.gpu.insert(r.key, Tile { tex, last_used: self.frame_no, placed_for: 0, placement: None });
-            self.gpu_bytes += ts * ts * 4;
+            if !blank {
+                self.gpu_bytes += ts * ts * 4;
+            }
             self.load_ms_sum += r.ms;
             self.loads += 1;
             if self.first_tile_ms.is_none() {
@@ -909,8 +914,9 @@ impl<T> Basemap<T> {
             if self.gpu_bytes <= self.max_gpu_bytes * 9 / 10 || used >= self.draw_frame {
                 break;
             }
-            self.gpu.remove(&key);
-            self.gpu_bytes -= one;
+            if self.gpu.remove(&key).is_some_and(|t| t.tex.is_some()) {
+                self.gpu_bytes -= one;
+            }
         }
     }
 
@@ -994,8 +1000,8 @@ impl<T> Basemap<T> {
                         t.placement = p;
                         t.placed_for = self.map_version;
                     }
-                    if let (Some(p), Some((_, grid))) = (&t.placement, &self.map) {
-                        f(&t.tex, grid, p);
+                    if let (Some(tex), Some(p), Some((_, grid))) = (&t.tex, &t.placement, &self.map) {
+                        f(tex, grid, p);
                     }
                 }
             }
