@@ -2560,6 +2560,10 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   caiba (um arquivo de outro tipo na série) refaz o cubo em 32 bits a partir do overview. O orçamento
   dos tiles conta os bytes reais (cabem o dobro). No FaR de 21 anos (8999 x 2625), ~375 MB a menos de
   memória de GPU por camada numa GPU integrada, com os mapas idênticos pixel a pixel.
+- 1.29.5: o mapa de fundo volta a mostrar o nível mais grosso onde falta um tile fino: um tile que o
+  servidor não tem (204/404, todo transparente) não é desenhado (fica guardado sem textura), então o
+  tile mais grosso aparece ali; na 1.29.3 ele marcava a pilha e deixava um buraco (o autoteste da
+  interface falhou no Linux, e a 1.29.3 e a 1.29.4 não chegaram a ser publicadas).
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
