@@ -2543,6 +2543,15 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   coloria Rondônia e parte do Acre. Só as listas têm limite (`MAX_LISTED`, 63): a janela Style
   lista as 63 primeiras classes e a sem valor, `rows(limit)` monta só essas linhas a cada quadro, e
   a legenda em Layers e a do mapa exportado continuam curtas.
+- 1.29.3: os pixels ficam no lugar com zoom: o overview e os tiles de detalhe por cima (e as imagens
+  de um composto RGB, os tiles provisórios grossos de um basemap ou de uma camada web sob os finos)
+  são uma pilha desenhada de cima para baixo, cada imagem marcando no bit alto do stencil os lugares
+  que cobre (`MapFrame::begin_stack`/`end_stack`, `fs_mark`); o NoData (descartado no shader) ou
+  transparente de um tile não mostra mais a imagem grossa de outra grade embaixo, que fazia dentes
+  em toda borda dos dados (um arquivo de 21 bandas tem overview com fator ~1,6). Vale reto ou
+  reprojetado, no mapa, nas outras camadas, nos painéis e nos compostos; uma camada translúcida ou
+  com mescla é misturada uma vez em todo lugar, e as reprojetadas translúcidas ganham detalhe. As
+  linhas vetoriais ficam com os 7 bits baixos do stencil.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
