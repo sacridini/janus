@@ -35,11 +35,22 @@ pub struct ForestHyper {
     /// it splits on)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub permutation: bool,
+    /// weigh each class by the inverse of its share of the training samples (rare classes count more)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub class_weights: bool,
 }
 
 impl Default for ForestHyper {
     fn default() -> Self {
-        ForestHyper { trees: 500, mtry: 0, min_leaf: 1, max_depth: 0, extra: vec![], permutation: false }
+        ForestHyper {
+            trees: 500,
+            mtry: 0,
+            min_leaf: 1,
+            max_depth: 0,
+            extra: vec![],
+            permutation: false,
+            class_weights: false,
+        }
     }
 }
 
@@ -187,6 +198,23 @@ fn tree_seed(seed: u64, tree: usize) -> u64 {
     Rng::new(seed ^ (tree as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)).next_u64()
 }
 
+/// Each class's weight: 1 when disabled, else inverse to its share of `y` (`total / (present * count[c])`,
+/// scikit-learn's `"balanced"` weights, matching `train.rs` when all classes appear).
+fn balanced_weights(y: &[u32], classes: usize, enabled: bool) -> Vec<f64> {
+    if !enabled {
+        return vec![1.0; classes];
+    }
+    let mut count = vec![0usize; classes];
+    for &c in y {
+        if let Some(slot) = count.get_mut(c as usize) {
+            *slot += 1;
+        }
+    }
+    let total = y.len() as f64;
+    let present = count.iter().filter(|&&c| c > 0).count().max(1) as f64;
+    count.iter().map(|&c| if c > 0 { total / (present * c as f64) } else { 0.0 }).collect()
+}
+
 /// Grows a tree on the samples `bag` (indices into x, with repeats) of `x` (n x p, row-major) and `y`; adds its
 /// impurity decreases to `importance` (p).
 #[allow(clippy::too_many_arguments)]
@@ -196,6 +224,7 @@ fn grow(
     y: &[u32],
     k: usize,
     mut bag: Vec<u32>,
+    class_w: &[f64],
     h: &ForestHyper,
     rng: &mut Rng,
     importance: &mut [f64],
@@ -205,7 +234,8 @@ fn grow(
     let mut tree = Tree::default();
     let mut feats: Vec<u32> = (0..p as u32).collect();
     let mut vals: Vec<(f32, u32)> = Vec::with_capacity(bag.len());
-    let (mut counts, mut left) = (vec![0usize; k], vec![0usize; k]);
+    let (mut counts, mut wcounts, mut wleft, mut wright) =
+        (vec![0usize; k], vec![0f64; k], vec![0f64; k], vec![0f64; k]);
     // (node, start, end, depth) of the nodes to make
     tree.nodes.push(Node { feature: LEAF, threshold: 0.0, left: 0, right: 0 });
     let mut stack = vec![(0usize, 0usize, bag.len(), 0usize)];
@@ -215,10 +245,14 @@ fn grow(
         for &i in &bag[s..e] {
             counts[y[i as usize] as usize] += 1;
         }
-        let sum2: f64 = counts.iter().map(|&c| (c * c) as f64).sum();
+        for c in 0..k {
+            wcounts[c] = counts[c] as f64 * class_w[c];
+        }
+        let wm: f64 = wcounts.iter().sum();
+        let sum2: f64 = wcounts.iter().map(|&w| w * w).sum();
         let pure = counts.iter().filter(|&&c| c > 0).count() <= 1;
         let mut best: Option<(f64, u32, f32)> = None;
-        if !pure && m >= 2 * min_leaf && (h.max_depth == 0 || depth < h.max_depth) {
+        if !pure && m >= 2 * min_leaf && wm > 0.0 && (h.max_depth == 0 || depth < h.max_depth) {
             // the values tried: mtry drawn, then more while none could split (all constant here)
             let mut tried = 0;
             while tried < p && (tried < mtry || best.is_none()) {
@@ -232,22 +266,31 @@ fn grow(
                 if vals[0].0 == vals[m - 1].0 {
                     continue;
                 }
-                // the class counts left of each cut; the criterion: sum of squares over the sizes, each side
-                left.iter_mut().for_each(|c| *c = 0);
+                // the weighted class totals left and right of each cut; criterion: sum of squares over total weight
+                wleft.iter_mut().for_each(|w| *w = 0.0);
+                wright.copy_from_slice(&wcounts);
+                let (mut wl, mut wr) = (0.0f64, wm);
                 let (mut sl2, mut sr2) = (0f64, sum2);
                 for i in 0..m - 1 {
                     let c = vals[i].1 as usize;
-                    let (cl, cr) = (left[c] as f64, (counts[c] - left[c]) as f64);
-                    sl2 += 2.0 * cl + 1.0;
-                    sr2 -= 2.0 * cr - 1.0;
-                    left[c] += 1;
-                    let (nl, nr) = (i + 1, m - i - 1);
-                    if nl < min_leaf || nr < min_leaf || vals[i].0 == vals[i + 1].0 {
+                    let wc = class_w[c];
+                    let old_l = wleft[c];
+                    let new_l = old_l + wc;
+                    sl2 += new_l * new_l - old_l * old_l;
+                    wleft[c] = new_l;
+                    wl += wc;
+                    let old_r = wright[c];
+                    let new_r = (old_r - wc).max(0.0);
+                    sr2 += new_r * new_r - old_r * old_r;
+                    wright[c] = new_r;
+                    wr = (wr - wc).max(0.0);
+                    let (nl_cnt, nr_cnt) = (i + 1, m - i - 1);
+                    let (a, b) = (vals[i].0, vals[i + 1].0);
+                    if nl_cnt < min_leaf || nr_cnt < min_leaf || !(a < b) || wl <= 0.0 || wr <= 0.0 {
                         continue;
                     }
-                    let gain = sl2 / nl as f64 + sr2 / nr as f64 - sum2 / m as f64;
+                    let gain = sl2 / wl + sr2 / wr - sum2 / wm;
                     if best.is_none_or(|b| gain > b.0) {
-                        let (a, b) = (vals[i].0, vals[i + 1].0);
                         let mut t = a + (b - a) / 2.0;
                         if t >= b {
                             t = a;
@@ -279,7 +322,11 @@ fn grow(
             }
             None => {
                 let at = tree.probs.len() as u32;
-                tree.probs.extend(counts.iter().map(|&c| c as f32 / m as f32));
+                if wm > 0.0 {
+                    tree.probs.extend(wcounts.iter().map(|&w| (w / wm) as f32));
+                } else {
+                    tree.probs.extend(counts.iter().map(|&c| c as f32 / m.max(1) as f32));
+                }
                 tree.nodes[node] = Node { feature: LEAF, threshold: 0.0, left: at, right: 0 };
             }
         }
@@ -340,6 +387,7 @@ pub fn train(
     // the training samples, contiguous
     let xt: Vec<f32> = train_idx.iter().flat_map(|&i| x.pixel(i).iter().copied()).collect();
     let yt: Vec<u32> = train_idx.iter().map(|&i| y[i]).collect();
+    let class_w = balanced_weights(&yt, k, h.class_weights);
     let xv: Vec<f32> = val_idx.iter().flat_map(|&i| x.pixel(i).iter().copied()).collect();
     let yv: Vec<u32> = val_idx.iter().map(|&i| y[i]).collect();
     let trees_n = h.trees.max(1);
@@ -365,7 +413,7 @@ pub fn train(
                     seen[i as usize] = true;
                 }
                 let mut imp = vec![0f64; p];
-                let tree = grow(&xt, p, &yt, k, bag, h, &mut rng, &mut imp);
+                let tree = grow(&xt, p, &yt, k, bag, &class_w, h, &mut rng, &mut imp);
                 // a tree's importances sum to 1 (scikit-learn's), then the mean over the trees
                 let total: f64 = imp.iter().sum();
                 if total > 0.0 {
@@ -791,5 +839,95 @@ mod tests {
         // one sample a place: by sample
         let own: Vec<usize> = (0..60).collect();
         assert_eq!(split_by_place(&y, Some(&own), 3, 0.25, 1).2, "samples");
+    }
+
+    #[test]
+    fn hyper_class_weights_serde() {
+        let legacy: ForestHyper = serde_json::from_str(r#"{"trees":100,"mtry":0,"min_leaf":1,"max_depth":0}"#).unwrap();
+        assert!(!legacy.class_weights);
+        let default_json = serde_json::to_value(ForestHyper::default()).unwrap();
+        assert!(default_json.get("class_weights").is_none());
+
+        let weighted = ForestHyper { class_weights: true, ..Default::default() };
+        let weighted_json = serde_json::to_string(&weighted).unwrap();
+        assert!(weighted_json.contains(r#""class_weights":true"#), "{weighted_json}");
+        let back: ForestHyper = serde_json::from_str(&weighted_json).unwrap();
+        assert_eq!(back, weighted);
+    }
+
+    #[test]
+    fn balanced_weights_match_class_shares() {
+        assert_eq!(balanced_weights(&[0, 0, 0, 1], 2, false), vec![1.0, 1.0]);
+        let w = balanced_weights(&[0, 0, 0, 1], 2, true);
+        assert!((w[0] - 4.0 / 6.0).abs() < 1e-12 && (w[1] - 2.0).abs() < 1e-12, "{w:?}");
+        // absent class gets 0 and present classes share total over present count
+        let w2 = balanced_weights(&[0, 0, 2], 3, true);
+        assert!((w2[0] - 0.75).abs() < 1e-12 && w2[1] == 0.0 && (w2[2] - 1.5).abs() < 1e-12, "{w2:?}");
+
+        // single-leaf trees (min_leaf > n/2): unweighted predicts sample shares; balanced predicts ~0.5 / 0.5
+        let n = 100usize;
+        let x = Series { n, t: 1, b: 1, values: vec![0.0; n] };
+        let y: Vec<u32> = (0..n).map(|i| u32::from(i < 10)).collect();
+        let tr: Vec<usize> = (0..n).collect();
+        let unw = ForestHyper { trees: 20, min_leaf: n, class_weights: false, ..Default::default() };
+        let wei = ForestHyper { class_weights: true, ..unw.clone() };
+        let fu = train(&x, &y, 2, &unw, &tr, &[], 3, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let fw = train(&x, &y, 2, &wei, &tr, &[], 3, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let pu = fu.forest.predict(&[0.0], 1);
+        let pw = fw.forest.predict(&[0.0], 1);
+        assert!(pu[1] < 0.2 && pw[1] > 0.4 && pw[1] < 0.6, "unweighted {pu:?}, weighted {pw:?}");
+    }
+
+    #[test]
+    fn class_weights_boost_minority_recall_on_imbalanced_data() {
+        // ~93% majority class 0 vs ~7% minority class 1 with slight overlap on feature 0 + noise feature 1
+        let mut rng = Rng::new(17);
+        let mut u = || (rng.next_u64() >> 11) as f32 / (1u64 << 53) as f32;
+        let n = 450usize;
+        let mut values = Vec::with_capacity(n * 2);
+        let mut y = Vec::with_capacity(n);
+        for i in 0..n {
+            let minority = i % 15 == 0; // 30 minority (~6.7%), 420 majority (~93.3%)
+            let feat0 = if minority { 0.8 + 0.45 * u() } else { 0.2 + 0.85 * u() };
+            values.extend_from_slice(&[feat0, u()]);
+            y.push(u32::from(minority));
+        }
+        let x = Series { n, t: 1, b: 2, values };
+        let tr: Vec<usize> = (0..300).collect();
+        let va: Vec<usize> = (300..450).collect();
+
+        let unweighted = ForestHyper { trees: 60, min_leaf: 10, max_depth: 3, ..Default::default() };
+        let weighted = ForestHyper { class_weights: true, ..unweighted.clone() };
+        let f_unw = train(&x, &y, 2, &unweighted, &tr, &va, 9, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let f_wei = train(&x, &y, 2, &weighted, &tr, &va, 9, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+
+        let minority_val_idx: Vec<usize> = va.iter().copied().filter(|&i| y[i] == 1).collect();
+        let x_min: Vec<f32> = minority_val_idx.iter().flat_map(|&i| x.pixel(i).iter().copied()).collect();
+        let p_unw = f_unw.forest.predict(&x_min, minority_val_idx.len());
+        let p_wei = f_wei.forest.predict(&x_min, minority_val_idx.len());
+        let mean_p1_unw = p_unw.chunks(2).map(|q| f64::from(q[1])).sum::<f64>() / minority_val_idx.len() as f64;
+        let mean_p1_wei = p_wei.chunks(2).map(|q| f64::from(q[1])).sum::<f64>() / minority_val_idx.len() as f64;
+        assert!(
+            mean_p1_wei > mean_p1_unw + 0.2,
+            "weighted minority prob {mean_p1_wei:.3} should substantially exceed unweighted {mean_p1_unw:.3}"
+        );
+        let (_, _, pa_unw) = f_unw.accuracies();
+        let (_, _, pa_wei) = f_wei.accuracies();
+        assert!(
+            pa_wei[1] > pa_unw[1] + 0.2,
+            "weighted minority recall {:.3} should substantially exceed unweighted {:.3}",
+            pa_wei[1],
+            pa_unw[1]
+        );
+        assert!(f_wei.summary(&weighted, 1.0 / 3.0, 9, &[420, 30])["config"]["forest"]["class_weights"] == true);
+
+        // cross_predict_folds runs cleanly with class_weights: true and computes weights inside each fold
+        let fold_of: Vec<i64> = (0..n).map(|i| ((i / 15) % 3) as i64).collect();
+        let cp =
+            cross_predict_folds(&x, &y, 2, &fold_of, 3, &weighted, 9, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert!(cp.probs.chunks(2).all(|q| q[0].is_finite() && q[1].is_finite() && (q[0] + q[1] - 1.0).abs() < 1e-5));
+        let (_, conf) = cp.confusion(&y, 2);
+        let minority_recall = conf[1][1] as f64 / (conf[1][0] + conf[1][1]) as f64;
+        assert!(minority_recall > 0.7, "cross-validated minority recall {minority_recall:.3}");
     }
 }

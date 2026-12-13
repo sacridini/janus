@@ -38,6 +38,23 @@ pub fn summarize(v: &mut Vec<f64>, how: &str) -> f64 {
     }
 }
 
+/// Builds `zeit_core::texture::Options` from tool parameters, validating fixed quantization bounds when enabled.
+pub fn options_from_params(p: &Params) -> Result<Options, String> {
+    let window_px = (p.int("window").max(3) as usize) | 1;
+    let levels = p.int("levels").clamp(2, 254) as usize;
+    let distance = (p.int("distance").max(1) as usize).min(window_px - 1);
+    let (lo, hi) = if p.bool("fixed_range") {
+        let (lo, hi) = (p.f64("min_value"), p.f64("max_value"));
+        if !(lo.is_finite() && hi.is_finite() && hi > lo) {
+            return Err(format!("ValueError: max_value ({hi}) must be greater than min_value ({lo})"));
+        }
+        (lo, hi)
+    } else {
+        (f64::NAN, f64::NAN)
+    };
+    Ok(Options { window: window_px, levels, distance, lo, hi })
+}
+
 pub(crate) fn run(
     spec: &JobSpec,
     tool: &Tool,
@@ -68,6 +85,7 @@ pub(crate) fn run(
             bytes / (1u64 << 30) as f64
         ));
     }
+    let opts = options_from_params(p)?;
     // each pixel's summary of its dates, read a chunk of rows at a time
     let how = p.str("summary").to_string();
     let mut image = vec![f64::NAN; n];
@@ -89,15 +107,7 @@ pub(crate) fn run(
         r += hh;
         progress(0.3 * r as f64 / h as f64, &format!("reading rows {r}/{h}"));
     }
-    let window_px = (p.int("window").max(3) as usize) | 1;
-    let opts = Options {
-        window: window_px,
-        levels: p.int("levels").clamp(2, 254) as usize,
-        distance: (p.int("distance").max(1) as usize).min(window_px - 1),
-        lo: f64::NAN,
-        hi: f64::NAN,
-    };
-    progress(0.3, &format!("the texture of the {how} in windows of {window_px} px"));
+    progress(0.3, &format!("the texture of the {how} in windows of {} px", opts.window));
     let tex = texture::texture(&image, h, w, &feats, &opts, spec.n_jobs()).map_err(|e| format!("ValueError: {e}"))?;
     drop(image);
     if cancel.load(Ordering::Relaxed) {
@@ -135,5 +145,117 @@ mod tests {
         assert_eq!(summarize(&mut v.clone(), "mean"), 4.0);
         assert!((summarize(&mut v, "std") - (12.5f64).sqrt()).abs() < 1e-12);
         assert!(summarize(&mut vec![f64::NAN], "median").is_nan());
+    }
+
+    #[test]
+    fn options_from_params_handles_auto_and_fixed_ranges() {
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        let auto = Params::with_defaults("texture", &BTreeMap::new()).unwrap();
+        let opts = options_from_params(&auto).unwrap();
+        assert_eq!((opts.window, opts.levels, opts.distance), (7, 32, 1));
+        assert!(opts.lo.is_nan() && opts.hi.is_nan());
+
+        let fixed = Params::with_defaults(
+            "texture",
+            &BTreeMap::from([
+                ("fixed_range".into(), json!(true)),
+                ("min_value".into(), json!(-0.2)),
+                ("max_value".into(), json!(0.8)),
+            ]),
+        )
+        .unwrap();
+        let opts = options_from_params(&fixed).unwrap();
+        assert_eq!((opts.lo, opts.hi), (-0.2, 0.8));
+
+        for (lo, hi) in [(1.0, 1.0), (2.0, 1.0)] {
+            let bad = Params::with_defaults(
+                "texture",
+                &BTreeMap::from([
+                    ("fixed_range".into(), json!(true)),
+                    ("min_value".into(), json!(lo)),
+                    ("max_value".into(), json!(hi)),
+                ]),
+            )
+            .unwrap();
+            let err = options_from_params(&bad).unwrap_err();
+            assert!(err.starts_with("ValueError:"), "{err}");
+        }
+
+        // non-finite bounds (e.g. missing/null when Params constructed manually)
+        let missing = Params(BTreeMap::from([("fixed_range".into(), json!(true)), ("window".into(), json!(7))]));
+        assert!(options_from_params(&missing).unwrap_err().starts_with("ValueError:"));
+    }
+
+    #[test]
+    fn fixed_range_gives_identical_glcm_despite_scene_outliers() {
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        // 11x11 images sharing an identical 5x5 center patch (window=5 around center (5, 5)), differing on the outer ring
+        let (rows, cols) = (11usize, 11usize);
+        let mut img_a = vec![0.1; rows * cols];
+        let mut img_b = vec![-2.0; rows * cols];
+        for r in 0..rows {
+            for c in 0..cols {
+                if (3..=7).contains(&r) && (3..=7).contains(&c) {
+                    let v = 0.2 + 0.1 * ((r + 2 * c) % 5) as f64;
+                    img_a[r * cols + c] = v;
+                    img_b[r * cols + c] = v;
+                } else if (r + c) % 2 == 0 {
+                    img_a[r * cols + c] = 0.95;
+                    img_b[r * cols + c] = 5.0;
+                }
+            }
+        }
+
+        let feats = [
+            Feature::Contrast,
+            Feature::Dissimilarity,
+            Feature::Homogeneity,
+            Feature::Asm,
+            Feature::Energy,
+            Feature::Correlation,
+            Feature::Entropy,
+        ];
+        let p_fixed = Params::with_defaults(
+            "texture",
+            &BTreeMap::from([
+                ("window".into(), json!(5)),
+                ("levels".into(), json!(16)),
+                ("fixed_range".into(), json!(true)),
+                ("min_value".into(), json!(0.0)),
+                ("max_value".into(), json!(1.0)),
+            ]),
+        )
+        .unwrap();
+        let o_fixed = options_from_params(&p_fixed).unwrap();
+        let tex_a = texture::texture(&img_a, rows, cols, &feats, &o_fixed, 1).unwrap();
+        let tex_b = texture::texture(&img_b, rows, cols, &feats, &o_fixed, 1).unwrap();
+        let center = 5 * cols + 5;
+        let n = rows * cols;
+        for (fi, f) in feats.iter().enumerate() {
+            assert_eq!(
+                tex_a[fi * n + center].to_bits(),
+                tex_b[fi * n + center].to_bits(),
+                "fixed range should give bit-identical {} on identical patch",
+                f.name()
+            );
+        }
+
+        let p_auto = Params::with_defaults(
+            "texture",
+            &BTreeMap::from([
+                ("window".into(), json!(5)),
+                ("levels".into(), json!(16)),
+                ("fixed_range".into(), json!(false)),
+            ]),
+        )
+        .unwrap();
+        let o_auto = options_from_params(&p_auto).unwrap();
+        let auto_a = texture::texture(&img_a, rows, cols, &feats, &o_auto, 1).unwrap();
+        let auto_b = texture::texture(&img_b, rows, cols, &feats, &o_auto, 1).unwrap();
+        assert_ne!(auto_a[center], auto_b[center], "auto percentile range should differ when outliers shift range");
     }
 }

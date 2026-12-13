@@ -2503,6 +2503,27 @@
      "help": "How far apart the pixels of a pair are (in each of the four directions)."
     },
     {
+     "id": "fixed_range",
+     "label": "Fixed grey-level range",
+     "type": "bool",
+     "default": false,
+     "help": "Quantize over fixed minimum and maximum values instead of the 2nd and 98th percentiles, so texture features stay comparable across dates and scenes."
+    },
+    {
+     "id": "min_value",
+     "label": "Min value",
+     "type": "float",
+     "default": 0.0,
+     "help": "Lower bound of the grey-level range when Fixed grey-level range is on (values below are clipped)."
+    },
+    {
+     "id": "max_value",
+     "label": "Max value",
+     "type": "float",
+     "default": 1.0,
+     "help": "Upper bound of the grey-level range when Fixed grey-level range is on (values above are clipped; must be greater than Min value)."
+    },
+    {
      "id": "glcm",
      "label": "GLCM properties",
      "type": "bool",

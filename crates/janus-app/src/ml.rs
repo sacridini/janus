@@ -948,6 +948,7 @@ impl State {
             ui.add(egui::Slider::new(&mut self.ml.min_valid, 1.0..=100.0).fixed_decimals(0));
             ui.end_row();
         });
+        ui.checkbox(&mut self.ml.forest.class_weights, "Weigh the classes (rare classes count more)");
         self.forest_extra_ui(ui, info);
         ui.weak("Grown on the CPU, a tree a thread; the same forest whatever the threads.");
         if ui.small_button("ranger's defaults").clicked() {
