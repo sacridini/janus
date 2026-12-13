@@ -2569,6 +2569,15 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   painel que a mostra os pedia de novo, alternando entre os tiles e o overview (e relendo do disco as
   páginas de um arquivo intercalado por pixel). Agora ela só os solta quando nenhuma vista os desenhou
   nos últimos 2 quadros (`TileManager::release_unused`).
+- 1.30.0: STAC ganha autenticação por `BDC_ACCESS_KEY` no Brazil Data Cube, as coleções Amazonia-1 WFI e
+  Landsat GLAD bimestral/anual (`landsat-tsirf-bimonthly-1`, `landsat-tsirf-yearly-1`) e o catálogo
+  Copernicus Data Space (CDSE, Sentinel-2 L2A e Sentinel-1 GRD via S3); o Random Forest ganha pesos
+  balanceados por classe (`class_weights`), e a ferramenta Texture passa a aceitar faixa fixa de níveis
+  de cinza (`fixed_range`, `min_value`/`max_value`) para comparar texturas GLCM entre datas e cenas; a
+  classificação ganha pós-processamento OBIA raster-first sobre segmentos SNIC com suavização Bayesiana
+  de segmentos e rotulagem (Mean, Median, Majority) e amostragem ativa 2D por incerteza, dissimilaridade
+  (DI/AOA) ou confiança soltando pinos no mapa, ligados aos novos kernels do `zeit-core` 3.11.0
+  (`9f7b319`).
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 

@@ -79,11 +79,11 @@ pub mod vrt_file;
 pub mod warp;
 pub mod zonal;
 
-/// The Zeit whose zeit-core is linked (Cargo.toml's revision: 3.8.0, GPL-3.0-or-later, the parts from GPL-2-only code rewritten).
-pub const ZEIT_VERSION: &str = "3.9.0";
+/// The Zeit whose zeit-core is linked (Cargo.toml's revision: 3.11.0, GPL-3.0-or-later, the parts from GPL-2-only code rewritten).
+pub const ZEIT_VERSION: &str = "3.11.0";
 
 /// zeit-core's git revision (Cargo.toml's `rev`), as a run's provenance records it.
-pub const ZEIT_CORE_REV: &str = "65767889de2a94889e21c6f306c5ae346ca044cc";
+pub const ZEIT_CORE_REV: &str = "9f7b3196a12754d1548f54da039ce448197f48f6";
 
 pub use manifest::{CATEGORIES, CLASSIFICATION, DATA_PREPARATION, Manifest, Output, Param, Tool, manifest};
 pub use pixel::{Overlay, Params, PixelInput, PixelResult, run_pixel};

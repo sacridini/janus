@@ -286,7 +286,12 @@ fn grow(
                     wr = (wr - wc).max(0.0);
                     let (nl_cnt, nr_cnt) = (i + 1, m - i - 1);
                     let (a, b) = (vals[i].0, vals[i + 1].0);
-                    if nl_cnt < min_leaf || nr_cnt < min_leaf || !(a < b) || wl <= 0.0 || wr <= 0.0 {
+                    if nl_cnt < min_leaf
+                        || nr_cnt < min_leaf
+                        || a.partial_cmp(&b) != Some(std::cmp::Ordering::Less)
+                        || wl <= 0.0
+                        || wr <= 0.0
+                    {
                         continue;
                     }
                     let gain = sl2 / wl + sr2 / wr - sum2 / wm;

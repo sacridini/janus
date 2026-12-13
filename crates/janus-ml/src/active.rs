@@ -270,7 +270,7 @@ mod tests {
         let (w, h) = (8, 8);
         let mut prob = vec![0.1f32; w * h];
         // Isolated single-pixel spike at (col=1, row=1)
-        prob[1 * w + 1] = 0.99;
+        prob[w + 1] = 0.99;
         // Sustained 3x3 high-confidence core around (5, 5)
         for r in 4..=6 {
             for c in 4..=6 {
