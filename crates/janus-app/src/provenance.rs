@@ -346,6 +346,13 @@ impl State {
                 post.smoothness = f("smoothness").unwrap_or(post.smoothness);
                 post.neigh_fraction = f("neigh_fraction").unwrap_or(post.neigh_fraction);
                 post.min_size = f("min_size").map_or(0, |v| v as usize);
+                post.segments_path = p.extra.get("segments_path").and_then(Value::as_str).map(str::to_string);
+                post.segment_method = p
+                    .extra
+                    .get("segment_method")
+                    .and_then(Value::as_str)
+                    .and_then(janus_ml::post::SegmentMethod::from_name)
+                    .unwrap_or_default();
                 self.ml.aoa = p.extra.get("aoa").and_then(Value::as_bool).unwrap_or(false);
                 self.ml.scope = if p.scope_index == 2 && self.series.roi_rect.is_none() { 0 } else { p.scope_index };
                 self.ml.open = true;

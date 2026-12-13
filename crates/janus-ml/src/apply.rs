@@ -323,6 +323,84 @@ pub fn input_of(
     Ok((sr, keep))
 }
 
+/// Reads segment IDs (`i32`, `< 0` unsegmented) from `path` aligned onto the cube's `window`
+/// `[x0, y0, x1, y1]`, filling non-overlapping pixels and GDAL nodata with `-1`.
+fn read_segments_window(path: &str, info: &CubeInfo, window: [usize; 4]) -> Result<Vec<i32>, String> {
+    let [x0, y0, x1, y1] = window;
+    let (w, h) = (x1 - x0, y1 - y0);
+    let seg_ds = Dataset::open(path).map_err(|e| format!("segments raster ({path}): {e}"))?;
+    let (sw, sh) = seg_ds.raster_size();
+    let band = seg_ds.rasterband(1).map_err(|e| format!("segments raster ({path}): {e}"))?;
+    let nodata = band.no_data_value().filter(|v| v.is_finite());
+    let map_id = |v: i32| if nodata.is_some_and(|nd| f64::from(v) == nd) { -1 } else { v };
+
+    let mut out = vec![-1i32; w * h];
+    if w == 0 || h == 0 {
+        return Ok(out);
+    }
+    match (seg_ds.geo_transform().ok(), info.geo_transform) {
+        (Some(g), Some(s)) => {
+            if s[1] == 0.0 || s[5] == 0.0 {
+                return Err("the series has a degenerate geotransform".into());
+            }
+            let same = |a: f64, b: f64| (a - b).abs() <= 1e-4 * b.abs().max(1e-12);
+            if !same(g[1], s[1]) || !same(g[5], s[5]) || g[2] != 0.0 || g[4] != 0.0 || s[2] != 0.0 || s[4] != 0.0 {
+                return Err(format!(
+                    "segments raster ({path}) is not on the series' grid (its pixels {} x {}, the series' {} x {})",
+                    g[1], g[5], s[1], s[5]
+                ));
+            }
+            let (fx, fy) = ((g[0] - s[0]) / s[1], (g[3] - s[3]) / s[5]);
+            if (fx - fx.round()).abs() > 1e-3 || (fy - fy.round()).abs() > 1e-3 {
+                return Err(format!(
+                    "segments raster ({path}) is offset from the series' grid ({fx:.3}, {fy:.3} pixels)"
+                ));
+            }
+            let (dx, dy) = (fx.round() as i64, fy.round() as i64);
+            let (rx0, ry0) = (x0 as i64 - dx, y0 as i64 - dy);
+            let (ax, ay) = (rx0.max(0), ry0.max(0));
+            let (bx, by) = ((rx0 + w as i64).min(sw as i64), (ry0 + h as i64).min(sh as i64));
+            if bx <= ax || by <= ay {
+                return Ok(out);
+            }
+            let (cw, ch) = ((bx - ax) as usize, (by - ay) as usize);
+            let buf = band
+                .read_as::<i32>((ax as isize, ay as isize), (cw, ch), (cw, ch), None)
+                .map_err(|e| format!("segments raster ({path}): {e}"))?;
+            let data = buf.data();
+            let (ox, oy) = ((ax - rx0) as usize, (ay - ry0) as usize);
+            for r in 0..ch {
+                for c in 0..cw {
+                    out[(oy + r) * w + ox + c] = map_id(data[r * cw + c]);
+                }
+            }
+            Ok(out)
+        }
+        (None, _) if (sw, sh) == (w, h) => {
+            let buf = band
+                .read_as::<i32>((0, 0), (w, h), (w, h), None)
+                .map_err(|e| format!("segments raster ({path}): {e}"))?;
+            for (dst, &v) in out.iter_mut().zip(buf.data()) {
+                *dst = map_id(v);
+            }
+            Ok(out)
+        }
+        (None, None) if (sw, sh) == (info.width, info.height) => {
+            let buf = band
+                .read_as::<i32>((x0 as isize, y0 as isize), (w, h), (w, h), None)
+                .map_err(|e| format!("segments raster ({path}): {e}"))?;
+            for (dst, &v) in out.iter_mut().zip(buf.data()) {
+                *dst = map_id(v);
+            }
+            Ok(out)
+        }
+        (None, _) => Err(format!(
+            "segments raster ({path}) has no geotransform and its size ({sw} x {sh}) does not match the window ({w} x {h})"
+        )),
+        (Some(_), None) => Err("the series has no georeferencing: the segments raster's grid cannot be matched".into()),
+    }
+}
+
 /// Classifies the window; `progress(fraction, message)`, `cancel` stops it between bands of rows ("cancelled").
 pub fn apply(
     spec: &ApplySpec,
@@ -350,9 +428,14 @@ pub fn apply(
     let ln_k = (k as f64).ln();
     let t0 = std::time::Instant::now();
     let mut classified = 0;
-    // post-processing: the whole map's classes, and its probabilities to smooth
-    let mut all_cls = if spec.post.on() { vec![0u8; w * h] } else { vec![] };
-    let mut all_probs = if spec.post.smooth { vec![f32::NAN; w * h * k] } else { vec![] };
+    // post-processing: the whole map's classes, and its probabilities to smooth or aggregate by segment
+    let mut all_cls = if spec.post.on() && !spec.post.smooth && spec.post.segments_path.is_none() {
+        vec![0u8; w * h]
+    } else {
+        vec![]
+    };
+    let mut all_probs =
+        if spec.post.smooth || spec.post.segments_path.is_some() { vec![f32::NAN; w * h * k] } else { vec![] };
     let mut kept = |r: usize, i: usize, c: u8, p: &[f32]| {
         if !all_cls.is_empty() {
             all_cls[r * w + i] = c;
@@ -451,14 +534,27 @@ pub fn apply(
     if spec.post.on() {
         progress(1.0, &format!("post-processing: {}", spec.post.describe()));
         let mut prob = None;
-        if spec.post.smooth {
-            let (c, p) = post::smooth(&all_probs, w, h, k, &spec.post);
+        let mut ent = None;
+        if let Some(seg_path) = spec.post.segments_path.as_deref() {
+            let seg_ids = read_segments_window(seg_path, info, spec.window)?;
+            let (c, p, e) = post::process_segments(&all_probs, &seg_ids, k, &spec.post);
             drop(std::mem::take(&mut all_probs));
             all_cls = c;
             prob = Some(p);
-        }
-        if spec.post.min_size >= 2 {
-            post::sieve(&mut all_cls, w, h, spec.post.min_size);
+            ent = Some(e);
+            if spec.post.min_size >= 2 {
+                post::sieve(&mut all_cls, w, h, spec.post.min_size);
+            }
+        } else {
+            if spec.post.smooth {
+                let (c, p) = post::smooth(&all_probs, w, h, k, &spec.post);
+                drop(std::mem::take(&mut all_probs));
+                all_cls = c;
+                prob = Some(p);
+            }
+            if spec.post.min_size >= 2 {
+                post::sieve(&mut all_cls, w, h, spec.post.min_size);
+            }
         }
         class_ds
             .rasterband(1)
@@ -472,23 +568,115 @@ pub fn apply(
                 .write((0, 0), (w, h), &mut Buffer::new((w, h), p))
                 .map_err(|e| e.to_string())?;
         }
+        if let Some(e) = ent {
+            entropy_ds
+                .rasterband(1)
+                .map_err(|e| e.to_string())?
+                .write((0, 0), (w, h), &mut Buffer::new((w, h), e))
+                .map_err(|e| e.to_string())?;
+        }
     }
     drop((class_ds, prob_ds, entropy_ds));
     let names: Vec<&str> = model.header.classes.iter().map(|c| c.name.as_str()).collect();
     let arch = model.header.arch.name();
     let post_name = if spec.post.on() { format!(" ({})", spec.post.describe()) } else { String::new() };
-    let prob_name = if spec.post.smooth { "Probability of the class (smoothed)" } else { "Probability of the class" };
+    let prob_name = if spec.post.segments_path.is_some() {
+        if spec.post.smooth {
+            "Probability of the class (segment, smoothed)"
+        } else {
+            "Probability of the class (segment)"
+        }
+    } else if spec.post.smooth {
+        "Probability of the class (smoothed)"
+    } else {
+        "Probability of the class"
+    };
+    let ent_name =
+        if spec.post.segments_path.is_some() { "Uncertainty (segment entropy)" } else { "Uncertainty (entropy)" };
     let mut outputs = vec![
         json!({"id": "class", "name": format!("Class{post_name}"), "unit": "class", "colormap": "Paired",
                "classes": names, "class_colors": model.header.classes.iter().map(|c| c.color).collect::<Vec<_>>(),
                "path": path("class").to_string_lossy(), "model": arch}),
         json!({"id": "probability", "name": prob_name, "unit": "probability", "colormap": "Viridis",
                "path": path("probability").to_string_lossy()}),
-        json!({"id": "entropy", "name": "Uncertainty (entropy)", "unit": "entropy", "colormap": "Plasma",
+        json!({"id": "entropy", "name": ent_name, "unit": "entropy", "colormap": "Plasma",
                "path": path("entropy").to_string_lossy()}),
     ];
     if let Some(m) = aoa_maps {
         outputs.extend(m.outputs());
     }
     Ok(Applied { outputs, window: spec.window, classified })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_segments_window_aligns_geotransform_and_nodata() {
+        let dir = std::env::temp_dir().join(format!("janus_apply_seg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("segments.tif");
+
+        // Cube: 10 x 8 pixels of 10 m from (1000, 2000).
+        let info = CubeInfo {
+            width: 10,
+            height: 8,
+            geo_transform: Some([1000.0, 10.0, 0.0, 2000.0, 0.0, -10.0]),
+            ..Default::default()
+        };
+        // Segments raster: 4 x 3 starting at cube pixel (3, 2) -> (1030, 1980).
+        {
+            let drv = DriverManager::get_driver_by_name("GTiff").unwrap();
+            let mut ds = drv.create_with_band_type::<i32, _>(&path, 4, 3, 1).unwrap();
+            ds.set_geo_transform(&[1030.0, 10.0, 0.0, 1980.0, 0.0, -10.0]).unwrap();
+            let mut b = ds.rasterband(1).unwrap();
+            b.set_no_data_value(Some(-1.0)).unwrap();
+            #[rustfmt::skip]
+            let data = vec![
+                10, 11, -1, 12,
+                20, -5, 22, 23,
+                30, 31, 32, 33,
+            ];
+            b.write((0, 0), (4, 3), &mut Buffer::new((4, 3), data)).unwrap();
+        }
+
+        // Subwindow [2, 1, 7, 5] (5 x 4): overlaps cols 3..7 -> local cols 1..5, rows 2..5 -> local rows 1..4.
+        let p = path.to_string_lossy().into_owned();
+        let got = read_segments_window(&p, &info, [2, 1, 7, 5]).unwrap();
+        #[rustfmt::skip]
+        let want = vec![
+            -1, -1, -1, -1, -1,
+            -1, 10, 11, -1, 12,
+            -1, 20, -5, 22, 23,
+            -1, 30, 31, 32, 33,
+        ];
+        assert_eq!(got, want);
+
+        // Non-overlapping window yields all -1.
+        let disjoint = read_segments_window(&p, &info, [0, 0, 2, 2]).unwrap();
+        assert_eq!(disjoint, vec![-1; 4]);
+
+        // Mismatched pixel size is rejected.
+        let wrong_px = CubeInfo { geo_transform: Some([1000.0, 20.0, 0.0, 2000.0, 0.0, -20.0]), ..info.clone() };
+        assert!(read_segments_window(&p, &wrong_px, [0, 0, 4, 3]).is_err());
+
+        // Fallback without geotransform and exact window size (4 x 3).
+        let raw_path = dir.join("segments_raw.tif");
+        {
+            let drv = DriverManager::get_driver_by_name("GTiff").unwrap();
+            let ds = drv.create_with_band_type::<i32, _>(&raw_path, 4, 3, 1).unwrap();
+            let mut b = ds.rasterband(1).unwrap();
+            b.set_no_data_value(Some(-9999.0)).unwrap();
+            let data = vec![0, 1, -9999, 2, 3, 4, 5, 6, 7, 8, 9, -2];
+            b.write((0, 0), (4, 3), &mut Buffer::new((4, 3), data)).unwrap();
+        }
+        let rp = raw_path.to_string_lossy().into_owned();
+        let raw_got = read_segments_window(&rp, &info, [0, 0, 4, 3]).unwrap();
+        assert_eq!(raw_got, vec![0, 1, -1, 2, 3, 4, 5, 6, 7, 8, 9, -2]);
+        assert!(read_segments_window(&rp, &info, [0, 0, 5, 3]).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

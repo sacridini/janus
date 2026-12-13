@@ -4,6 +4,7 @@
 //! model in a file with what applying it needs (`model`), and its application to a window of a series, as a Zeit
 //! run (`apply`).
 
+pub mod active;
 pub mod aoa;
 pub mod apply;
 /// k-means and Ward's clustering, in janus-zeit (its k-means tool's too)

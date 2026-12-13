@@ -14,8 +14,10 @@ use egui::{ComboBox, RichText, Ui};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 use janus_cube::CubeInfo;
 use janus_geo::vectors::Kind;
+use janus_ml::active::{ActiveCriterion, ActiveSpec, sample_raster};
 use janus_ml::forest::ForestHyper;
 use janus_ml::model::shared_device;
+use janus_ml::post::SegmentMethod;
 use janus_ml::presto::{PrestoHyper, PrestoInputs};
 use janus_ml::{Arch, Calendar, Class, Epoch, Header, InputBand, Model, Net, Norm, TrainConfig};
 use serde_json::{Value, json};
@@ -133,6 +135,13 @@ pub struct MlUi {
     pub check: crate::sample_check::SampleCheck,
     /// the spatial folds shown on the map
     pub folds_view: crate::folds_ui::FoldsView,
+    /// active sampling (suggest points from uncertainty / DI / AOA / confidence)
+    pub active_criterion: ActiveCriterion,
+    pub active_n: usize,
+    pub active_window: usize,
+    pub active_min: f64,
+    pub active_outside_aoa: bool,
+    pub active_status: String,
 }
 
 impl Default for MlUi {
@@ -178,6 +187,12 @@ impl Default for MlUi {
             sites: None,
             check: Default::default(),
             folds_view: Default::default(),
+            active_criterion: ActiveCriterion::HighUncertainty,
+            active_n: 20,
+            active_window: 15,
+            active_min: 0.5,
+            active_outside_aoa: false,
+            active_status: String::new(),
         }
     }
 }
@@ -1173,6 +1188,7 @@ impl State {
         });
         let Some((path, header)) = self.ml.model.clone() else {
             ui.weak("Train a model, or open one.");
+            self.ml_active_sampling_ui(ui, info);
             return;
         };
         ui.label(format!(
@@ -1203,7 +1219,7 @@ impl State {
                 }
             },
         );
-        self.ml_post_ui(ui);
+        self.ml_post_ui(ui, info.id);
         let kept = header.applicability.as_ref();
         ui.add_enabled_ui(kept.is_some(), |ui| {
             let aoa = egui::Checkbox::new(&mut self.ml.aoa, "Area of applicability");
@@ -1247,6 +1263,7 @@ impl State {
         } else {
             "Runs in the background; see Tools > Tasks. The class map, its probability and uncertainty open as layers."
         });
+        self.ml_active_sampling_ui(ui, info);
     }
 
     /// The training's curves, then its validation (confusion matrix, accuracies).
@@ -1594,28 +1611,83 @@ impl State {
         }
     }
 
-    /// The class map's post-processing after the model: sits' Bayesian smoothing of the probabilities and a minimum
-    /// mapping unit (Zeit's smooth_probs and mmu_sieve).
-    fn ml_post_ui(&mut self, ui: &mut Ui) {
+    /// The class map's post-processing after the model: sits' Bayesian smoothing of the probabilities,
+    /// raster-first OBIA segment aggregation, and a minimum mapping unit (Zeit's smooth_probs and mmu_sieve).
+    fn ml_post_ui(&mut self, ui: &mut Ui, cube_id: u64) {
+        let seg_layers: Vec<(String, String)> = self
+            .zeit
+            .results
+            .iter()
+            .filter(|r| r.cube == cube_id && !r.path.is_empty() && r.is_segments())
+            .map(|r| (r.path.clone(), r.name.clone()))
+            .collect();
         let post = &mut self.ml.post;
-        ui.checkbox(&mut post.smooth, "Smooth the probabilities (Bayesian)").on_hover_text(
+        if !seg_layers.is_empty() || post.segments_path.is_some() {
+            let selected_seg = match post.segments_path.as_deref() {
+                None => "None (pixel-based)".to_string(),
+                Some(p) => {
+                    seg_layers.iter().find(|(path, _)| path == p).map(|(_, name)| name.clone()).unwrap_or_else(|| {
+                        let stem = std::path::Path::new(p)
+                            .file_stem()
+                            .map_or_else(|| p.to_string(), |s| s.to_string_lossy().into_owned());
+                        if std::path::Path::new(p).exists() { stem } else { format!("{stem} (missing)") }
+                    })
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.label("Segments (OBIA)");
+                ComboBox::from_id_salt("ml obia segments").selected_text(selected_seg).show_ui(ui, |ui| {
+                    if ui.selectable_label(post.segments_path.is_none(), "None (pixel-based)").clicked() {
+                        post.segments_path = None;
+                    }
+                    for (path, name) in &seg_layers {
+                        let selected = post.segments_path.as_deref() == Some(path.as_str());
+                        if ui.selectable_label(selected, name).clicked() {
+                            post.segments_path = Some(path.clone());
+                        }
+                    }
+                });
+            });
+            if post.segments_path.is_some() {
+                ui.horizontal(|ui| {
+                    ui.label("Label method");
+                    ComboBox::from_id_salt("ml seg method").selected_text(post.segment_method.label()).show_ui(
+                        ui,
+                        |ui| {
+                            for m in SegmentMethod::ALL {
+                                ui.selectable_value(&mut post.segment_method, m, m.label());
+                            }
+                        },
+                    );
+                });
+            }
+        }
+        let obia = post.segments_path.is_some();
+        let smooth_label = if obia { "Segment Bayesian smoothing" } else { "Smooth the probabilities (Bayesian)" };
+        let smooth_help = if obia {
+            "Segment-aware Bayesian smoothing (zeit_core::smooth_segments): pulls each pixel's logit towards its \
+             segment's top neighbours before segment aggregation."
+        } else {
             "Bayesian smoothing (Camara et al. 2024, written from the paper; Zeit's smooth_probs): each class's probability is pulled towards \
              its neighbours', the more where they agree; a confident pixel keeps its class, the noise among uncertain \
-             ones goes. The class is then the most probable after smoothing.",
-        );
+             ones goes. The class is then the most probable after smoothing."
+        };
+        ui.checkbox(&mut post.smooth, smooth_label).on_hover_text(smooth_help);
         if post.smooth {
             ui.horizontal(|ui| {
-                ui.label("Window");
-                let mut win = post.window;
-                if ui.add(egui::DragValue::new(&mut win).range(3..=33).speed(0.1).suffix(" px")).changed() {
-                    // odd: on from the even value it passed, the way it went
-                    post.window = if !win.is_multiple_of(2) {
-                        win
-                    } else if win > post.window {
-                        win + 1
-                    } else {
-                        win - 1
-                    };
+                if !obia {
+                    ui.label("Window");
+                    let mut win = post.window;
+                    if ui.add(egui::DragValue::new(&mut win).range(3..=33).speed(0.1).suffix(" px")).changed() {
+                        // odd: on from the even value it passed, the way it went
+                        post.window = if !win.is_multiple_of(2) {
+                            win
+                        } else if win > post.window {
+                            win + 1
+                        } else {
+                            win - 1
+                        };
+                    }
                 }
                 ui.label("Smoothness");
                 ui.add(egui::DragValue::new(&mut post.smoothness).range(1.0..=1000.0).speed(0.5))
@@ -1633,6 +1705,163 @@ impl State {
                  the longest border (Zeit's mmu_sieve); 0: off. 11 Landsat pixels are about 1 ha.",
             );
         });
+    }
+
+    /// Active sampling (suggest points) from existing uncertainty / DI / probability / AOA result rasters.
+    fn ml_active_sampling_ui(&mut self, ui: &mut Ui, info: &CubeInfo) {
+        let avail = active_layers_for(&self.zeit.results, info.id);
+        let for_criterion = |c: ActiveCriterion| match c {
+            ActiveCriterion::HighUncertainty => avail.entropy,
+            ActiveCriterion::HighDissimilarity => avail.di,
+            ActiveCriterion::HighConfidence => avail.probability,
+        };
+        if avail.entropy.is_none() && avail.di.is_none() && avail.probability.is_none() {
+            return;
+        }
+        if for_criterion(self.ml.active_criterion).is_none()
+            && let Some(first) = ActiveCriterion::ALL.into_iter().find(|&c| for_criterion(c).is_some())
+        {
+            self.ml.active_criterion = first;
+            self.ml.active_min = default_active_min(first);
+        }
+        let src_idx = for_criterion(self.ml.active_criterion);
+        let aoa_idx = src_idx.and_then(|i| matching_aoa_for(&self.zeit.results, &self.zeit.results[i]));
+        let src_name = src_idx.map(|i| self.zeit.results[i].name.clone());
+
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("Active sampling (suggest points)")
+            .id_salt("ml active sampling")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Criterion");
+                    let prev = self.ml.active_criterion;
+                    ComboBox::from_id_salt("ml active criterion")
+                        .selected_text(self.ml.active_criterion.label())
+                        .show_ui(ui, |ui| {
+                            for c in ActiveCriterion::ALL {
+                                let has = for_criterion(c).is_some();
+                                if ui
+                                    .add_enabled(
+                                        has,
+                                        egui::Button::selectable(self.ml.active_criterion == c, c.label()),
+                                    )
+                                    .clicked()
+                                {
+                                    self.ml.active_criterion = c;
+                                }
+                            }
+                        });
+                    if self.ml.active_criterion != prev {
+                        self.ml.active_min = default_active_min(self.ml.active_criterion);
+                        self.ml.active_status.clear();
+                    }
+                });
+                if let Some(name) = &src_name {
+                    ui.weak(format!("Layer: {name}"));
+                }
+                let max_min = if self.ml.active_criterion == ActiveCriterion::HighDissimilarity { 1000.0 } else { 1.0 };
+                egui::Grid::new("ml active sampling grid").num_columns(2).show(ui, |ui| {
+                    ui.label("Points");
+                    ui.add(egui::DragValue::new(&mut self.ml.active_n).range(1..=200));
+                    ui.end_row();
+                    ui.label("Spacing (px)");
+                    ui.add(egui::DragValue::new(&mut self.ml.active_window).range(1..=200).suffix(" px"));
+                    ui.end_row();
+                    ui.label("Min score");
+                    ui.add(
+                        egui::DragValue::new(&mut self.ml.active_min).speed(0.02).range(0.0..=max_min).max_decimals(3),
+                    );
+                    ui.end_row();
+                });
+                let has_aoa = aoa_idx.is_some();
+                ui.add_enabled(has_aoa, egui::Checkbox::new(&mut self.ml.active_outside_aoa, "Only outside AOA"))
+                    .on_hover_text(if has_aoa {
+                        "Restrict suggested points to pixels outside the Area of Applicability (AOA = 0)."
+                    } else {
+                        "Run classification with Area of applicability on the same window to enable this filter."
+                    });
+                if ui
+                    .add_enabled(
+                        src_idx.is_some(),
+                        egui::Button::new("Drop suggested pins").min_size(egui::vec2(ui.available_width(), 0.0)),
+                    )
+                    .clicked()
+                    && let Some(idx) = src_idx
+                {
+                    self.drop_active_pins(idx, aoa_idx);
+                }
+                if !self.ml.active_status.is_empty() {
+                    if self.ml.active_status.starts_with("Error:") {
+                        ui.colored_label(crate::theme::error(), &self.ml.active_status);
+                    } else {
+                        ui.weak(&self.ml.active_status);
+                    }
+                }
+            });
+    }
+
+    /// Runs active sampling on result layer `src_idx` and drops non-duplicate pins in cube pixel coordinates.
+    pub(crate) fn drop_active_pins(&mut self, src_idx: usize, aoa_idx: Option<usize>) {
+        if self.map_view_mode() {
+            self.ml.active_status = "Error: Switch back to the series' CRS to drop pins.".into();
+            return;
+        }
+        let Some(src) = self.zeit.results.get(src_idx) else {
+            self.ml.active_status = "Error: Score layer is no longer open.".into();
+            return;
+        };
+        let (src_path, x0, y0) = (src.path.clone(), src.x0, src.y0);
+        let aoa_path = if self.ml.active_outside_aoa {
+            aoa_idx.and_then(|i| self.zeit.results.get(i)).map(|r| r.path.clone())
+        } else {
+            None
+        };
+        let spec = ActiveSpec {
+            criterion: self.ml.active_criterion,
+            n: self.ml.active_n.clamp(1, 200),
+            window: self.ml.active_window.max(1),
+            min_score: self.ml.active_min,
+            max_score: f64::INFINITY,
+            only_outside_aoa: aoa_path.is_some(),
+        };
+        let pts = match sample_raster(
+            std::path::Path::new(&src_path),
+            aoa_path.as_deref().map(std::path::Path::new),
+            &spec,
+        ) {
+            Ok(pts) => pts,
+            Err(e) => {
+                self.ml.active_status = format!("Error: {e}");
+                return;
+            }
+        };
+        if pts.is_empty() {
+            self.ml.active_status = "No pixels matched the criteria".into();
+            return;
+        }
+        let mut added_scores = Vec::new();
+        for pt in pts {
+            let cx = x0 + pt.col;
+            let cy = y0 + pt.row;
+            if self.series.pins.iter().any(|p| p.x == cx && p.y == cy) {
+                continue;
+            }
+            let before = self.series.pins.len();
+            self.add_pin(cx, cy);
+            if self.series.pins.len() > before {
+                added_scores.push(pt.score);
+            }
+        }
+        self.ml.active_status = if added_scores.is_empty() {
+            "All suggested pixels already have pins".into()
+        } else {
+            let min_s = added_scores.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_s = added_scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let n = added_scores.len();
+            let noun = if n == 1 { "pin" } else { "pins" };
+            format!("Added {n} {noun} (score {min_s:.2}-{max_s:.2})")
+        };
     }
 
     /// Applies the model to the scope (a task; its maps open as result layers).
@@ -1684,6 +1913,10 @@ impl State {
                 ("aoa_only", only.into()),
             ] {
                 p.extra.insert(k.into(), v);
+            }
+            if let Some(seg_path) = &post.segments_path {
+                p.extra.insert("segments_path".into(), serde_json::json!(seg_path));
+                p.extra.insert("segment_method".into(), serde_json::json!(post.segment_method.label()));
             }
             p.python_note = "a model applied: its file is the record of the run (no Python)".into();
             self.begin_provenance(&out, p);
@@ -2827,6 +3060,71 @@ fn fit_applicability(
     }
 }
 
+fn default_active_min(c: ActiveCriterion) -> f64 {
+    match c {
+        ActiveCriterion::HighUncertainty | ActiveCriterion::HighDissimilarity => 0.5,
+        ActiveCriterion::HighConfidence => 0.8,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ActiveLayers {
+    pub entropy: Option<usize>,
+    pub di: Option<usize>,
+    pub probability: Option<usize>,
+}
+
+fn is_entropy_layer(r: &crate::zeit::ResultLayer) -> bool {
+    r.unit == "entropy" || r.path.ends_with("_entropy.tif")
+}
+
+fn is_di_layer(r: &crate::zeit::ResultLayer) -> bool {
+    r.unit == "DI" || r.path.ends_with("_di.tif")
+}
+
+fn is_probability_layer(r: &crate::zeit::ResultLayer) -> bool {
+    r.path.ends_with("_probability.tif") || (r.unit == "probability" && r.name.contains("Probability of the class"))
+}
+
+fn is_aoa_layer(r: &crate::zeit::ResultLayer) -> bool {
+    r.path.ends_with("_aoa.tif")
+        || (r.unit == "class"
+            && r.classes.len() == 2
+            && r.classes[0] == "outside the AOA"
+            && r.classes[1] == "inside the AOA")
+}
+
+pub(crate) fn active_layers_for(results: &[crate::zeit::ResultLayer], cube_id: u64) -> ActiveLayers {
+    let latest = |pred: fn(&crate::zeit::ResultLayer) -> bool| -> Option<usize> {
+        results
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, r)| r.cube == cube_id && !r.preview && !r.path.is_empty() && pred(r))
+            .map(|(i, _)| i)
+    };
+    ActiveLayers {
+        entropy: latest(is_entropy_layer),
+        di: latest(is_di_layer),
+        probability: latest(is_probability_layer),
+    }
+}
+
+pub(crate) fn matching_aoa_for(results: &[crate::zeit::ResultLayer], src: &crate::zeit::ResultLayer) -> Option<usize> {
+    let same_win =
+        |a: &crate::zeit::ResultLayer, b: &crate::zeit::ResultLayer| (a.x0, a.y0, a.w, a.h) == (b.x0, b.y0, b.w, b.h);
+    let eligible = |r: &crate::zeit::ResultLayer| {
+        r.cube == src.cube && !r.preview && !r.path.is_empty() && is_aoa_layer(r) && same_win(r, src)
+    };
+    results
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, r)| eligible(r) && !src.run.is_empty() && r.run == src.run)
+        .or_else(|| results.iter().enumerate().rev().find(|(_, r)| eligible(r)))
+        .map(|(i, _)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2857,5 +3155,102 @@ mod tests {
         assert_eq!(ml.pin_class_list, ["Forest", "Water", "Crop"]);
         assert_eq!(ml.class_color(1, "Water"), class_color(1));
         assert_eq!(ml.class_colors_of(&["Crop".into(), "Pasture".into()]), [class_color(0), class_color(1)]);
+    }
+
+    #[test]
+    fn active_layers_match_latest_and_aoa_window() {
+        use crate::zeit::ResultLayer;
+
+        let make = |cube: u64, run: &str, name: &str, path: &str, unit: &str, win: [usize; 4], preview: bool| {
+            let mut r = ResultLayer::for_test(vec![], win[2], win[3], unit.into());
+            r.cube = cube;
+            r.run = run.into();
+            r.name = name.into();
+            r.path = path.into();
+            r.x0 = win[0];
+            r.y0 = win[1];
+            r.preview = preview;
+            r
+        };
+
+        let mut aoa_old =
+            make(1, "run1", "Area of applicability", "/tmp/run1/rf_aoa.tif", "class", [0, 0, 10, 10], false);
+        aoa_old.classes = vec!["outside the AOA".into(), "inside the AOA".into()];
+        let mut aoa_new =
+            make(1, "run3", "Area of applicability", "/tmp/run3/rf_aoa.tif", "class", [2, 2, 6, 6], false);
+        aoa_new.classes = vec!["outside the AOA".into(), "inside the AOA".into()];
+
+        let results = vec![
+            make(
+                1,
+                "run1",
+                "Random Forest: Uncertainty (entropy)",
+                "/tmp/run1/rf_entropy.tif",
+                "entropy",
+                [0, 0, 10, 10],
+                false,
+            ),
+            aoa_old,
+            // Preview or other cube should be ignored; non-ML probability (iMAD) should not match
+            make(
+                1,
+                "run2",
+                "iMAD: Probability of no change",
+                "/tmp/run2/imad_p_nochange.tif",
+                "probability",
+                [0, 0, 10, 10],
+                false,
+            ),
+            make(
+                1,
+                "run_prev",
+                "Preview: Uncertainty (entropy)",
+                "/tmp/prev/rf_entropy.tif",
+                "entropy",
+                [0, 0, 10, 10],
+                true,
+            ),
+            make(2, "other", "Uncertainty (entropy)", "/tmp/other/rf_entropy.tif", "entropy", [0, 0, 10, 10], false),
+            // Newer run on subwindow [2, 2, 6, 6]
+            make(
+                1,
+                "run3",
+                "Random Forest: Uncertainty (entropy)",
+                "/tmp/run3/rf_entropy.tif",
+                "entropy",
+                [2, 2, 6, 6],
+                false,
+            ),
+            make(
+                1,
+                "run3",
+                "Random Forest: Probability of the class",
+                "/tmp/run3/rf_probability.tif",
+                "probability",
+                [2, 2, 6, 6],
+                false,
+            ),
+            make(1, "run3", "Random Forest: Dissimilarity index", "/tmp/run3/rf_di.tif", "DI", [2, 2, 6, 6], false),
+            aoa_new,
+        ];
+
+        let avail = active_layers_for(&results, 1);
+        assert_eq!(avail.entropy, Some(5));
+        assert_eq!(avail.probability, Some(6));
+        assert_eq!(avail.di, Some(7));
+        assert_eq!(matching_aoa_for(&results, &results[5]), Some(8));
+        assert_eq!(matching_aoa_for(&results, &results[0]), Some(1));
+
+        // Window mismatch for AOA yields None
+        let orphan = make(
+            1,
+            "run4",
+            "Random Forest: Uncertainty (entropy)",
+            "/tmp/run4/rf_entropy.tif",
+            "entropy",
+            [1, 1, 5, 5],
+            false,
+        );
+        assert_eq!(matching_aoa_for(&results, &orphan), None);
     }
 }
