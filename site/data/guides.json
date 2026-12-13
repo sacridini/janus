@@ -313,7 +313,7 @@
     "label": "Landsat, every date",
     "summary": "TempCNN, L-TAE and U-TAE trained on MapBiomas samples: a land cover map with its probability and uncertainty, smoothed, and where the model can be trusted.",
     "track": "classify",
-    "minutes": 14,
+    "minutes": 15,
     "data": null,
     "learn": [
       "The networks",

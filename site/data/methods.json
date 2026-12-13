@@ -266,7 +266,7 @@
   {
     "id": "post-processing",
     "name": "Post-processing",
-    "summary": "A classification cleaned: one-year flickers removed, a majority filter and a minimum mapping unit; models' probabilities smoothed by Bayesian smoothing (Camara et al. 2024).",
+    "summary": "A classification cleaned: one-year flickers removed, a majority filter and a minimum mapping unit; models' probabilities smoothed by pixel or OBIA segment Bayesian smoothing (Camara et al. 2024) and aggregated over SNIC segments.",
     "requires": "classes",
     "group": "classify",
     "cadence": [
@@ -339,7 +339,7 @@
   {
     "id": "snic",
     "name": "SNIC",
-    "summary": "Segments of alike series, their mean series as a layer and their polygons as a vector layer.",
+    "summary": "Segments of alike series, their mean series as a layer, their polygons as a vector layer, and a segment-labels raster for OBIA classification post-processing.",
     "requires": "segmentation",
     "group": "classify",
     "cadence": [
@@ -368,7 +368,7 @@
   {
     "id": "texture",
     "name": "Texture",
-    "summary": "The grain of a landscape in a moving window: the GLCM's properties and window statistics of a temporal summary of the series, one map per feature, as inputs for a classifier.",
+    "summary": "The grain of a landscape in a moving window: the GLCM's properties (quantized over the 2nd–98th percentiles or a fixed grey-level range) and window statistics of a temporal summary of the series, one map per feature, as inputs for a classifier.",
     "requires": "any series, whole-image runs only",
     "group": "spatial",
     "cadence": [

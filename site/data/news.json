@@ -1,5 +1,83 @@
 [
   {
+    "tag": "v1.30.0",
+    "version": "1.30.0",
+    "date": "2026-12-13",
+    "blocks": [
+      {
+        "ul": [
+          "STAC BDC authentication (BDC_ACCESS_KEY) and new BDC collections (Amazonia-1 WFI, Landsat GLAD bimonthly/yearly), plus Copernicus Data Space (CDSE) catalog with EODATA S3 access",
+          "Balanced class weights in Random Forest and fixed grey-level range (min/max) in GLCM texture",
+          "Raster-first OBIA segment Bayesian smoothing and labeling (Mean, Median, Majority) over SNIC segments, and 2D spatial NMS active sampling (uncertainty, DI, outside AOA, high confidence) dropping pins directly in the ML workflow (zeit-core 3.11.0)"
+        ]
+      }
+    ]
+  },
+  {
+    "tag": "v1.29.6",
+    "version": "1.29.6",
+    "date": "2026-12-10",
+    "blocks": [
+      {
+        "p": "A map panel no longer flickers: a layer covered on the main map let its detail tiles go every frame while a map panel showing it asked for them again (its tiles and its overview in turn, its file's pages read again from disk); its tiles now go only once no view drew them for 2 frames"
+      }
+    ]
+  },
+  {
+    "tag": "v1.29.5",
+    "version": "1.29.5",
+    "date": "2026-12-10",
+    "blocks": [
+      {
+        "p": "Basemap tiles the server does not have show the coarser level again: a missing tile (204/404, all transparent) is not drawn, so the coarse stand-in under it shows, as before 1.29.3 (its transparent pixels hid it and left a hole); with the pixels in register of 1.29.3 and the 8-bit rasters in half the GPU memory of 1.29.4, neither of which was published"
+      }
+    ]
+  },
+  {
+    "tag": "v1.29.4",
+    "version": "1.29.4",
+    "date": "2026-12-10",
+    "blocks": [
+      {
+        "ul": [
+          "8-bit rasters in half the GPU memory: a Byte or Int8 series without scale, offset or computed values goes to the GPU as 16-bit floats, its overview and its detail tiles (exact: integers to 2048 and NaN), checked on the first date and made again in 32 bits if a later date does not fit",
+          "the tiles' budget holds twice the 8-bit tiles",
+          "a 21-date Byte file took ~375 MB less GPU memory with pixel-identical maps"
+        ]
+      }
+    ]
+  },
+  {
+    "tag": "v1.29.3",
+    "version": "1.29.3",
+    "date": "2026-12-10",
+    "blocks": [
+      {
+        "p": "Pixels in register when zoomed in: an overview and the detail tiles over it (and a composite's images, a basemap's or web layer's coarse stand-ins) are a stack in which each place shows only the topmost image covering it, so a tile's nodata or transparent pixels no longer show the coarser image of another pixel grid under them (notches at every edge of the data), straight or reprojected, in the map, the other layers, the map panels and composites; a translucent or blended layer is blended once everywhere, and reprojected ones get their detail too"
+      }
+    ]
+  },
+  {
+    "tag": "v1.29.2",
+    "version": "1.29.2",
+    "date": "2026-12-08",
+    "blocks": [
+      {
+        "p": "Categorized colours every value: each distinct value of the column has a colour of its own (the palette repeats), with no grey Other class past the first 63 (a layer of 5,572 municipalities by code coloured only 63 of them); the Style window lists the first 63 classes and the no-value row"
+      }
+    ]
+  },
+  {
+    "tag": "v1.29.1",
+    "version": "1.29.1",
+    "date": "2026-12-08",
+    "blocks": [
+      {
+        "p": "Filled polygons in seconds: the fill is tessellated by lyon (even-odd) instead of earcut, whose bridging of holes grew with the square of their number (Ecoregions2017 took ~85 s to fill, now ~2 s on top of the outlines), with no stray straight lines across the map, and Style... shows \"Filling the polygons...\" while it is built; Update installs by itself: Update and Download and install download the new version and run its installer (Janus closes, saving the session, and opens again), with no Install now click in between"
+      }
+    ]
+  },
+  {
     "tag": "v1.29.0",
     "version": "1.29.0",
     "date": "2026-12-07",

@@ -141,6 +141,7 @@
         </table>
       </div>
       <p>The quality band leaves this series with few clear dates in the rainy season: at the default of 50%, only one of the 1250 samples is kept, and the window says so. The guide lowers <span class="ui">Min dates with a value</span> to 10%.</p>
+      <p>The same window also fits a <strong>Random Forest</strong>: ticking <span class="ui">Weigh the classes</span> gives each class a weight inverse to its share of the training samples (matching the neural networks), so rare classes count more in Gini splits and leaf probabilities.</p>
     </section>
 
     <section id="train">
@@ -236,6 +237,8 @@
         </table>
       </div>
       <p>The defaults are those of the paper. With smoothing on, the probability layer is the smoothed one (<em>Probability of the class (smoothed)</em>); the uncertainty stays the network's own. The class map's name and the run's log say what was done. The smoothing is computed in bands of rows that overlap by half a window, which gives what the whole map at once would, without holding it in memory.</p>
+      <h3>Segments (OBIA)</h3>
+      <p>When a <a href="snic.html">SNIC</a> segment-label layer exists for the series, pick it under <span class="ui">Segments (OBIA)</span> above <span class="ui">Apply</span> to aggregate per-pixel probabilities per segment instead of classifying pixel by pixel. Choose the segment labeling method (<span class="ui">Mean</span>, <span class="ui">Median</span> or <span class="ui">Majority</span>), and optionally tick <span class="ui">Segment Bayesian smoothing</span> (using <span class="ui">Smoothness</span> and <span class="ui">Neighbours</span>) to shrink each pixel&rsquo;s logits toward its segment&rsquo;s top fraction before labeling and computing segment entropy.</p>
       <h3>A map you already have</h3>
       <p><span class="ui">Tools → Classification &amp; pattern recognition → Post-processing (classes)</span> cleans any categorical layer, one map or a map per date (a land cover series, a class map from another program), in three steps, each of which can be turned off:</p>
       <div class="tbl-wrap">
@@ -280,6 +283,8 @@
         <p class="h">Which models</p>
         <p>Only TempCNN and L-TAE models trained by this version of Janus or later keep their samples. Older models, Presto's classifiers and U-TAE keep none; for them the tick is disabled, and its tooltip says why.</p>
       </div>
+      <h3>Active sampling (suggest points)</h3>
+      <p>Once a classification (or AOA) has been run, open <span class="ui">Active sampling (suggest points)</span> below <span class="ui">Apply</span> to turn those maps into candidate pins. Pick a <span class="ui">Criterion</span> (<span class="ui">High uncertainty</span>, <span class="ui">High dissimilarity (DI)</span> or <span class="ui">High confidence</span>), set <span class="ui">Points</span>, <span class="ui">Spacing (px)</span> and <span class="ui">Min score</span> (plus <span class="ui">Only outside AOA</span> when a matching AOA layer exists), and click <span class="ui">Drop suggested pins</span> to place spaced, deduplicated pins directly on the map ready for inspection, labeling and retraining.</p>
     </section>
 
     <section id="next">
