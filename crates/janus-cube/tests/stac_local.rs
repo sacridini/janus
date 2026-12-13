@@ -107,7 +107,15 @@ fn a_local_series() {
     assert_eq!(choices.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["red", "nir", "scl"]);
     // the area: across 60 W, from the zone 20 tile into the zone 21 one
     let bbox = [-60.02, -9.9640, -59.99, -9.9555];
-    let spec = BuildSpec { items, bands: choices, bbox, res: None, dir: dir.join("series"), planetary: false };
+    let spec = BuildSpec {
+        items,
+        bands: choices,
+        bbox,
+        res: None,
+        dir: dir.join("series"),
+        planetary: false,
+        ..Default::default()
+    };
     let built = build(&spec, &|_, _| {}, &AtomicBool::new(false)).expect("build");
     assert_eq!(built.files.len(), 2);
     assert_eq!(built.grid.crs, "EPSG:32720");

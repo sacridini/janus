@@ -167,6 +167,10 @@ pub struct Settings {
     pub chip_combo: String,
     /// the status bar's coordinates (coord_menu.rs)
     pub coord_format: CoordFormat,
+    /// STAC catalog credentials (empty: fall back to environment variables)
+    pub bdc_access_key: String,
+    pub cdse_access_key: String,
+    pub cdse_secret_key: String,
 }
 
 impl Settings {
@@ -224,6 +228,9 @@ impl Default for Settings {
             hr_offline: false,
             chip_combo: "map".into(),
             coord_format: CoordFormat::Auto,
+            bdc_access_key: String::new(),
+            cdse_access_key: String::new(),
+            cdse_secret_key: String::new(),
         }
     }
 }
@@ -331,6 +338,9 @@ pub fn parse(text: &str) -> (Settings, BasemapSetting) {
             ("janus", "HighResOffline") => s.hr_offline = int() == Some(1),
             ("janus", "ChipCombo") => s.chip_combo = v.trim().to_string(),
             ("janus", "CoordFormat") => s.coord_format = CoordFormat::from_key(v),
+            ("janus", "BdcAccessKey") => s.bdc_access_key = v.trim().to_string(),
+            ("janus", "CdseAccessKey") => s.cdse_access_key = v.trim().to_string(),
+            ("janus", "CdseSecretKey") => s.cdse_secret_key = v.trim().to_string(),
             ("janus", "Style") => {
                 if let Some((name, style)) = v.split_once('\t') {
                     s.styles.push((name.to_string(), style.to_string()));
@@ -435,6 +445,15 @@ pub fn to_ini(s: &Settings, b: &crate::basemap::BasemapUi) -> String {
         s.chip_combo
     );
     out += &format!("CoordFormat={}\n", s.coord_format.key());
+    if !s.bdc_access_key.trim().is_empty() {
+        out += &format!("BdcAccessKey={}\n", s.bdc_access_key.trim());
+    }
+    if !s.cdse_access_key.trim().is_empty() {
+        out += &format!("CdseAccessKey={}\n", s.cdse_access_key.trim());
+    }
+    if !s.cdse_secret_key.trim().is_empty() {
+        out += &format!("CdseSecretKey={}\n", s.cdse_secret_key.trim());
+    }
     for (name, style) in &s.styles {
         out += &format!("Style={name}\t{style}\n");
     }
@@ -1309,5 +1328,28 @@ mod tests {
         // out of range values are brought in
         let (c, _) = parse("[Janus][Settings]\nHighResChipM=5\nHighResWindow=99\nHighResMonths=70000\n");
         assert_eq!((c.hr_chip_m, c.hr_window, c.hr_months), (60, 20, 0xfff));
+    }
+
+    #[test]
+    fn stac_credentials_round_trip() {
+        let bm = crate::basemap::BasemapUi::default();
+        let empty = to_ini(&Settings::default(), &bm);
+        assert!(!empty.contains("BdcAccessKey="));
+        assert!(!empty.contains("CdseAccessKey="));
+        assert!(!empty.contains("CdseSecretKey="));
+        let set = Settings {
+            bdc_access_key: " bdc-tok ".into(),
+            cdse_access_key: "cdse-key".into(),
+            cdse_secret_key: "cdse-sec".into(),
+            ..Settings::default()
+        };
+        let text = to_ini(&set, &bm);
+        assert!(text.contains("BdcAccessKey=bdc-tok\n"));
+        assert!(text.contains("CdseAccessKey=cdse-key\n"));
+        assert!(text.contains("CdseSecretKey=cdse-sec\n"));
+        let (back, _) = parse(&text);
+        assert_eq!(back.bdc_access_key, "bdc-tok");
+        assert_eq!(back.cdse_access_key, "cdse-key");
+        assert_eq!(back.cdse_secret_key, "cdse-sec");
     }
 }

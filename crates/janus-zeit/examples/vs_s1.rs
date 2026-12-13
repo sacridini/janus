@@ -53,8 +53,15 @@ fn main() {
     let choices = stac::band_choices(&items);
     let bands: Vec<_> = ["vv", "vh"].iter().filter_map(|k| choices.iter().find(|c| c.key == *k).cloned()).collect();
     let kept: Vec<stac::Item> = groups.iter().flat_map(|g| g.items.iter().map(|&i| items[i].clone())).collect();
-    let spec =
-        BuildSpec { items: kept, bands, bbox: search.bbox, res: Some(10.0), dir: out.join("vrt"), planetary: true };
+    let spec = BuildSpec {
+        items: kept,
+        bands,
+        bbox: search.bbox,
+        res: Some(10.0),
+        dir: out.join("vrt"),
+        planetary: true,
+        ..Default::default()
+    };
     let built = stac_vrt::build(&spec, &|_, _| {}, &none).unwrap_or_else(|e| fail(e));
     let build_s = t1.elapsed().as_secs_f64();
     // VV in dB, every date read whole on the threads

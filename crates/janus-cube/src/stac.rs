@@ -31,7 +31,7 @@ pub struct Catalog {
 }
 
 /// The catalogs listed (a custom URL is typed in the window).
-pub const CATALOGS: [Catalog; 3] = [
+pub const CATALOGS: [Catalog; 4] = [
     Catalog {
         id: "earth-search",
         name: "Earth Search (Element 84, AWS)",
@@ -95,7 +95,8 @@ pub const CATALOGS: [Catalog; 3] = [
         name: "Brazil Data Cube (INPE)",
         url: "https://data.inpe.br/bdc/stac/v1",
         help: "INPE's catalog: data cubes of Brazil, composites of 16 days on a regular grid (and the scenes they \
-               are made of), read without an account.",
+               are made of), and GLAD-grid Landsat composites. A personal token (BDC_ACCESS_KEY, from \
+               https://data.inpe.br/big/keyring) is supported and will be required from 2027-01-04.",
         collections: &[
             Collection {
                 id: "S2-16D-2",
@@ -117,6 +118,45 @@ pub const CATALOGS: [Catalog; 3] = [
                 help: "CBERS-4 WFI surface reflectance, 64 m, the best observation of every 16 days, with NDVI and \
                        EVI",
             },
+            Collection {
+                id: "AMZ1-WFI-L4-SR-1",
+                name: "Amazonia-1 WFI (scenes)",
+                bands: &["BAND1", "BAND2", "BAND3", "BAND4", "CMASK"],
+                help: "Amazonia-1 WFI surface reflectance, 64 m (2024 on); CMASK masks clouds",
+            },
+            Collection {
+                id: "landsat-tsirf-bimonthly-1",
+                name: "Landsat, bimonthly (GLAD)",
+                bands: &["blue", "green", "red", "nir", "swir1", "swir2", "thermal"],
+                help: "Landsat surface reflectance bimonthly composites on the GLAD grid, 30 m (1997 to 2024)",
+            },
+            Collection {
+                id: "landsat-tsirf-yearly-1",
+                name: "Landsat, yearly (GLAD)",
+                bands: &["blue", "green", "red", "nir", "swir1", "swir2", "thermal"],
+                help: "Landsat surface reflectance yearly composites on the GLAD grid, 30 m (1997 to 2024)",
+            },
+        ],
+    },
+    Catalog {
+        id: "cdse",
+        name: "Copernicus Data Space (CDSE)",
+        url: "https://stac.dataspace.copernicus.eu/v1",
+        help: "ESA's Copernicus catalog: Sentinel-2 and Sentinel-1 on EODATA S3. Searching is public; reading images \
+               uses free CDSE S3 credentials.",
+        collections: &[
+            Collection {
+                id: "sentinel-2-l2a",
+                name: "Sentinel-2 L2A",
+                bands: &["B02_10m", "B03_10m", "B04_10m", "B08_10m", "B11_20m", "B12_20m", "SCL_20m"],
+                help: "Surface reflectance, 10 to 60 m, every 5 days (2015 on); SCL_20m masks clouds",
+            },
+            Collection {
+                id: "sentinel-1-grd",
+                name: "Sentinel-1 GRD (radar)",
+                bands: &["vv", "vh"],
+                help: "C-band SAR Ground Range Detected backscatter in VV and VH, 10 m (2014 on); keep one orbit",
+            },
         ],
     },
 ];
@@ -124,6 +164,69 @@ pub const CATALOGS: [Catalog; 3] = [
 /// Planetary Computer's API (its assets need its tokens).
 pub fn is_planetary(url: &str) -> bool {
     url.contains("planetarycomputer.microsoft.com")
+}
+
+/// Brazil Data Cube (INPE).
+pub fn is_bdc(url: &str) -> bool {
+    url.contains("data.inpe.br/bdc")
+}
+
+/// Copernicus Data Space Ecosystem (CDSE).
+pub fn is_cdse(url: &str) -> bool {
+    url.contains("dataspace.copernicus.eu")
+}
+
+pub const BDC_TOKEN_URL: &str = "https://data.inpe.br/big/keyring";
+/// 2027-01-04T03:00:00Z (2027-01-04T00:00:00-03:00): when BDC begins requiring `BDC_ACCESS_KEY`.
+pub const BDC_TOKEN_REQUIRED_UNIX: f64 = 1799031600.0;
+
+pub fn bdc_token_required(now_unix: f64) -> bool {
+    now_unix >= BDC_TOKEN_REQUIRED_UNIX
+}
+
+pub fn bdc_token_required_now() -> bool {
+    bdc_token_required(now())
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Resolves the BDC personal token from an explicit override or `BDC_ACCESS_KEY`.
+pub fn resolve_bdc_token(override_token: Option<&str>) -> Option<String> {
+    if let Some(t) = override_token.map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(t.to_string());
+    }
+    non_empty_env("BDC_ACCESS_KEY")
+}
+
+/// Appends `?access_token=<t>` (or `&access_token=<t>`) if `token` is non-empty and not already present.
+pub fn append_bdc_token(href: &str, token: Option<&str>) -> String {
+    let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) else {
+        return href.to_string();
+    };
+    if href.contains("access_token=") {
+        return href.to_string();
+    }
+    let sep = if href.contains('?') { '&' } else { '?' };
+    format!("{href}{sep}access_token={t}")
+}
+
+/// Resolves CDSE EODATA S3 credentials from explicit overrides, `CDSE_*`, or `AWS_*` environment variables.
+pub fn resolve_cdse_s3_keys(access_override: Option<&str>, secret_override: Option<&str>) -> Option<(String, String)> {
+    let access = access_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| non_empty_env("CDSE_ACCESS_KEY_ID"))
+        .or_else(|| non_empty_env("AWS_ACCESS_KEY_ID"))?;
+    let secret = secret_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| non_empty_env("CDSE_SECRET_ACCESS_KEY"))
+        .or_else(|| non_empty_env("AWS_SECRET_ACCESS_KEY"))?;
+    Some((access, secret))
 }
 
 /// One asset of an item: a file, and what STAC says of its band.
@@ -142,18 +245,24 @@ pub struct Asset {
     /// GDAL's name of its data type (from raster:bands)
     pub data_type: Option<String>,
     pub resolution: Option<f64>,
-    /// its grid when it has one of its own (proj:shape as rows, columns; proj:transform as GDAL's geotransform)
+    /// its CRS and grid when it has one of its own (proj:code/epsg/wkt2; proj:shape as rows, columns; proj:transform
+    /// as GDAL's geotransform)
+    pub crs: Option<String>,
     pub shape: Option<[usize; 2]>,
     pub gt: Option<[f64; 6]>,
 }
 
 impl Asset {
-    /// A raster of one band (a cloud-optimized GeoTIFF, by its type or its name): what can be a band of a series.
+    /// A raster of one band (a GeoTIFF or JPEG 2000, by its type or its name): what can be a band of a series.
     pub fn is_band(&self) -> bool {
         let href = self.href.split('?').next().unwrap_or("").to_ascii_lowercase();
-        let tiff = self.media.contains("tiff") || href.ends_with(".tif") || href.ends_with(".tiff");
+        let raster = self.media.contains("tiff")
+            || self.media.contains("jp2")
+            || href.ends_with(".tif")
+            || href.ends_with(".tiff")
+            || href.ends_with(".jp2");
         let skip = ["thumbnail", "overview", "visual", "metadata"];
-        tiff && self.bands <= 1 && !self.roles.iter().any(|r| skip.contains(&r.as_str()))
+        raster && self.bands <= 1 && !self.roles.iter().any(|r| skip.contains(&r.as_str()))
     }
 }
 
@@ -259,6 +368,30 @@ pub fn parse_time(s: &str) -> Option<f64> {
     Some(t)
 }
 
+/// Extracts a GLAD tile identifier (`DDD[EW]_DD[NS]`, e.g. `060W_10S`) from an item id.
+fn glad_tile_in(id: &str) -> Option<&str> {
+    let b = id.as_bytes();
+    for i in 0..=b.len().saturating_sub(8) {
+        let w = &b[i..i + 8];
+        let left_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+        let right_ok = i + 8 == b.len() || !b[i + 8].is_ascii_alphanumeric();
+        if left_ok
+            && right_ok
+            && w[0].is_ascii_digit()
+            && w[1].is_ascii_digit()
+            && w[2].is_ascii_digit()
+            && matches!(w[3], b'E' | b'W')
+            && w[4] == b'_'
+            && w[5].is_ascii_digit()
+            && w[6].is_ascii_digit()
+            && matches!(w[7], b'N' | b'S')
+        {
+            return std::str::from_utf8(w).ok();
+        }
+    }
+    None
+}
+
 /// An item of a search's answer.
 pub fn parse_item(f: &Value) -> Option<Item> {
     let p = f.get("properties")?;
@@ -268,14 +401,16 @@ pub fn parse_item(f: &Value) -> Option<Item> {
         .or_else(|| p.get("start_datetime").and_then(Value::as_str))
         .and_then(parse_time)?;
     let s = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+    let id_str = f.get("id").and_then(Value::as_str).unwrap_or("");
     let tile = s("grid:code")
         .or_else(|| s("s2:mgrs_tile"))
         .or_else(|| p.get("bdc:tiles").and_then(|t| t.get(0)).and_then(Value::as_str).map(str::to_string))
         .or_else(|| Some(format!("{}{}", s("landsat:wrs_path")?, s("landsat:wrs_row")?)))
         .or_else(|| s("tileId"))
-        .unwrap_or_else(|| f.get("id").and_then(Value::as_str).unwrap_or("").to_string());
+        .or_else(|| glad_tile_in(id_str).map(str::to_string))
+        .unwrap_or_else(|| id_str.to_string());
     let mut item = Item {
-        id: f.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+        id: id_str.to_string(),
         collection: f.get("collection").and_then(Value::as_str).unwrap_or("").to_string(),
         time,
         cloud: p.get("eo:cloud_cover").and_then(Value::as_f64),
@@ -307,6 +442,11 @@ pub fn parse_item(f: &Value) -> Option<Item> {
         let eo0 = eo.and_then(|b| b.first());
         let rb0 = rb.and_then(|b| b.first());
         let f64_of = |o: Option<&Value>, k: &str| o.and_then(|o| o.get(k)).and_then(Value::as_f64);
+        let nodata_of = |v: Option<&Value>| {
+            v.and_then(|n| {
+                n.as_f64().or_else(|| n.as_str().and_then(|s| if s == "nan" { Some(f64::NAN) } else { None }))
+            })
+        };
         let wl = f64_of(eo0, "center_wavelength").or_else(|| f64_of(eo0, "eo:center_wavelength")).filter(|w| *w > 0.0);
         let mut asset = Asset {
             href: href.to_string(),
@@ -323,13 +463,16 @@ pub fn parse_item(f: &Value) -> Option<Item> {
                 .map(str::to_string),
             // micrometres in STAC
             wavelength_nm: wl.map(|w| if w < 30.0 { w * 1000.0 } else { w }),
-            scale: f64_of(rb0, "scale"),
-            offset: f64_of(rb0, "offset"),
-            nodata: rb0.and_then(|b| b.get("nodata")).and_then(|n| {
-                n.as_f64().or_else(|| n.as_str().and_then(|s| if s == "nan" { Some(f64::NAN) } else { None }))
-            }),
-            data_type: rb0.and_then(|b| b.get("data_type")).and_then(Value::as_str).and_then(gdal_type),
+            scale: f64_of(rb0, "scale").or_else(|| a.get("raster:scale").and_then(Value::as_f64)),
+            offset: f64_of(rb0, "offset").or_else(|| a.get("raster:offset").and_then(Value::as_f64)),
+            nodata: nodata_of(rb0.and_then(|b| b.get("nodata"))).or_else(|| nodata_of(a.get("nodata"))),
+            data_type: rb0
+                .and_then(|b| b.get("data_type"))
+                .or_else(|| a.get("data_type"))
+                .and_then(Value::as_str)
+                .and_then(gdal_type),
             resolution: f64_of(rb0, "spatial_resolution").or_else(|| a.get("gsd").and_then(Value::as_f64)),
+            crs: crs(a),
             shape: a.get("proj:shape").and_then(shape),
             gt: a.get("proj:transform").and_then(geotransform),
         };
@@ -470,12 +613,16 @@ pub struct BandChoice {
 
 /// A quality band recognised by its key: Sentinel-2's scene classification, Landsat C2's QA_PIXEL.
 pub fn quality_rule(key: &str) -> QaRule {
-    match key.to_ascii_lowercase().as_str() {
-        "scl" => QaRule::Scl,
-        "qa_pixel" => QaRule::LandsatC2,
+    let k = key.to_ascii_lowercase();
+    if k == "scl" || k.starts_with("scl_") {
+        QaRule::Scl
+    } else if k == "qa_pixel" {
+        QaRule::LandsatC2
+    } else if k == "fmask" {
         // HLS's: bits, not Fmask's codes
-        "fmask" => QaRule::HlsFmask,
-        _ => QaRule::None,
+        QaRule::HlsFmask
+    } else {
+        QaRule::None
     }
 }
 
@@ -493,9 +640,9 @@ fn role_label(common: &str) -> Option<&'static str> {
         "nir08" => "NIR (narrow)",
         "nir09" => "Water vapour",
         "cirrus" => "Cirrus",
-        "swir16" => "SWIR 1",
-        "swir22" => "SWIR 2",
-        "lwir" | "lwir11" => "Thermal",
+        "swir16" | "swir1" => "SWIR 1",
+        "swir22" | "swir2" => "SWIR 2",
+        "lwir" | "lwir11" | "thermal" => "Thermal",
         "lwir12" => "Thermal 2",
         _ => return None,
     })
@@ -680,7 +827,7 @@ struct Sas {
 static SAS: Mutex<Vec<Sas>> = Mutex::new(Vec::new());
 static RENEWER: OnceLock<()> = OnceLock::new();
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
@@ -745,10 +892,39 @@ pub fn sign_planetary(collection: &str, account: &str, container: &str) -> Resul
 /// The metadata item of a VRT that names what to sign before reading it: "collection account container", one per
 /// line.
 pub const SAS_METADATA: &str = "JANUS_PLANETARY_SAS";
+/// The metadata item of a CDSE VRT marking EODATA S3 paths (`/vsis3/eodata/`).
+pub const CDSE_METADATA: &str = "JANUS_CDSE_S3";
 
-/// VRTs written from Planetary Computer: their containers signed before they are opened (a later run, a reopened
-/// folder). Other inputs are left alone; a VRT is read only up to 1 MB to find the item.
+static CDSE_CREDS: Mutex<Option<(String, String)>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Configures GDAL `/vsis3/eodata/` path-specific options for CDSE EODATA S3 access and caches the active
+/// credentials for reopening CDSE VRTs during the session.
+pub fn configure_cdse_s3(access_override: Option<&str>, secret_override: Option<&str>) -> Result<(), String> {
+    let Some((access, secret)) = resolve_cdse_s3_keys(access_override, secret_override) else {
+        return Err("CDSE image reading requires S3 keys (set in the STAC dialog or via CDSE_ACCESS_KEY_ID / \
+             CDSE_SECRET_ACCESS_KEY or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)."
+            .into());
+    };
+    const PREFIX: &str = "/vsis3/eodata/";
+    janus_gdal::set_path_option(PREFIX, "AWS_S3_ENDPOINT", Some("eodata.dataspace.copernicus.eu"));
+    janus_gdal::set_path_option(PREFIX, "AWS_HTTPS", Some("YES"));
+    janus_gdal::set_path_option(PREFIX, "AWS_VIRTUAL_HOSTING", Some("FALSE"));
+    janus_gdal::set_path_option(PREFIX, "AWS_NO_SIGN_REQUEST", Some("NO"));
+    janus_gdal::set_path_option(PREFIX, "AWS_ACCESS_KEY_ID", Some(&access));
+    janus_gdal::set_path_option(PREFIX, "AWS_SECRET_ACCESS_KEY", Some(&secret));
+    janus_gdal::set_path_option(PREFIX, "GDAL_HTTP_TCP_KEEPALIVE", Some("YES"));
+    *CDSE_CREDS.lock().unwrap() = Some((access, secret));
+    Ok(())
+}
+
+/// VRTs written from Planetary Computer or CDSE: their containers/S3 paths configured before they are opened (a later
+/// run, a reopened folder). Other inputs are left alone; a VRT is read only up to 1 MB to find the item.
 pub fn sign_vrt_inputs(files: &[String]) {
+    let sas_key = format!("<MDI key=\"{SAS_METADATA}\">");
+    let cdse_key = format!("<MDI key=\"{CDSE_METADATA}\">");
+    let mut cdse_done = false;
     for f in files {
         if !f.to_ascii_lowercase().ends_with(".vrt") || crate::is_remote_path(f) {
             continue;
@@ -756,23 +932,42 @@ pub fn sign_vrt_inputs(files: &[String]) {
         let Ok(mut file) = std::fs::File::open(f) else { continue };
         let mut text = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::Read::take(&mut file, 1 << 20), &mut text);
-        let key = format!("<MDI key=\"{SAS_METADATA}\">");
-        let Some(at) = text.find(&key) else { continue };
-        let rest = &text[at + key.len()..];
-        let val = &rest[..rest.find("</MDI>").unwrap_or(0)];
-        for line in val.lines() {
-            let w: Vec<&str> = line.split_whitespace().collect();
-            if w.len() == 3 {
-                let _ = sign_planetary(w[0], w[1], w[2]);
+        if let Some(at) = text.find(&sas_key) {
+            let rest = &text[at + sas_key.len()..];
+            let val = &rest[..rest.find("</MDI>").unwrap_or(0)];
+            for line in val.lines() {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                if w.len() == 3 {
+                    let _ = sign_planetary(w[0], w[1], w[2]);
+                }
             }
+        }
+        if !cdse_done && (text.contains(&cdse_key) || text.contains("/vsis3/eodata/")) {
+            let cached = CDSE_CREDS.lock().unwrap().clone();
+            let _ = match cached {
+                Some((a, s)) => configure_cdse_s3(Some(&a), Some(&s)),
+                None => configure_cdse_s3(None, None),
+            };
+            cdse_done = true;
         }
     }
 }
 
 /// What GDAL opens for an asset: Planetary Computer's through /vsiaz/ (signed), others as File > Open URL does.
 pub fn asset_path(href: &str, planetary: bool) -> String {
+    asset_path_with_auth(href, planetary, None)
+}
+
+/// What GDAL opens for an asset, optionally appending a BDC `access_token` query parameter to HTTP(S) URLs.
+pub fn asset_path_with_auth(href: &str, planetary: bool, bdc_token: Option<&str>) -> String {
     if planetary && let Some((_, container, key)) = azure_blob(href) {
         return format!("/vsiaz/{container}/{key}");
+    }
+    if let Some(tok) = bdc_token.map(str::trim).filter(|t| !t.is_empty())
+        && (href.starts_with("http://") || href.starts_with("https://"))
+    {
+        let signed = append_bdc_token(href, Some(tok));
+        return crate::gdal_path(&signed);
     }
     crate::gdal_path(href)
 }
@@ -1015,5 +1210,261 @@ mod tests {
         assert!(geotransform(&json!([10.0, 0.0, 339779.26, 0.0, 10.0, 8792067.35, 0.0, 0.0, 1.0])).is_none());
         assert!(!has_clouds("sentinel-1-rtc") && has_clouds("sentinel-2-l2a"));
         assert!(crate::calc::indices::find("VVdB").is_some_and(|i| i.formula == "10.0 * log10(VV)"));
+    }
+
+    struct EnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        creds: Option<(String, String)>,
+    }
+
+    impl EnvGuard {
+        fn clear(keys: &[&'static str]) -> Self {
+            let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+            for &k in keys {
+                // SAFETY: serialized under ENV_LOCK in unit tests; no concurrent env access across these tests.
+                unsafe { std::env::remove_var(k) };
+            }
+            let creds = CDSE_CREDS.lock().unwrap().take();
+            EnvGuard { saved, creds }
+        }
+
+        fn set(&self, k: &str, v: &str) {
+            // SAFETY: serialized under ENV_LOCK in unit tests; no concurrent env access across these tests.
+            unsafe { std::env::set_var(k, v) };
+        }
+
+        fn remove(&self, k: &str) {
+            // SAFETY: serialized under ENV_LOCK in unit tests; no concurrent env access across these tests.
+            unsafe { std::env::remove_var(k) };
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                // SAFETY: serialized under ENV_LOCK in unit tests; restoring initial process environment.
+                unsafe {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+            *CDSE_CREDS.lock().unwrap() = self.creds.take();
+        }
+    }
+
+    #[test]
+    fn catalogs_include_new_bdc_and_cdse() {
+        assert_eq!(CATALOGS.len(), 4);
+        let bdc = CATALOGS.iter().find(|c| c.id == "bdc").expect("bdc catalog");
+        assert!(bdc.help.contains("BDC_ACCESS_KEY"));
+        assert!(bdc.help.contains("2027-01-04"));
+        for id in ["AMZ1-WFI-L4-SR-1", "landsat-tsirf-bimonthly-1", "landsat-tsirf-yearly-1"] {
+            assert!(bdc.collections.iter().any(|c| c.id == id), "missing BDC collection {id}");
+        }
+        let amz = bdc.collections.iter().find(|c| c.id == "AMZ1-WFI-L4-SR-1").unwrap();
+        assert_eq!(amz.bands, &["BAND1", "BAND2", "BAND3", "BAND4", "CMASK"]);
+        let glad = bdc.collections.iter().find(|c| c.id == "landsat-tsirf-bimonthly-1").unwrap();
+        assert_eq!(glad.bands, &["blue", "green", "red", "nir", "swir1", "swir2", "thermal"]);
+
+        let cdse = CATALOGS.iter().find(|c| c.id == "cdse").expect("cdse catalog");
+        assert_eq!(cdse.url, "https://stac.dataspace.copernicus.eu/v1");
+        let s2 = cdse.collections.iter().find(|c| c.id == "sentinel-2-l2a").unwrap();
+        assert_eq!(s2.bands, &["B02_10m", "B03_10m", "B04_10m", "B08_10m", "B11_20m", "B12_20m", "SCL_20m"]);
+        let s1 = cdse.collections.iter().find(|c| c.id == "sentinel-1-grd").unwrap();
+        assert_eq!(s1.bands, &["vv", "vh"]);
+        assert_eq!(display_index("sentinel-1-grd"), Some("VVdB"));
+        assert!(!has_clouds("sentinel-1-grd"));
+    }
+
+    #[test]
+    fn provider_detection_and_bdc_deadline() {
+        assert!(is_bdc("https://data.inpe.br/bdc/stac/v1"));
+        assert!(!is_bdc("https://stac.dataspace.copernicus.eu/v1"));
+        assert!(is_cdse("https://stac.dataspace.copernicus.eu/v1"));
+        assert!(!is_cdse("https://data.inpe.br/bdc/stac/v1"));
+
+        let expected = (days_from_civil(2027, 1, 4) * 86400 + 3 * 3600) as f64;
+        assert_eq!(BDC_TOKEN_REQUIRED_UNIX, expected);
+        assert_eq!(parse_time("2027-01-04T03:00:00Z"), Some(BDC_TOKEN_REQUIRED_UNIX));
+        assert!(!bdc_token_required(BDC_TOKEN_REQUIRED_UNIX - 1.0));
+        assert!(bdc_token_required(BDC_TOKEN_REQUIRED_UNIX));
+        assert!(bdc_token_required(BDC_TOKEN_REQUIRED_UNIX + 1.0));
+    }
+
+    #[test]
+    fn bdc_token_append_and_asset_paths() {
+        let url = "https://data.inpe.br/bdc/data/s2/B04.tif";
+        assert_eq!(append_bdc_token(url, None), url);
+        assert_eq!(append_bdc_token(url, Some("")), url);
+        assert_eq!(append_bdc_token(url, Some("   ")), url);
+        assert_eq!(append_bdc_token(url, Some(" tok123 ")), format!("{url}?access_token=tok123"));
+        let with_q = "https://data.inpe.br/bdc/data/s2/B04.tif?foo=1";
+        assert_eq!(append_bdc_token(with_q, Some("tok123")), format!("{with_q}&access_token=tok123"));
+        let already = "https://data.inpe.br/bdc/data/s2/B04.tif?access_token=old";
+        assert_eq!(append_bdc_token(already, Some("new")), already);
+
+        assert_eq!(
+            asset_path_with_auth(url, false, Some("tok123")),
+            "/vsicurl/https://data.inpe.br/bdc/data/s2/B04.tif?access_token=tok123"
+        );
+        assert_eq!(
+            asset_path_with_auth("s3://eodata/Sentinel-2/B02_10m.jp2", false, None),
+            "/vsis3/eodata/Sentinel-2/B02_10m.jp2"
+        );
+        assert_eq!(
+            asset_path_with_auth(
+                "https://sentinel2l2a01.blob.core.windows.net/sentinel2-l2/20/B04.tif",
+                true,
+                Some("x")
+            ),
+            "/vsiaz/sentinel2-l2/20/B04.tif"
+        );
+    }
+
+    #[test]
+    fn parse_item_glad_tile_and_cdse_stac11() {
+        let glad = json!({
+            "type": "Feature",
+            "id": "landsat-tsirf-bimonthly_060W_10S_20240101_20240229",
+            "collection": "landsat-tsirf-bimonthly-1",
+            "geometry": null,
+            "properties": {"datetime": "2024-01-01T00:00:00Z"},
+            "assets": {
+                "swir1": {
+                    "href": "https://data.inpe.br/bdc/data/landsat-tsirf-bimonthly/v1/060W/10S/2024/swir1.tif",
+                    "type": "image/tiff",
+                    "roles": ["data"],
+                    "eo:bands": [{"common_name": "swir1", "center_wavelength": 1.61}]
+                },
+                "thermal": {
+                    "href": "https://data.inpe.br/bdc/data/landsat-tsirf-bimonthly/v1/060W/10S/2024/thermal.tif",
+                    "type": "image/tiff",
+                    "roles": ["data"],
+                    "eo:bands": [{"common_name": "thermal", "center_wavelength": 10.9}]
+                }
+            }
+        });
+        let it = parse_item(&glad).unwrap();
+        assert_eq!(it.tile, "060W_10S");
+        let choices = band_choices(&[it]);
+        assert_eq!(choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["SWIR 1", "Thermal"]);
+        assert_eq!(glad_tile_in("bad_1234W_10S_item"), None);
+        assert_eq!(glad_tile_in("000E_00N"), Some("000E_00N"));
+
+        // CDSE STAC 1.1.0: JPEG 2000 bands, `bands` array, per-asset proj:code and raster:scale/offset, SCL_20m
+        let cdse = json!({
+            "type": "Feature",
+            "id": "S2C_MSIL2A_20261213T083341_N0513_R021_T38VNK_20261213T093817",
+            "collection": "sentinel-2-l2a",
+            "geometry": null,
+            "properties": {"datetime": "2026-12-13T08:33:41Z", "grid:code": "MGRS-38VNK", "eo:cloud_cover": 5.0},
+            "assets": {
+                "B04_10m": {
+                    "href": "s3://eodata/Sentinel-2/MSI/L2A/T38VNK_B04_10m.jp2",
+                    "type": "image/jp2",
+                    "roles": ["data", "reflectance"],
+                    "proj:code": "EPSG:32638",
+                    "proj:shape": [10980, 10980],
+                    "proj:transform": [10, 0, 499980, 0, -10, 6500040],
+                    "nodata": 0,
+                    "data_type": "uint16",
+                    "raster:scale": 0.0001,
+                    "raster:offset": -0.1,
+                    "bands": [{"name": "B04", "eo:common_name": "red", "eo:center_wavelength": 0.665}]
+                },
+                "SCL_20m": {
+                    "href": "s3://eodata/Sentinel-2/MSI/L2A/T38VNK_SCL_20m.jp2",
+                    "type": "image/jp2",
+                    "roles": ["data"],
+                    "proj:code": "EPSG:32638",
+                    "proj:shape": [5490, 5490],
+                    "proj:transform": [20, 0, 499980, 0, -20, 6500040],
+                    "nodata": 0,
+                    "data_type": "uint8"
+                },
+                "TCI_10m": {
+                    "href": "s3://eodata/Sentinel-2/MSI/L2A/T38VNK_TCI_10m.jp2",
+                    "type": "image/jp2",
+                    "roles": ["visual"]
+                }
+            }
+        });
+        let s2 = parse_item(&cdse).unwrap();
+        let b04 = &s2.assets["B04_10m"];
+        assert!(b04.is_band());
+        assert_eq!(b04.crs.as_deref(), Some("EPSG:32638"));
+        assert_eq!(b04.data_type.as_deref(), Some("UInt16"));
+        assert_eq!((b04.scale, b04.offset, b04.nodata), (Some(1e-4), Some(-0.1), Some(0.0)));
+        assert!(!s2.assets["TCI_10m"].is_band());
+        let choices = band_choices(&[s2]);
+        assert_eq!(choices.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["B04_10m", "SCL_20m"]);
+        assert_eq!(choices[0].label, "Red (B04_10m)");
+        assert_eq!((choices[1].quality, choices[1].label.as_str()), (QaRule::Scl, "SCL (scene classification)"));
+    }
+
+    #[test]
+    fn auth_env_and_cdse_vrt_signing() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvGuard::clear(&[
+            "BDC_ACCESS_KEY",
+            "CDSE_ACCESS_KEY_ID",
+            "CDSE_SECRET_ACCESS_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+        ]);
+
+        assert_eq!(resolve_bdc_token(None), None);
+        assert_eq!(resolve_bdc_token(Some("  ")), None);
+        assert_eq!(resolve_bdc_token(Some(" my-tok ")), Some("my-tok".into()));
+        g.set("BDC_ACCESS_KEY", " env-tok ");
+        assert_eq!(resolve_bdc_token(None), Some("env-tok".into()));
+        assert_eq!(resolve_bdc_token(Some("override")), Some("override".into()));
+
+        assert_eq!(resolve_cdse_s3_keys(None, None), None);
+        let err = configure_cdse_s3(None, None).unwrap_err();
+        assert!(err.contains("CDSE_ACCESS_KEY_ID"));
+        assert!(CDSE_CREDS.lock().unwrap().is_none());
+
+        // Fallback to AWS_*, overridden by CDSE_*, overridden by explicit args
+        g.set("AWS_ACCESS_KEY_ID", "aws-k");
+        g.set("AWS_SECRET_ACCESS_KEY", "aws-s");
+        assert_eq!(resolve_cdse_s3_keys(None, None), Some(("aws-k".into(), "aws-s".into())));
+        g.set("CDSE_ACCESS_KEY_ID", "cdse-k");
+        g.set("CDSE_SECRET_ACCESS_KEY", "cdse-s");
+        assert_eq!(resolve_cdse_s3_keys(None, None), Some(("cdse-k".into(), "cdse-s".into())));
+        assert_eq!(resolve_cdse_s3_keys(Some("ui-k"), Some("ui-s")), Some(("ui-k".into(), "ui-s".into())));
+
+        assert!(configure_cdse_s3(Some("ui-k"), Some("ui-s")).is_ok());
+        assert_eq!(*CDSE_CREDS.lock().unwrap(), Some(("ui-k".into(), "ui-s".into())));
+
+        // sign_vrt_inputs re-applies from env on fresh session, and from CDSE_CREDS during session
+        let dir = std::env::temp_dir().join("janus-cube-test-cdse-sign");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vrt = dir.join("2026-01-01.vrt");
+        std::fs::write(
+            &vrt,
+            format!("<VRTDataset><Metadata><MDI key=\"{CDSE_METADATA}\">1</MDI></Metadata></VRTDataset>"),
+        )
+        .unwrap();
+        let files = vec![vrt.to_string_lossy().into_owned()];
+
+        *CDSE_CREDS.lock().unwrap() = None;
+        sign_vrt_inputs(&files);
+        assert_eq!(*CDSE_CREDS.lock().unwrap(), Some(("cdse-k".into(), "cdse-s".into())));
+
+        g.remove("CDSE_ACCESS_KEY_ID");
+        g.remove("CDSE_SECRET_ACCESS_KEY");
+        g.remove("AWS_ACCESS_KEY_ID");
+        g.remove("AWS_SECRET_ACCESS_KEY");
+        *CDSE_CREDS.lock().unwrap() = Some(("sess-k".into(), "sess-s".into()));
+        let vrt_eodata = dir.join("eodata_path.vrt");
+        std::fs::write(&vrt_eodata, "<VRTDataset><SourceFilename>/vsis3/eodata/a.jp2</SourceFilename></VRTDataset>")
+            .unwrap();
+        sign_vrt_inputs(&[vrt_eodata.to_string_lossy().into_owned()]);
+        assert_eq!(*CDSE_CREDS.lock().unwrap(), Some(("sess-k".into(), "sess-s".into())));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

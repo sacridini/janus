@@ -1065,7 +1065,7 @@ impl JanusApp {
                 embeddings_test: Default::default(),
                 emb_download: Default::default(),
                 emb_downloads: Vec::new(),
-                stac: Default::default(),
+                stac: crate::stac::StacUi::from_settings(&settings),
                 climate: Default::default(),
                 calc: Default::default(),
                 reg: Default::default(),
@@ -1147,6 +1147,15 @@ impl JanusApp {
                 shots: None,
             },
         };
+        if app.state.opts.shots.is_none()
+            && !app.state.settings.s.cdse_access_key.trim().is_empty()
+            && !app.state.settings.s.cdse_secret_key.trim().is_empty()
+        {
+            let _ = janus_cube::stac::configure_cdse_s3(
+                Some(&app.state.settings.s.cdse_access_key),
+                Some(&app.state.settings.s.cdse_secret_key),
+            );
+        }
         if let Some(tour) = &app.state.opts.shots {
             app.state.shots = Some(Box::new(crate::shots::Shots::new(tour, &app.state.opts.shots_args)));
             if tour == "layout" {

@@ -295,7 +295,7 @@ fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&s
 fn stac_props(extra: Value) -> Value {
     with(
         json!({
-            "catalog": { "type": "string", "description": "earth-search (default), planetary-computer, bdc or a STAC API's URL" },
+            "catalog": { "type": "string", "description": "earth-search (default), planetary-computer, bdc, cdse or a STAC API's URL" },
             "collection": { "type": "string", "description": "e.g. sentinel-2-c1-l2a, sentinel-2-l2a, landsat-c2-l2, hls2-s30, sentinel-1-rtc (stac_catalogs)" },
             "bbox_lonlat": { "type": "array", "items": { "type": "number" }, "description": "[lon_min, lat_min, lon_max, lat_max]" },
             "start": { "type": "string", "description": "YYYY-MM-DD" },

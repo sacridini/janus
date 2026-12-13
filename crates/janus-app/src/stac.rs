@@ -154,6 +154,9 @@ pub struct StacUi {
     pub comp: CompUi,
     /// its composite downloaded once found (--stac-composite)
     pub composite_after: bool,
+    pub bdc_access_key: String,
+    pub cdse_access_key: String,
+    pub cdse_secret_key: String,
 }
 
 /// "YYYY-MM-DD" of a day `back` days before today.
@@ -189,11 +192,23 @@ impl Default for StacUi {
             open_after: false,
             comp: CompUi::default(),
             composite_after: false,
+            bdc_access_key: String::new(),
+            cdse_access_key: String::new(),
+            cdse_secret_key: String::new(),
         }
     }
 }
 
 impl StacUi {
+    pub fn from_settings(settings: &crate::settings::Settings) -> Self {
+        StacUi {
+            bdc_access_key: settings.bdc_access_key.clone(),
+            cdse_access_key: settings.cdse_access_key.clone(),
+            cdse_secret_key: settings.cdse_secret_key.clone(),
+            ..Default::default()
+        }
+    }
+
     /// --stac CATALOG;COLLECTION;W,S,E,N;START;END[;CLOUD]: the window open with these choices, its search started.
     pub fn apply_option(&mut self, spec: &str) -> Result<(), String> {
         let p: Vec<&str> = spec.split(';').map(str::trim).collect();
@@ -457,6 +472,14 @@ impl State {
             res: (res > 0.0).then_some(res),
             dir: if kind == JobKind::Open { folder.clone() } else { folder.join("vrt") },
             planetary: stac::is_planetary(&search.url),
+            bdc_token: stac::is_bdc(&search.url).then(|| s.bdc_access_key.clone()).filter(|t| !t.trim().is_empty()),
+            cdse: stac::is_cdse(&search.url),
+            cdse_access_key: stac::is_cdse(&search.url)
+                .then(|| s.cdse_access_key.clone())
+                .filter(|k| !k.trim().is_empty()),
+            cdse_secret_key: stac::is_cdse(&search.url)
+                .then(|| s.cdse_secret_key.clone())
+                .filter(|k| !k.trim().is_empty()),
         };
         let log = JobLog { path: folder.join("job.log"), t0: Instant::now() };
         log.write(&format!(
@@ -824,6 +847,106 @@ impl State {
         }
     }
 
+    fn stac_auth_ui(&mut self, ui: &mut Ui, url: &str, w: f32) {
+        let s = &mut self.stac;
+        let st = &mut self.settings;
+        if stac::is_bdc(url) {
+            let env_bdc = std::env::var("BDC_ACCESS_KEY").ok().is_some_and(|v| !v.trim().is_empty());
+            let has_token = stac::resolve_bdc_token(Some(&s.bdc_access_key)).is_some();
+            let hint = if env_bdc {
+                "from BDC_ACCESS_KEY in environment"
+            } else if stac::bdc_token_required_now() {
+                "personal token required"
+            } else {
+                "optional personal token"
+            };
+            ui.horizontal(|ui| {
+                ui.label("BDC access key");
+                let r = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.bdc_access_key)
+                            .password(true)
+                            .hint_text(hint)
+                            .desired_width(ui.available_width()),
+                    )
+                    .on_hover_text(format!(
+                        "Personal token from {} (or set BDC_ACCESS_KEY in the environment).",
+                        stac::BDC_TOKEN_URL
+                    ));
+                if r.changed() {
+                    st.s.bdc_access_key = s.bdc_access_key.clone();
+                    st.changed();
+                }
+            });
+            if !has_token {
+                let (color, msg) = if stac::bdc_token_required_now() {
+                    (theme::error(), "BDC requires a personal token (data.inpe.br/big/keyring or BDC_ACCESS_KEY).")
+                } else {
+                    (theme::warning(), "BDC will require a personal token from 2027-01-04 (data.inpe.br/big/keyring).")
+                };
+                ui.colored_label(color, msg);
+            } else if s.bdc_access_key.trim().is_empty() && env_bdc {
+                ui.weak("Using BDC_ACCESS_KEY from the environment.");
+            }
+        } else if stac::is_cdse(url) {
+            let env_key = std::env::var("CDSE_ACCESS_KEY_ID")
+                .or_else(|_| std::env::var("AWS_ACCESS_KEY_ID"))
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+            let env_sec = std::env::var("CDSE_SECRET_ACCESS_KEY")
+                .or_else(|_| std::env::var("AWS_SECRET_ACCESS_KEY"))
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+            let field_w =
+                (w - crate::fit::text_width(ui, "CDSE S3 secret", egui::TextStyle::Body) - ui.spacing().item_spacing.x)
+                    .max(60.0);
+            egui::Grid::new("stac cdse creds").num_columns(2).show(ui, |ui| {
+                ui.label("CDSE S3 key");
+                let r1 = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.cdse_access_key)
+                            .password(true)
+                            .hint_text(if env_key { "from environment" } else { "S3 access key ID" })
+                            .desired_width(field_w),
+                    )
+                    .on_hover_text("CDSE EODATA S3 access key (or set CDSE_ACCESS_KEY_ID / AWS_ACCESS_KEY_ID).");
+                if r1.changed() {
+                    st.s.cdse_access_key = s.cdse_access_key.clone();
+                    st.changed();
+                }
+                ui.end_row();
+                ui.label("CDSE S3 secret");
+                let r2 = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.cdse_secret_key)
+                            .password(true)
+                            .hint_text(if env_sec { "from environment" } else { "S3 secret access key" })
+                            .desired_width(field_w),
+                    )
+                    .on_hover_text(
+                        "CDSE EODATA S3 secret key (or set CDSE_SECRET_ACCESS_KEY / AWS_SECRET_ACCESS_KEY).",
+                    );
+                if r2.changed() {
+                    st.s.cdse_secret_key = s.cdse_secret_key.clone();
+                    st.changed();
+                }
+                ui.end_row();
+            });
+            let has_keys = stac::resolve_cdse_s3_keys(Some(&s.cdse_access_key), Some(&s.cdse_secret_key)).is_some();
+            if !has_keys {
+                ui.colored_label(
+                    theme::warning(),
+                    "STAC search is public; opening or downloading images uses CDSE S3 keys (or CDSE_ACCESS_KEY_ID / \
+                     CDSE_SECRET_ACCESS_KEY).",
+                );
+            } else if s.cdse_access_key.trim().is_empty() || s.cdse_secret_key.trim().is_empty() {
+                ui.weak("STAC search is public; opening or downloading images uses S3 keys from the environment.");
+            } else {
+                ui.weak("STAC search is public; opening or downloading images uses CDSE S3 keys.");
+            }
+        }
+    }
+
     pub(crate) fn stac_ui(&mut self, ui: &mut Ui) {
         crate::welcome::guide_button(ui, "stac");
         let ctx = ui.ctx().clone();
@@ -866,6 +989,8 @@ impl State {
         }
         // the collection: the catalog's offered ones, those listed from the API, or typed
         let url = s.url();
+        self.stac_auth_ui(ui, &url, w);
+        let s = &mut self.stac;
         ui.horizontal(|ui| {
             let shown = s.preset().map_or(s.collection.clone(), |p| p.name.to_string());
             // the button's room at the font size ("Listing..." its longest text)
@@ -1080,6 +1205,15 @@ impl State {
             block = Some("tick 2 dates or more (a series)");
         } else if n_bands == 0 {
             block = Some("tick a band");
+        } else if s.searched.as_ref().is_some_and(|q| stac::is_cdse(&q.url))
+            && stac::resolve_cdse_s3_keys(Some(&s.cdse_access_key), Some(&s.cdse_secret_key)).is_none()
+        {
+            block = Some("enter CDSE S3 keys above to open or download images");
+        } else if s.searched.as_ref().is_some_and(|q| stac::is_bdc(&q.url))
+            && stac::bdc_token_required_now()
+            && stac::resolve_bdc_token(Some(&s.bdc_access_key)).is_none()
+        {
+            block = Some("enter a BDC access key above (required from 2027-01-04)");
         }
         if let (Some(q), Ok((_, wm, hm))) = (&s.searched, &bounds) {
             let res = if RESOLUTIONS[s.res] > 0.0 {

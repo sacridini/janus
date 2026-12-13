@@ -69,6 +69,8 @@ fn main() {
         res: None,
         dir: dir.join("vrt"),
         planetary: stac::is_planetary(&url),
+        cdse: stac::is_cdse(&url),
+        ..Default::default()
     };
     let built = stac_vrt::build(&spec, &|_, _| {}, &cancel).expect("build");
     let info = Arc::new(janus_cube::open_cube(&built.files, &janus_cube::BandSelection::default()).expect("open"));

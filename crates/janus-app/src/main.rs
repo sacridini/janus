@@ -254,7 +254,7 @@ Developer options:
   --embedding-view VIEW  a layer of embeddings drawn as pca, similarity (to pin 1), change, direction,
                       direction-like (pin 1's change) or classes (a class from each --pin)
   --stac CATALOG;COLLECTION;W,S,E,N;START;END[;CLOUD]  the Search STAC catalog window filled in (CATALOG:
-                      earth-search, planetary-computer, bdc or an API's URL) and its search run
+                      earth-search, planetary-computer, bdc, cdse or an API's URL) and its search run
   --stac-open         and the series found opened as a layer (its bands at first, every date)
   --stac-composite METHOD[;yearly]  or its composite downloaded and opened (bap, greenest, medoid,
                       median; one a year with ;yearly)

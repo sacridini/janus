@@ -1018,7 +1018,7 @@ fn quality_by_name(info: &mut CubeInfo, sel: &BandSelection) {
                 QaRule::Fmask
             } else if l.contains("qa_pixel") {
                 QaRule::LandsatC2
-            } else if l == "scl" || l.starts_with("scl ") {
+            } else if l == "scl" || l.starts_with("scl ") || l.starts_with("scl_") {
                 QaRule::Scl
             } else {
                 QaRule::None

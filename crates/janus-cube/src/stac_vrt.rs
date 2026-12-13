@@ -17,8 +17,8 @@ use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
 
 use crate::QaRule;
 use crate::stac::{
-    Asset, BandChoice, DATETIME_METADATA, GRANULE_METADATA, Item, SAS_METADATA, SUN_AZIMUTH_METADATA,
-    SUN_ZENITH_METADATA, asset_path, azure_blob, circular_mean_deg, granule_href, group_by_day, iso_time,
+    Asset, BandChoice, CDSE_METADATA, DATETIME_METADATA, GRANULE_METADATA, Item, SAS_METADATA, SUN_AZIMUTH_METADATA,
+    SUN_ZENITH_METADATA, asset_path_with_auth, azure_blob, circular_mean_deg, granule_href, group_by_day, iso_time,
 };
 
 /// The grid of one asset: its CRS ("EPSG:n" or WKT), geotransform, size, data type, nodata.
@@ -42,6 +42,7 @@ pub struct Grid {
 }
 
 /// What to build: the items of the dates kept, the bands in their order, the area (longitude, latitude).
+#[derive(Clone, Debug, Default)]
 pub struct BuildSpec {
     pub items: Vec<Item>,
     pub bands: Vec<BandChoice>,
@@ -51,6 +52,12 @@ pub struct BuildSpec {
     pub dir: PathBuf,
     /// Planetary Computer: assets through /vsiaz/, signed
     pub planetary: bool,
+    /// Brazil Data Cube: optional personal token (BDC_ACCESS_KEY)
+    pub bdc_token: Option<String>,
+    /// Copernicus Data Space Ecosystem (CDSE): assets on /vsis3/eodata/
+    pub cdse: bool,
+    pub cdse_access_key: Option<String>,
+    pub cdse_secret_key: Option<String>,
 }
 
 /// What was built: the dates' VRTs in order, the grid, how many items were warped.
@@ -76,7 +83,7 @@ fn num(v: f64) -> String {
 /// The grid an item's asset has according to STAC (its own proj:shape and proj:transform, else the item's when
 /// the asset is of the item's resolution), without its data type.
 fn stac_geom(it: &Item, a: &Asset) -> Option<(String, [f64; 6], usize, usize)> {
-    let crs = it.crs.clone()?;
+    let crs = a.crs.as_ref().or(it.crs.as_ref())?.clone();
     if let (Some(gt), Some(s)) = (a.gt, a.shape) {
         return Some((crs, gt, s[1], s[0]));
     }
@@ -266,13 +273,38 @@ fn read_geoms(
     out
 }
 
+fn check_bdc_token(spec: &BuildSpec, now_unix: f64) -> Result<Option<String>, String> {
+    let has_bdc = spec
+        .items
+        .iter()
+        .any(|it| spec.bands.iter().any(|b| it.assets.get(&b.key).is_some_and(|a| crate::stac::is_bdc(&a.href))));
+    if !has_bdc {
+        return Ok(None);
+    }
+    let tok = crate::stac::resolve_bdc_token(spec.bdc_token.as_deref());
+    if tok.is_none() && crate::stac::bdc_token_required(now_unix) {
+        return Err(format!(
+            "Brazil Data Cube requires a personal token from {} (set it in the STAC dialog or via BDC_ACCESS_KEY).",
+            crate::stac::BDC_TOKEN_URL
+        ));
+    }
+    Ok(tok)
+}
+
 /// Writes the series: a VRT per date (oldest first) into `spec.dir`, warped items into its warp/ folder.
 pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool) -> Result<Built, String> {
     if spec.items.is_empty() || spec.bands.is_empty() {
         return Err("no items or no bands".into());
     }
+    if spec.cdse {
+        crate::stac::configure_cdse_s3(spec.cdse_access_key.as_deref(), spec.cdse_secret_key.as_deref())?;
+    }
+    let bdc_token = check_bdc_token(spec, crate::stac::now())?;
     std::fs::create_dir_all(&spec.dir).map_err(|e| format!("{}: {e}", spec.dir.display()))?;
-    let path_of = |a: &Asset| asset_path(&a.href, spec.planetary);
+    let path_of = |a: &Asset| {
+        let tok = if crate::stac::is_bdc(&a.href) { bdc_token.as_deref() } else { None };
+        asset_path_with_auth(&a.href, spec.planetary, tok)
+    };
     if spec.planetary {
         let mut signed = std::collections::HashSet::new();
         for it in &spec.items {
@@ -443,6 +475,9 @@ pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool
                 }
             }
             let _ = writeln!(x, "    <MDI key=\"{SAS_METADATA}\">{}</MDI>", xml_escape(&lines.join("\n")));
+        }
+        if spec.cdse {
+            let _ = writeln!(x, "    <MDI key=\"{CDSE_METADATA}\">1</MDI>");
         }
         x += "  </Metadata>\n";
         for (bi, b) in spec.bands.iter().enumerate() {
@@ -802,6 +837,7 @@ mod tests {
             res: None,
             dir: dir.clone(),
             planetary: false,
+            ..Default::default()
         };
         let built = build(&spec, &|_, _| {}, &AtomicBool::new(false)).unwrap();
         assert_eq!(built.files.len(), 2);
@@ -838,6 +874,7 @@ mod tests {
             res: None,
             dir: dir.clone(),
             planetary: false,
+            ..Default::default()
         };
         let built = build(&spec, &|_, _| {}, &AtomicBool::new(false)).unwrap();
         let (first, second) =
@@ -850,5 +887,112 @@ mod tests {
         assert_eq!(second.metadata_item(SUN_ZENITH_METADATA, ""), None);
         assert!(second.metadata_item(DATETIME_METADATA, "").is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cdse_and_bdc_vrt_build_auth() {
+        let _lock = crate::stac::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = [
+            "BDC_ACCESS_KEY",
+            "CDSE_ACCESS_KEY_ID",
+            "CDSE_SECRET_ACCESS_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+        ];
+        let saved: Vec<_> = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+        for &k in &keys {
+            // SAFETY: serialized under stac::ENV_LOCK in unit tests.
+            unsafe { std::env::remove_var(k) };
+        }
+        let dir = std::env::temp_dir().join("janus-cube-test-cdse-bdc-vrt");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let day = 19561;
+        let gt = [350000.0, 10.0, 0.0, 7590000.0, 0.0, -10.0];
+        let mut cdse_item = s2_item("S2A_23KLT_20230723", day, 5.0, None);
+        cdse_item.crs = None;
+        cdse_item.gt = None;
+        cdse_item.shape = None;
+        cdse_item.assets.insert(
+            "B04_10m".into(),
+            Asset {
+                href: "s3://eodata/Sentinel-2/MSI/L2A/B04_10m.jp2".into(),
+                media: "image/jp2".into(),
+                crs: Some("EPSG:32723".into()),
+                shape: Some([2000, 2000]),
+                gt: Some(gt),
+                data_type: Some("UInt16".into()),
+                nodata: Some(0.0),
+                ..Default::default()
+            },
+        );
+        let band = BandChoice {
+            key: "B04_10m".into(),
+            label: "Red (B04_10m)".into(),
+            wavelength_nm: None,
+            quality: QaRule::None,
+        };
+        let mut spec = BuildSpec {
+            items: vec![cdse_item],
+            bands: vec![band],
+            bbox: [-46.4, -21.9, -46.3, -21.8],
+            res: None,
+            dir: dir.join("cdse"),
+            cdse: true,
+            ..Default::default()
+        };
+        assert!(build(&spec, &|_, _| {}, &AtomicBool::new(false)).is_err());
+        spec.cdse_access_key = Some("k".into());
+        spec.cdse_secret_key = Some("s".into());
+        let built = build(&spec, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        let xml = std::fs::read_to_string(&built.files[0]).unwrap();
+        assert!(xml.contains("<MDI key=\"JANUS_CDSE_S3\">1</MDI>"));
+        assert!(xml.contains("/vsis3/eodata/Sentinel-2/MSI/L2A/B04_10m.jp2"));
+
+        let mut bdc_item = s2_item("S2-16D_002011_20230723", day, 5.0, None);
+        bdc_item.shape = Some([2000, 2000]);
+        bdc_item.gt = Some(gt);
+        bdc_item.assets.insert(
+            "red".into(),
+            Asset {
+                href: "https://data.inpe.br/bdc/data/s2-16d/B04.tif".into(),
+                media: "image/tiff".into(),
+                data_type: Some("UInt16".into()),
+                ..Default::default()
+            },
+        );
+        let bdc_spec = BuildSpec {
+            items: vec![bdc_item],
+            bands: vec![BandChoice {
+                key: "red".into(),
+                label: "Red".into(),
+                wavelength_nm: None,
+                quality: QaRule::None,
+            }],
+            bbox: [-46.4, -21.9, -46.3, -21.8],
+            res: None,
+            dir: dir.join("bdc"),
+            bdc_token: Some("tok999".into()),
+            ..Default::default()
+        };
+        let built_bdc = build(&bdc_spec, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        let xml_bdc = std::fs::read_to_string(&built_bdc.files[0]).unwrap();
+        assert!(xml_bdc.contains("/vsicurl/https://data.inpe.br/bdc/data/s2-16d/B04.tif?access_token=tok999"));
+
+        let bdc_unsigned = BuildSpec { bdc_token: None, ..bdc_spec };
+        assert_eq!(check_bdc_token(&bdc_unsigned, crate::stac::BDC_TOKEN_REQUIRED_UNIX - 1.0).unwrap(), None);
+        let err = check_bdc_token(&bdc_unsigned, crate::stac::BDC_TOKEN_REQUIRED_UNIX).unwrap_err();
+        assert!(err.contains(crate::stac::BDC_TOKEN_URL) && err.contains("BDC_ACCESS_KEY"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        for (k, v) in saved {
+            // SAFETY: serialized under stac::ENV_LOCK in unit tests.
+            unsafe {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
     }
 }

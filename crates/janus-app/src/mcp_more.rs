@@ -20,7 +20,7 @@ use crate::climate;
 /// Items a search gets at most (the STAC window's).
 const MAX_ITEMS: usize = 2000;
 
-/// A catalog by its id (earth-search, planetary-computer, bdc) or the URL of a STAC API.
+/// A catalog by its id (earth-search, planetary-computer, bdc, cdse) or the URL of a STAC API.
 fn catalog_url(a: &Value) -> R<String> {
     let c = a["catalog"].as_str().unwrap_or("earth-search").trim();
     if let Some(k) = CATALOGS.iter().find(|k| k.id.eq_ignore_ascii_case(c)) {
@@ -379,6 +379,10 @@ impl Server {
             res: a["resolution"].as_f64().filter(|r| *r > 0.0),
             dir: if mode == "open" { dir.clone() } else { dir.join("vrt") },
             planetary: stac::is_planetary(&q.url),
+            bdc_token: None,
+            cdse: stac::is_cdse(&q.url),
+            cdse_access_key: None,
+            cdse_secret_key: None,
         };
         let split = if mode == "open" { 1.0 } else { 0.1 };
         let built = stac_vrt::build(&spec, &|f, m| c.progress(f * split, m), &c.stop)?;

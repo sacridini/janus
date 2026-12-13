@@ -34,7 +34,16 @@ fn series(
     let picked: Vec<_> = bands.iter().map(|k| choices.iter().find(|c| c.key == *k).expect(k).clone()).collect();
     let dir = std::env::temp_dir().join(format!("janus_stac_test_{name}"));
     let _ = std::fs::remove_dir_all(&dir);
-    let spec = BuildSpec { items, bands: picked, bbox, res: None, dir, planetary: stac::is_planetary(url) };
+    let spec = BuildSpec {
+        items,
+        bands: picked,
+        bbox,
+        res: None,
+        dir,
+        planetary: stac::is_planetary(url),
+        cdse: stac::is_cdse(url),
+        ..Default::default()
+    };
     let built = build(&spec, &|_, _| {}, &cancel).expect("build");
     eprintln!(
         "{name}: {} items, {} dates, grid {}x{} {} (warped {}), {:.1} s",
