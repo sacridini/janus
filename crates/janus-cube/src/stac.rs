@@ -371,7 +371,10 @@ pub fn parse_time(s: &str) -> Option<f64> {
 /// Extracts a GLAD tile identifier (`DDD[EW]_DD[NS]`, e.g. `060W_10S`) from an item id.
 fn glad_tile_in(id: &str) -> Option<&str> {
     let b = id.as_bytes();
-    for i in 0..=b.len().saturating_sub(8) {
+    if b.len() < 8 {
+        return None;
+    }
+    for i in 0..=b.len() - 8 {
         let w = &b[i..i + 8];
         let left_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
         let right_ok = i + 8 == b.len() || !b[i + 8].is_ascii_alphanumeric();
@@ -1466,5 +1469,34 @@ mod tests {
         sign_vrt_inputs(&[vrt_eodata.to_string_lossy().into_owned()]);
         assert_eq!(*CDSE_CREDS.lock().unwrap(), Some(("sess-k".into(), "sess-s".into())));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glad_tile_in_short_and_valid_ids() {
+        for short in ["", "a", "1234567"] {
+            assert_eq!(glad_tile_in(short), None, "short id {short:?}");
+        }
+        assert_eq!(glad_tile_in("060W_10S"), Some("060W_10S"));
+        assert_eq!(glad_tile_in("landsat-tsirf-bimonthly_060W_10S_20240101"), Some("060W_10S"));
+        assert_eq!(glad_tile_in("item-060W_10S-v1"), Some("060W_10S"));
+        assert_eq!(glad_tile_in("bad_1234W_10S_item"), None);
+        assert_eq!(glad_tile_in("060W_10S1"), None);
+
+        let item_with_id = |id: &str| {
+            json!({
+                "type": "Feature",
+                "id": id,
+                "collection": "cop-dem-glo-30",
+                "geometry": null,
+                "properties": {"datetime": "2021-04-22T00:00:00Z"},
+                "assets": {"data": {"href": "/tiles/a.tif", "type": "image/tiff"}},
+            })
+        };
+        for short in ["", "a", "1234567"] {
+            let item = parse_item(&item_with_id(short)).expect("short id should parse");
+            assert_eq!(item.tile, short);
+        }
+        assert_eq!(parse_item(&item_with_id("060W_10S")).unwrap().tile, "060W_10S");
+        assert_eq!(parse_item(&item_with_id("item-060W_10S-v1")).unwrap().tile, "060W_10S");
     }
 }
