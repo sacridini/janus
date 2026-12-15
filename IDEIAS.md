@@ -2578,6 +2578,10 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   de segmentos e rotulagem (Mean, Median, Majority) e amostragem ativa 2D por incerteza, dissimilaridade
   (DI/AOA) ou confiança soltando pinos no mapa, ligados aos novos kernels do `zeit-core` 3.11.0
   (`9f7b319`).
+- 1.30.1: a 1.30.0 com uma correção: o recorte do tile GLAD no id de um item STAC (`glad_tile_in`)
+  lia 8 bytes de um id mais curto e entrava em pânico (o teste do DEM, com ids de 1 caractere, falhou
+  nas três plataformas, e a 1.30.0 não chegou a ser publicada); agora um id com menos de 8 bytes não
+  tem tile.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 
