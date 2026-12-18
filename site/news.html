@@ -50,14 +50,32 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.30.0; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.31.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.31.0">
+      <h2><a href="#v1.31.0">1.31.0</a><time datetime="2026-12-18">2026-12-18</time> <span class="rel-new">Latest</span></h2>
+      <ul>
+        <li>One quality mask, the convention of Zeit 3.13, on by default wherever a quality band masks observations (series and map, charts, the calculator's qa(), machine-learning sampling, STAC series and composites, coregistration, topographic correction and ImproPhe inputs): cloud, shadow, cirrus and snow, not water</li>
+        <li>the classes are chosen in the Display panel, the STAC composite, the MCP (qa_mask, composite.mask) and the CLI (--stac-composite ...;mask=), and "none" masks only the fill</li>
+        <li>Landsat now also masks cirrus and needs the clear bit, SCL keeps class 7, HLS masks bit 0</li>
+        <li>an MCP qa_band without a rule infers it from the band name (it masked nothing before)</li>
+        <li>overview caches of QA-masked series are rebuilt</li>
+        <li>Copy Python scripts that mask by QA need zeit-cdts&gt;=3.13</li>
+        <li>CCDC, S-CCD, CODED, NDFI and Tmask keep their own Fmask logic</li>
+      </ul>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.31.0">Release page on GitHub</a></p>
+    </section>
+    <section id="v1.30.1">
+      <h2><a href="#v1.30.1">1.30.1</a><time datetime="2026-12-15">2026-12-15</time></h2>
+      <p>1.30.0 with a fix: STAC items whose id is shorter than 8 bytes no longer panic when their GLAD tile is read from the id (glad_tile_in); the DEM test with 1-character ids failed on every platform, so 1.30.0 was never published</p>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.30.1">Release page on GitHub</a></p>
+    </section>
     <section id="v1.30.0">
-      <h2><a href="#v1.30.0">1.30.0</a><time datetime="2026-12-13">2026-12-13</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.30.0">1.30.0</a><time datetime="2026-12-13">2026-12-13</time></h2>
       <ul>
         <li>STAC BDC authentication (BDC_ACCESS_KEY) and new BDC collections (Amazonia-1 WFI, Landsat GLAD bimonthly/yearly), plus Copernicus Data Space (CDSE) catalog with EODATA S3 access</li>
         <li>Balanced class weights in Random Forest and fixed grey-level range (min/max) in GLCM texture</li>
@@ -143,23 +161,25 @@
       <p>Tab unfolds and folds the active series' dates (a stack's bands) in Layers, and the up and down arrows show the date (band) above or below on the map. A file of bands without names that are different variables no longer disappears from the map: the first band read, of a few whole values, made the whole series one of classes and the other bands were drawn transparent. A colour range typed counts at Enter (it was taken at each key and the text written over while typing), in the Display panel and the RGB composite</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.24.0">Release page on GitHub</a></p>
     </section>
-    <section id="v1.23.1">
-      <h2><a href="#v1.23.1">1.23.1</a><time datetime="2026-11-22">2026-11-22</time></h2>
-      <p>links open the browser again (in the Rust build they never did: eframe without its "links" feature, ctx.open_url only logged "Cannot open url"): the Download of Help &gt; Check for updates on macOS and Linux (and on Windows outside the installer), the Releases page, the release's page, the tools' "?" guides, About's links and the crash notice's issue; versions before this one cannot open the new package from the updates' window, download it once from the releases page. Two runs of a tool on the same input within the same second no longer share a results folder (the second gets -2, -3...): on the Linux runner the UI self-test's local co-registration (stage 378) started in the global run's second and read its shifts.csv</p>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.23.1">Release page on GitHub</a></p>
-    </section>
-    <section id="v1.23.0">
-      <h2><a href="#v1.23.0">1.23.0</a><time datetime="2026-11-21">2026-11-21</time></h2>
-      <ul>
-        <li>Save figure as on screen by default (the panel at its size on screen, drawn by the GPU at 1x to 4x, the SVG of the same shapes; the publication look in mm kept as an option)</li>
-        <li>the menu bar's menus switch on hover once one is open</li>
-        <li>detached windows remember their place and size between runs</li>
-        <li>the lagged correlation's driver CSV names its column (the EOF tool's pcs.csv gave the year column)</li>
-      </ul>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.23.0">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.23.1"><summary><span class="rv">1.23.1</span><time datetime="2026-11-22">2026-11-22</time><span class="rs">links open the browser again (in the Rust build they never did: eframe without its "links" feature…</span></summary>
+        <div class="rel-body">
+          <p>links open the browser again (in the Rust build they never did: eframe without its "links" feature, ctx.open_url only logged "Cannot open url"): the Download of Help &gt; Check for updates on macOS and Linux (and on Windows outside the installer), the Releases page, the release's page, the tools' "?" guides, About's links and the crash notice's issue; versions before this one cannot open the new package from the updates' window, download it once from the releases page. Two runs of a tool on the same input within the same second no longer share a results folder (the second gets -2, -3...): on the Linux runner the UI self-test's local co-registration (stage 378) started in the global run's second and read its shifts.csv</p>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.23.1">Release page on GitHub</a></p>
+        </div>
+      </details>
+      <details class="rel-old" id="v1.23.0"><summary><span class="rv">1.23.0</span><time datetime="2026-11-21">2026-11-21</time><span class="rs">Save figure as on screen by default (the panel at its size on screen, drawn by the GPU at 1x to 4x, the SVG…</span></summary>
+        <div class="rel-body">
+          <ul>
+            <li>Save figure as on screen by default (the panel at its size on screen, drawn by the GPU at 1x to 4x, the SVG of the same shapes; the publication look in mm kept as an option)</li>
+            <li>the menu bar's menus switch on hover once one is open</li>
+            <li>detached windows remember their place and size between runs</li>
+            <li>the lagged correlation's driver CSV names its column (the EOF tool's pcs.csv gave the year column)</li>
+          </ul>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.23.0">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.22.1"><summary><span class="rv">1.22.1</span><time datetime="2026-11-21">2026-11-21</time><span class="rs">the binaries of 1.22.0, whose build stopped at the Zeit tools' self-test on the three systems: the…</span></summary>
         <div class="rel-body">
           <p>the binaries of 1.22.0, whose build stopped at the Zeit tools' self-test on the three systems: the topographic correction and the radiometric normalization left out of it (each date's sun from the scenes' metadata and a downloaded elevation model; invariant pixels between two dates), the outputs the MNF, CVA, iMAD and omnibus decide from the data accepted as the manifest declares them</p>

@@ -112,7 +112,7 @@
 
     <section id="quality">
       <h2><span class="n">03</span>Clouds and the quality band</h2>
-      <p>CCDC needs to know which observations are clear. Janus finds a band named <code>QA_PIXEL</code> (or <code>Fmask</code>) and reads its bits: clouds, their shadows, cirrus and fill become unusable observations, on the chart (gaps) and for every tool. It is set in the Display panel, under <span class="ui">Quality band</span>, with the rule that reads it (<em>Landsat C2 QA_PIXEL bits</em>, Fmask codes...).</p>
+      <p>CCDC needs to know which observations are clear. Janus finds a band named <code>QA_PIXEL</code> (or <code>Fmask</code>) and reads its bits: cloud, shadow, cirrus, snow and fill become unusable observations (water does not, by default), on the chart (gaps) and for the tools. CCDC itself, like S-CCD, CODED, NDFI and Tmask, reads the Fmask codes as its original method does. The classes are those of <a href="docs-usage.html#the-quality-mask">the quality mask</a>. It is set in the Display panel, under <span class="ui">Quality band</span>, with the rule that reads it (<em>Landsat C2 QA_PIXEL bits</em>, Fmask codes...).</p>
       <p>In this stack, as in most exports from Google Earth Engine, cloudy pixels were already masked to no data. Of 125 dates, a pixel typically has about 60 clear ones, nearly all from May to October: the dry season.</p>
       <div class="note">
         <p class="h">Masked dates are still observations</p>

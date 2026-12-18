@@ -163,7 +163,7 @@
             <tr><td><code>&amp;&amp; || !</code>, <code>and or not</code></td><td>logic</td></tr>
             <tr><td><code>nd(a, b)</code></td><td>normalized difference, <code>(a - b) / (a + b)</code></td></tr>
             <tr><td><code>where(c, a, b)</code>, <code>coalesce(x, 0)</code>, <code>clamp(x, lo, hi)</code>, <code>in(x, 3, 4, 5)</code></td><td>choices: <code>a</code> where <code>c</code> holds; the first value that is not no data; limits; one of some classes</td></tr>
-            <tr><td><code>bit(q, 3)</code>, <code>bits(q, 8, 2)</code>, <code>qa(x, q, "scl")</code></td><td>bits of a quality band; <code>x</code> where a quality code is usable (<code>"fmask"</code>, <code>"landsat_c2"</code>, <code>"scl"</code>)</td></tr>
+            <tr><td><code>bit(q, 3)</code>, <code>bits(q, 8, 2)</code>, <code>qa(x, q, "scl")</code></td><td>bits of a quality band; <code>x</code> where a quality code is usable (<code>"fmask"</code>, <code>"landsat_c2"</code>, <code>"scl"</code>, <code>"hls_fmask"</code>). It drops cloud, shadow, cirrus and snow and the pixels without data, not water (see <a href="docs-usage.html#the-quality-mask">the quality mask</a>)</td></tr>
             <tr><td><code>sqrt abs exp log log10 round floor sin atan2</code>...</td><td>mathematics</td></tr>
             <tr><td><code>nan</code>, <code>x == nan</code>, <code>isvalid(x)</code></td><td>no data, and the tests for it</td></tr>
             <tr><td><code>year month day doy decyear t</code></td><td>the date being computed (<code>t</code> its number, from 0)</td></tr>

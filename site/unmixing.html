@@ -105,7 +105,7 @@
       <p>125 Landsat 8/9 dates of central Rondônia, Brazil, from February 2020 to August 2026: 1690 × 1675 pixels of 30 m, a GeoTIFF per date with the six reflectance bands (blue, green, red, NIR, SWIR1, SWIR2), clouds, shadows and snow already set to no data from the QA_PIXEL band. The scale and offset of Collection 2 (0.0000275 and −0.2) are in the files, so Janus reads reflectance.</p>
       <div class="note warn">
         <p class="h">The quality band</p>
-        <p>The tool reads every band of each date but the quality band. When the files carry one (QA_PIXEL, Fmask, SCL), choose it as the <span class="ui">Quality band</span> in the Display panel, with its rule: it masks the clouds and shadows of each date, which are then left out of the unmixing, and it is not unmixed itself. Here the files hold the six reflectances only, already masked.</p>
+        <p>The tool reads every band of each date but the quality band. When the files carry one (QA_PIXEL, Fmask, SCL), choose it as the <span class="ui">Quality band</span> in the Display panel, with its rule: by default it masks the cloud, shadow, cirrus and snow of each date (not water; <a href="docs-usage.html#the-quality-mask">the quality mask</a>), which are then left out of the unmixing, and it is not unmixed itself. Here the files hold the six reflectances only, already masked.</p>
       </div>
     </section>
 

@@ -1,5 +1,33 @@
 [
   {
+    "tag": "v1.31.0",
+    "version": "1.31.0",
+    "date": "2026-12-18",
+    "blocks": [
+      {
+        "ul": [
+          "One quality mask, the convention of Zeit 3.13, on by default wherever a quality band masks observations (series and map, charts, the calculator's qa(), machine-learning sampling, STAC series and composites, coregistration, topographic correction and ImproPhe inputs): cloud, shadow, cirrus and snow, not water",
+          "the classes are chosen in the Display panel, the STAC composite, the MCP (qa_mask, composite.mask) and the CLI (--stac-composite ...;mask=), and \"none\" masks only the fill",
+          "Landsat now also masks cirrus and needs the clear bit, SCL keeps class 7, HLS masks bit 0",
+          "an MCP qa_band without a rule infers it from the band name (it masked nothing before)",
+          "overview caches of QA-masked series are rebuilt",
+          "Copy Python scripts that mask by QA need zeit-cdts>=3.13",
+          "CCDC, S-CCD, CODED, NDFI and Tmask keep their own Fmask logic"
+        ]
+      }
+    ]
+  },
+  {
+    "tag": "v1.30.1",
+    "version": "1.30.1",
+    "date": "2026-12-15",
+    "blocks": [
+      {
+        "p": "1.30.0 with a fix: STAC items whose id is shorter than 8 bytes no longer panic when their GLAD tile is read from the id (glad_tile_in); the DEM test with 1-character ids failed on every platform, so 1.30.0 was never published"
+      }
+    ]
+  },
+  {
     "tag": "v1.30.0",
     "version": "1.30.0",
     "date": "2026-12-13",
