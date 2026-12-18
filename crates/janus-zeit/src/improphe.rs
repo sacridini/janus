@@ -330,12 +330,13 @@ pub(crate) fn run(
         let chunk = inputs.read(x0, y0 + r, w, hh)?;
         let np = chunk.pixels();
         let rule = spec.qa_rule.as_deref();
+        let mask = spec.qa_mask();
         for (b, plane) in chunk.bands.values().enumerate() {
             for d in 0..t {
                 let dst = &mut x4[(d * nb + b) * n + r * w..(d * nb + b) * n + r * w + np];
                 for (k, v) in dst.iter_mut().enumerate() {
                     let x = plane[d * np + k];
-                    let bad = chunk.qa.as_ref().is_some_and(|q| !qa_usable(rule, q[d * np + k]));
+                    let bad = chunk.qa.as_ref().is_some_and(|q| !qa_usable(rule, mask, q[d * np + k]));
                     *v = if bad { f32::NAN } else { x as f32 };
                 }
             }

@@ -274,6 +274,7 @@ mod tests {
             "2.5 * (N - R) / (N + 6 * R - 7.5 * B + 1)",
             "x = N - R; y = x * x; where(y > 0.01 and not isnan(S1), -y, coalesce(S2, 0.5))",
             "qa(N, QA_PIXEL, \"landsat_c2\") ^ 2 % 3",
+            "qa(N, QA_PIXEL, \"scl:cloud+shadow\") + qa(R, QA_PIXEL, \"hls_fmask:none\") + qa(B, QA_PIXEL, \"fmask\")",
             "clamp(nd(N, S1), -0.5, 0.5) + bits(QA_PIXEL, 8, 2) + month / 12 + t",
             "N > 0.3 = 1\nN == nan = -1e-10",
         ] {

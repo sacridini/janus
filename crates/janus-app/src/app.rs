@@ -386,7 +386,7 @@ pub struct Options {
     pub stac: Option<String>,
     /// --stac-open: its series opened as a layer once found
     pub stac_open: bool,
-    /// --stac-composite METHOD[;yearly]: its composite downloaded once found
+    /// --stac-composite METHOD[;yearly][;mask=CLASSES]: its composite downloaded once found
     pub stac_composite: Option<String>,
     /// --expr TEXT|INDEX: the inputs opened showing an expression of their bands (or an index of the library)
     pub expr: Option<String>,

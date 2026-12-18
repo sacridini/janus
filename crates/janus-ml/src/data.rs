@@ -144,7 +144,7 @@ fn read_dates(info: &Arc<CubeInfo>, inputs: &[InputBand], win: (usize, usize, us
                         buf.fill(f32::NAN);
                     } else if b.kind != "shown" && !qa.is_empty() {
                         for (v, &q) in buf.iter_mut().zip(&qa) {
-                            if q.is_nan() || q < 0.0 || !sel.qa_rule.usable(q as u32) {
+                            if q.is_nan() || q < 0.0 || !sel.qa_rule.usable_with(q as u32, sel.qa_mask) {
                                 *v = f32::NAN;
                             }
                         }
@@ -216,7 +216,7 @@ fn read_dates_at(info: &Arc<CubeInfo>, inputs: &[InputBand], t: usize, x: usize,
         let masked = sel.qa_band > 0
             && sel.qa_rule != QaRule::None
             && r.read_band_pixel(t, sel.qa_band, x, y, true)
-                .is_none_or(|q| q.is_nan() || q < 0.0 || !sel.qa_rule.usable(q as u32));
+                .is_none_or(|q| q.is_nan() || q < 0.0 || !sel.qa_rule.usable_with(q as u32, sel.qa_mask));
         inputs
             .iter()
             .map(|b| {

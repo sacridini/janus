@@ -230,6 +230,7 @@ fn harmonized_selection(raw: &CubeInfo, bands: usize) -> BandSelection {
         band: 1,
         qa_band: if qa { bands as i32 + 1 } else { 0 },
         qa_rule: if qa { raw.sel.qa_rule } else { QaRule::None },
+        qa_mask: raw.sel.qa_mask,
         chosen: true,
         ..Default::default()
     }

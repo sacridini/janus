@@ -174,7 +174,7 @@ pub struct ZeitUi {
     pub series_styles: HashMap<String, (usize, [f32; 2])>,
     pub open_style: Option<(usize, [f32; 2])>,
     /// the quality band of a series a run wrote (its band number and rule), by its folder: opened with it
-    pub series_quality: HashMap<String, (i32, janus_cube::QaRule)>,
+    pub series_quality: HashMap<String, (i32, janus_cube::QaRule, janus_cube::QaMask)>,
     /// the run folders looked at for an EOF run (a project's maps)
     pub(crate) modes_checked: std::collections::HashSet<String>,
     /// the temporal EOF and lagged-correlation runs of this session (Analysis > Modes)
@@ -2784,7 +2784,11 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
                         // a series that keeps the quality band (the topographic correction's): opened with it
                         if let Some(q) = o["qa_band"].as_i64().filter(|&q| q > 0) {
                             let rule = o["qa_rule"].as_str().and_then(janus_cube::QaRule::from_id).unwrap_or_default();
-                            self.zeit.series_quality.insert(path.clone(), (q as i32, rule));
+                            let mask = o["qa_mask"]
+                                .as_str()
+                                .and_then(|t| janus_cube::QaMask::parse(t).ok())
+                                .unwrap_or_default();
+                            self.zeit.series_quality.insert(path.clone(), (q as i32, rule, mask));
                         }
                         self.zeit.series_to_open.push((path, o["hidden"].as_bool() == Some(true)));
                     }
@@ -2891,8 +2895,9 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
             self.zeit.open_hidden = hidden;
             self.zeit.open_style = self.zeit.series_styles.remove(&path);
             match self.zeit.series_quality.remove(&path) {
-                Some((qa_band, qa_rule)) => {
-                    let sel = janus_cube::BandSelection { qa_band, qa_rule, chosen: true, ..Default::default() };
+                Some((qa_band, qa_rule, qa_mask)) => {
+                    let sel =
+                        janus_cube::BandSelection { qa_band, qa_rule, qa_mask, chosen: true, ..Default::default() };
                     self.error = None;
                     let add = !self.layers.is_empty();
                     self.opening = Some(crate::session::Opening::start_with(vec![path], add, sel, ctx));
@@ -3399,6 +3404,7 @@ pub(crate) fn series_inputs(
     if info.sel.qa_band > 0 {
         spec.qa_input = Some(vrt("_qa", info.sel.qa_band, true)?);
         spec.qa_rule = Some(info.sel.qa_rule.id().to_string());
+        spec.qa_mask = Some(info.sel.qa_mask.to_text());
     }
     for (role, b) in tool_bands(tool, info, roles) {
         spec.bands.insert(role.clone(), vrt(&format!("_{role}"), b, false)?);

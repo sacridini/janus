@@ -15,6 +15,10 @@ use crate::python::py_str;
 /// What a script needs installed, for its first lines.
 const NEEDS: &str = "Needs: pip install \"zeit-cdts>=3.2\".";
 
+/// What a script that masks by a quality band needs: Zeit 3.13, whose rules mask cloud, shadow, cirrus and snow (not
+/// water) by default and take `mask=`, as Janus does.
+const NEEDS_QA_MASK: &str = "Needs: pip install \"zeit-cdts>=3.13\".";
+
 /// A template's `@name@` places filled.
 fn fill(template: &str, values: &[(&str, String)]) -> String {
     let mut s = template.to_string();
@@ -624,6 +628,20 @@ fn qa_rule_name(rule: janus_cube::QaRule) -> &'static str {
     }
 }
 
+/// The `mask=` argument for the classes that mask when they are not the default (cloud, shadow, cirrus, snow): a
+/// tuple of names, or "none".
+fn qa_mask_arg(rule: janus_cube::QaRule, mask: janus_cube::QaMask) -> Option<String> {
+    if !rule.has_classes() || mask.is_default() {
+        return None;
+    }
+    let names: Vec<String> = mask.names().iter().map(|n| py_str(n)).collect();
+    Some(match names.len() {
+        0 => py_str("none"),
+        1 => format!("({},)", names[0]),
+        _ => format!("({})", names.join(", ")),
+    })
+}
+
 /// Whether any of these bands (file, band) has a scale or offset (true when a file cannot be read).
 fn scaled(bands: &[(String, i32)]) -> bool {
     let mut seen = std::collections::HashSet::new();
@@ -719,7 +737,10 @@ pub fn regularize(
     if qa_on && !stack && expr.is_none() {
         load.push(format!("qa={}", sel.qa_band));
         load.push(format!("qa_rule={}", py_str(qa_rule_name(sel.qa_rule))));
+        load.extend(qa_mask_arg(sel.qa_rule, sel.qa_mask).map(|m| format!("mask={m}")));
     }
+    // whether the script masks by the quality band (then it needs the Zeit of the one QA-mask convention)
+    let needs = if qa_on && (expr.is_some() || !stack) { NEEDS_QA_MASK } else { NEEDS };
     if scaled(&read_bands) {
         load.push("scale=True".into());
     }
@@ -773,7 +794,7 @@ pub fn regularize(
     let description = info.description.replace('\n', " ")
         + &if info.selection_text().is_empty() { String::new() } else { format!(": {}", info.selection_text()) };
     let mut s = format!(
-        "\"\"\"Regularize series as Janus {} ran it: Zeit's regularize_time_series makes the {method_text} of each period ({step_text}){fill_text}, a GeoTIFF per period. {NEEDS}\"\"\"\nfrom pathlib import Path\n\n",
+        "\"\"\"Regularize series as Janus {} ran it: Zeit's regularize_time_series makes the {method_text} of each period ({step_text}){fill_text}, a GeoTIFF per period. {needs}\"\"\"\nfrom pathlib import Path\n\n",
         version()
     );
     if expr.is_some() {
@@ -826,9 +847,10 @@ pub fn regularize(
             }
             qa.push("chunks=\"auto\"".into());
             s += &format!(
-                "usable = zeit.qa_mask({}, {})  # the quality band's mask, after the expression\ncube = cube.where(usable)\n",
+                "usable = zeit.qa_mask({}, {}{})  # the quality band's mask, after the expression\ncube = cube.where(usable)\n",
                 py_call("zeit.load_raster", &qa),
-                py_str(qa_rule_name(sel.qa_rule))
+                py_str(qa_rule_name(sel.qa_rule)),
+                qa_mask_arg(sel.qa_rule, sel.qa_mask).map_or(String::new(), |m| format!(", mask={m}"))
             );
         }
     }

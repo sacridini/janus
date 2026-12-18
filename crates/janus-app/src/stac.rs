@@ -53,6 +53,8 @@ pub struct CompUi {
     /// weights: day of the year, distance to clouds, sensor, scene's cover
     pub weights: [f64; 4],
     pub info: bool,
+    /// the classes of the quality band that mask (default: cloud, shadow, cirrus and snow)
+    pub qa_mask: janus_cube::QaMask,
 }
 
 impl Default for CompUi {
@@ -66,6 +68,7 @@ impl Default for CompUi {
             far: 1500.0,
             weights: [0.3, 0.5, 0.1, 0.1],
             info: true,
+            qa_mask: janus_cube::QaMask::DEFAULT,
         }
     }
 }
@@ -235,15 +238,29 @@ impl StacUi {
         Ok(())
     }
 
-    /// --stac-composite METHOD[;yearly]: the composite's method (bap, greenest, medoid, median), one a year if said.
+    /// --stac-composite METHOD[;yearly][;mask=CLASSES]: the composite's method (bap, greenest, medoid, median), one a
+    /// year if said, and the classes of the quality band that mask (cloud, shadow, cirrus, snow, water joined by
+    /// commas, or none; default cloud,shadow,cirrus,snow).
     pub fn apply_composite_option(&mut self, spec: &str) -> Result<(), String> {
         let mut p = spec.split(';').map(str::trim);
         let m = p.next().unwrap_or("bap");
-        self.comp.method = Method::ALL
+        let method = Method::ALL
             .iter()
             .position(|x| x.id() == m)
             .ok_or_else(|| format!("{m}: bap, greenest, medoid or median"))?;
-        self.comp.yearly = p.any(|x| x == "yearly");
+        let (mut yearly, mut mask) = (false, janus_cube::QaMask::DEFAULT);
+        for o in p.filter(|o| !o.is_empty()) {
+            if o == "yearly" {
+                yearly = true;
+            } else if let Some(c) = o.strip_prefix("mask=") {
+                mask = janus_cube::QaMask::parse(c).map_err(|e| format!("mask: {e}"))?;
+            } else {
+                return Err(format!("{o}: after the method, yearly or mask=cloud,shadow,cirrus,snow,water (or none)"));
+            }
+        }
+        self.comp.method = method;
+        self.comp.yearly = yearly;
+        self.comp.qa_mask = mask;
         self.composite_after = true;
         Ok(())
     }
@@ -701,6 +718,10 @@ impl State {
             ui.radio_value(&mut c.yearly, true, "One a year")
                 .on_hover_text("A composite of each calendar year's dates (search the same season of several years)");
         });
+        if has_qa {
+            ui.weak("Mask these classes of the quality band");
+            crate::panels::qa_mask_checkboxes(ui, &mut c.qa_mask);
+        }
         if method == Method::Bap {
             ui.horizontal(|ui| {
                 ui.label("Target day");
@@ -768,7 +789,7 @@ impl State {
             why = Some("the target day as MM-DD");
         }
         if !has_qa && why.is_none() {
-            ui.colored_label(theme::warning(), "no quality band ticked: clouds are not masked");
+            ui.colored_label(theme::warning(), "no quality band ticked: clouds, shadows and snow are not masked");
         }
         let label = format!("Download the composite ({})", method.label().to_lowercase());
         if ui
@@ -822,6 +843,7 @@ impl State {
             names,
             qa_band,
             qa_rule,
+            qa_mask: c.qa_mask,
             red,
             nir,
             bap: bap_options(c, s.target_doy()),
@@ -1177,7 +1199,7 @@ impl State {
                     tip += &format!(", {nm:.0} nm");
                 }
                 if b.quality != janus_cube::QaRule::None {
-                    tip += &format!("\nmasks clouds ({})", b.quality.label());
+                    tip += &format!("\nmasks clouds, shadows, cirrus and snow ({})", b.quality.label());
                 }
                 r.on_hover_text(tip);
             }
@@ -1298,5 +1320,30 @@ impl State {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_composite_option_names_the_method_the_year_and_the_classes_that_mask() {
+        use janus_cube::QaMask;
+        let mut s = StacUi::default();
+        s.apply_composite_option("bap").unwrap();
+        assert_eq!((s.comp.method, s.comp.yearly, s.comp.qa_mask), (0, false, QaMask::DEFAULT));
+        s.apply_composite_option("median;yearly;mask=cloud,shadow,snow").unwrap();
+        assert!(s.comp.yearly && Method::ALL[s.comp.method] == Method::Median);
+        assert_eq!(s.comp.qa_mask.names(), ["cloud", "shadow", "snow"]);
+        s.apply_composite_option("greenest;mask=none").unwrap();
+        assert!(!s.comp.yearly && s.comp.qa_mask == QaMask::NONE);
+        s.apply_composite_option("medoid;mask=cloud,water;yearly").unwrap();
+        assert!(s.comp.yearly && s.comp.qa_mask.names() == ["cloud", "water"]);
+        // wrong: the method, a class, an option; the options stay as they were
+        assert!(s.apply_composite_option("best").is_err());
+        assert!(s.apply_composite_option("bap;mask=fog").unwrap_err().contains("fog"));
+        assert!(s.apply_composite_option("bap;weekly").is_err());
+        assert!(Method::ALL[s.comp.method] == Method::Medoid && s.comp.qa_mask.names() == ["cloud", "water"]);
     }
 }

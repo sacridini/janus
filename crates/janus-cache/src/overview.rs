@@ -53,6 +53,9 @@ fn mtime_count(meta: &std::fs::Metadata) -> i64 {
     }
 }
 
+/// The version of the quality-mask convention in the caches' keys.
+const QA_CONVENTION: i32 = 3;
+
 /// Hash of the files behind a cube (paths, sizes, dates, nodata/scale) seeded with `salt`: the name of its caches
 /// (overview.cpp, cubeCacheKey).
 pub fn cube_cache_key(info: &CubeInfo, salt: &[u8]) -> u64 {
@@ -80,6 +83,11 @@ pub fn cube_cache_key(info: &CubeInfo, salt: &[u8]) -> u64 {
     if sel.nd_band > 0 || sel.qa_band > 0 {
         for v in [sel.band, sel.nd_band, sel.qa_band, sel.qa_rule.code()] {
             k = fnv1a(k, &v.to_le_bytes());
+        }
+        if sel.qa_band > 0 {
+            // the classes that mask, and the convention's version (3.13: cloud, shadow, cirrus and snow by default,
+            // not water): a cache built under the earlier rule is never reused
+            k = fnv1a(k, &(QA_CONVENTION << 8 | sel.qa_mask.0 as i32).to_le_bytes());
         }
         for l in &info.layers {
             for v in [l.nd_meta.no_data.unwrap_or(0.0), l.nd_meta.scale, l.nd_meta.offset] {
@@ -684,5 +692,26 @@ mod tests {
         assert_eq!(overview_size(7478, 7319, 41, 1024 << 20, 16384), (2366, 2316));
         assert_eq!(overview_size(100, 50, 3, 1 << 30, 16384), (100, 50));
         assert_eq!(overview_size(40000, 100, 3, 1 << 30, 16384), (16384, 41));
+    }
+
+    #[test]
+    fn the_key_depends_on_the_classes_that_mask() {
+        use janus_cube::{QaMask, QaRule};
+        let mut info = CubeInfo::default();
+        info.layers.push(janus_cube::Layer { path: "no-such-file.tif".into(), band: 1, ..Default::default() });
+        let plain = cube_cache_key(&info, b"s");
+        info.sel.qa_band = 2;
+        info.sel.qa_rule = QaRule::Scl;
+        let default = cube_cache_key(&info, b"s");
+        assert_ne!(plain, default, "a quality band changes the values");
+        info.sel.qa_mask = QaMask::NONE;
+        let none = cube_cache_key(&info, b"s");
+        info.sel.qa_mask = QaMask::from_names(&["cloud"]).unwrap();
+        let cloud = cube_cache_key(&info, b"s");
+        assert!(default != none && default != cloud && none != cloud);
+        // without a quality band the classes change nothing (the keys of plain series stay valid)
+        info.sel.qa_band = 0;
+        info.sel.qa_rule = QaRule::None;
+        assert_eq!(cube_cache_key(&info, b"s"), plain);
     }
 }

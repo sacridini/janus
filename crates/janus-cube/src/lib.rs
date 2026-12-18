@@ -46,22 +46,107 @@ impl Default for BandMeta {
     }
 }
 
+/// The classes of a quality band that mask observations (the convention of Zeit 3.13): cloud, shadow, cirrus, snow
+/// and water. A fill or no-data code is always masked, whatever the classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QaMask(pub u8);
+
+impl QaMask {
+    pub const CLOUD: u8 = 1;
+    pub const SHADOW: u8 = 2;
+    pub const CIRRUS: u8 = 4;
+    pub const SNOW: u8 = 8;
+    pub const WATER: u8 = 16;
+    /// The class names, in the order of the bits.
+    pub const NAMES: [&'static str; 5] = ["cloud", "shadow", "cirrus", "snow", "water"];
+    /// Cloud, shadow, cirrus and snow (not water).
+    pub const DEFAULT: QaMask = QaMask(Self::CLOUD | Self::SHADOW | Self::CIRRUS | Self::SNOW);
+    /// Only the fill is masked.
+    pub const NONE: QaMask = QaMask(0);
+
+    pub fn has(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+
+    pub fn is_default(self) -> bool {
+        self == Self::DEFAULT
+    }
+
+    /// The names of the classes, in the order of `NAMES`.
+    pub fn names(self) -> Vec<&'static str> {
+        Self::NAMES.iter().enumerate().filter(|(i, _)| self.0 >> i & 1 != 0).map(|(_, n)| *n).collect()
+    }
+
+    /// From class names ("cloud", "shadow", "cirrus", "snow", "water"; an empty list masks no class); unknown names
+    /// are an error.
+    pub fn from_names<S: AsRef<str>>(names: &[S]) -> Result<QaMask, String> {
+        let mut m = 0u8;
+        for n in names {
+            let n = n.as_ref().trim().to_ascii_lowercase();
+            match Self::NAMES.iter().position(|k| *k == n) {
+                Some(i) => m |= 1 << i,
+                None => {
+                    return Err(format!(
+                        "unknown quality class \"{n}\" (use cloud, shadow, cirrus, snow, water, or \"none\" / \"default\")"
+                    ));
+                }
+            }
+        }
+        Ok(QaMask(m))
+    }
+
+    /// "default" (or empty): cloud, shadow, cirrus and snow; "none": no class (only the fill); else names separated
+    /// by commas, semicolons, spaces or "+" ("cloud,shadow,snow").
+    pub fn parse(text: &str) -> Result<QaMask, String> {
+        let t = text.trim().to_ascii_lowercase();
+        match t.as_str() {
+            "" | "default" => Ok(Self::DEFAULT),
+            "none" => Ok(Self::NONE),
+            _ => {
+                let names: Vec<&str> = t
+                    .split(|c: char| c == ',' || c == ';' || c == '+' || c.is_whitespace())
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                Self::from_names(&names)
+            }
+        }
+    }
+
+    /// Text that `parse` reads back: "default", "none" or the names joined by commas.
+    pub fn to_text(self) -> String {
+        if self.is_default() {
+            "default".into()
+        } else if self.0 == 0 {
+            "none".into()
+        } else {
+            self.names().join(",")
+        }
+    }
+}
+
+impl Default for QaMask {
+    fn default() -> Self {
+        QaMask::DEFAULT
+    }
+}
+
 /// How the quality band marks usable observations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum QaRule {
     #[default]
     None,
-    /// Fmask codes: 0 clear land, 1 water usable; 2 shadow, 3 snow, 4 cloud, 255 fill masked
+    /// Fmask codes: 0 clear land, 1 water, 2 shadow, 3 snow, 4 cloud, 255 fill
     Fmask,
-    /// Landsat Collection 2 QA_PIXEL bits: fill, dilated cloud, cloud, shadow, snow masked
+    /// Landsat Collection 2 QA_PIXEL bits: 0 fill, 1 dilated cloud, 2 cirrus, 3 cloud, 4 shadow, 5 snow, 6 clear,
+    /// 7 water
     LandsatC2,
     /// a generic mask: 0 = masked, anything else usable
     NonZero,
-    /// Sentinel-2's scene classification (SCL): 4 vegetation, 5 bare soil, 6 water usable; no data, saturated,
-    /// shadows, clouds, cirrus, snow and unclassified masked
+    /// Sentinel-2's scene classification (SCL): 3 shadow, 6 water, 8 and 9 cloud, 10 cirrus, 11 snow; 0, 1, 2 (no
+    /// data, saturated, dark area) always masked, 4, 5 and 7 clear
     Scl,
-    /// HLS's Fmask bits (Harmonized Landsat Sentinel-2 v2.0): 1 cloud, 2 adjacent to a cloud or shadow, 3 cloud
-    /// shadow, 4 snow or ice masked; 255 fill
+    /// HLS's Fmask bits (Harmonized Landsat Sentinel-2 v2.0): 0 cirrus, 1 cloud, 2 adjacent to a cloud or shadow, 3
+    /// cloud shadow, 4 snow or ice, 5 water; 255 fill
     HlsFmask,
 }
 
@@ -100,29 +185,103 @@ impl QaRule {
         }
     }
 
-    pub fn usable(self, code: u32) -> bool {
+    /// Whether the classes of the mask apply to the rule (the generic mask and no rule have none).
+    pub fn has_classes(self) -> bool {
+        !matches!(self, QaRule::None | QaRule::NonZero)
+    }
+
+    /// What a code is: None for a code that is always masked (fill, no data), else the classes it belongs to (a
+    /// set of `QaMask` bits; 0 for a clear pixel).
+    fn classes(self, code: u32) -> Option<u8> {
+        const CLOUD: u8 = QaMask::CLOUD;
+        const SHADOW: u8 = QaMask::SHADOW;
+        const CIRRUS: u8 = QaMask::CIRRUS;
+        const SNOW: u8 = QaMask::SNOW;
+        const WATER: u8 = QaMask::WATER;
+        let bit = |b: u32| code >> b & 1 != 0;
         match self {
-            QaRule::Fmask => code == 0 || code == 1,
-            // bits 0 fill, 1 dilated cloud, 3 cloud, 4 cloud shadow, 5 snow
-            QaRule::LandsatC2 => code & 0x3B == 0,
-            QaRule::NonZero => code != 0,
-            QaRule::Scl => (4..=6).contains(&code),
-            QaRule::HlsFmask => code != 255 && code & 0x1E == 0,
-            QaRule::None => true,
+            QaRule::None => Some(0),
+            QaRule::NonZero => (code != 0).then_some(0),
+            QaRule::Fmask => match code {
+                0 => Some(0),
+                1 => Some(WATER),
+                2 => Some(SHADOW),
+                3 => Some(SNOW),
+                4 => Some(CLOUD),
+                _ => None,
+            },
+            QaRule::LandsatC2 => {
+                if bit(0) {
+                    return None;
+                }
+                let mut c = 0;
+                // the clear bit (6) must be set for the pixel to be free of cloud
+                if bit(1) || bit(3) || !bit(6) {
+                    c |= CLOUD;
+                }
+                if bit(4) {
+                    c |= SHADOW;
+                }
+                if bit(2) {
+                    c |= CIRRUS;
+                }
+                if bit(5) {
+                    c |= SNOW;
+                }
+                if bit(7) {
+                    c |= WATER;
+                }
+                Some(c)
+            }
+            QaRule::Scl => match code {
+                0..=2 => None,
+                3 => Some(SHADOW),
+                4 | 5 | 7 => Some(0),
+                6 => Some(WATER),
+                8 | 9 => Some(CLOUD),
+                10 => Some(CIRRUS),
+                11 => Some(SNOW),
+                _ => None,
+            },
+            QaRule::HlsFmask => {
+                if code == 255 {
+                    return None;
+                }
+                let mut c = 0;
+                if bit(1) || bit(2) {
+                    c |= CLOUD;
+                }
+                if bit(3) {
+                    c |= SHADOW;
+                }
+                if bit(0) {
+                    c |= CIRRUS;
+                }
+                if bit(4) {
+                    c |= SNOW;
+                }
+                if bit(5) {
+                    c |= WATER;
+                }
+                Some(c)
+            }
         }
     }
 
-    /// A cloud or a cloud's shadow (what a best available pixel's score keeps its distance from), not merely a
-    /// pixel without data: SCL's cloud shadow, cloud of medium and high probability and thin cirrus; QA_PIXEL's
-    /// dilated cloud, cirrus, cloud and shadow bits (not a fill); Fmask's shadow and cloud.
+    /// Whether the observation stays: not a fill, and in none of the classes of `mask`.
+    pub fn usable_with(self, code: u32, mask: QaMask) -> bool {
+        self.classes(code).is_some_and(|c| c & mask.0 == 0)
+    }
+
+    /// `usable_with` the default classes (cloud, shadow, cirrus and snow).
+    pub fn usable(self, code: u32) -> bool {
+        self.usable_with(code, QaMask::DEFAULT)
+    }
+
+    /// A cloud, a cloud's shadow or cirrus (what a best available pixel's score keeps its distance from), not
+    /// merely a pixel without data, snow or water.
     pub fn is_cloud(self, code: u32) -> bool {
-        match self {
-            QaRule::Fmask => code == 2 || code == 4,
-            QaRule::LandsatC2 => code & 1 == 0 && code & 0x1E != 0,
-            QaRule::Scl => matches!(code, 3 | 8 | 9 | 10),
-            QaRule::HlsFmask => code != 255 && code & 0x0E != 0,
-            QaRule::NonZero | QaRule::None => false,
-        }
+        self.classes(code).is_some_and(|c| c & (QaMask::CLOUD | QaMask::SHADOW | QaMask::CIRRUS) != 0)
     }
 }
 
@@ -137,6 +296,8 @@ pub struct BandSelection {
     /// > 0: the quality band; unusable observations become no-data
     pub qa_band: i32,
     pub qa_rule: QaRule,
+    /// the classes of the quality band that mask (default: cloud, shadow, cirrus and snow)
+    pub qa_mask: QaMask,
     /// set by the user: no automatic quality band or index
     pub chosen: bool,
     /// an expression over the date's bands (an index of the library, one typed): shown instead of the band or
@@ -154,6 +315,7 @@ impl Default for BandSelection {
             nd_band: 0,
             qa_band: 0,
             qa_rule: QaRule::None,
+            qa_mask: QaMask::DEFAULT,
             chosen: false,
             expr: calc::ExprId::NONE,
             stack: None,
@@ -343,6 +505,9 @@ impl CubeInfo {
         };
         if self.sel.qa_band > 0 && self.sel.qa_rule != QaRule::None {
             s += &format!(", QA {}", name(self.sel.qa_band));
+            if self.sel.qa_rule.has_classes() && !self.sel.qa_mask.is_default() {
+                s += &format!(" (masks {})", self.sel.qa_mask.to_text());
+            }
         }
         s
     }
@@ -774,6 +939,7 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
                 nd_band: if sel.expr.is_some() { 0 } else { sel.nd_band.clamp(1, n as i32) },
                 qa_band: 0,
                 qa_rule: QaRule::None,
+                qa_mask: QaMask::DEFAULT,
                 chosen: true,
                 expr: sel.expr,
                 stack: None,
@@ -1009,25 +1175,35 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
     Ok(info)
 }
 
+/// The quality rule a band's name suggests (Fmask, QA_PIXEL, SCL), None if it names none.
+pub fn quality_rule_of_name(name: &str) -> QaRule {
+    let l = name.to_lowercase();
+    if l.contains("fmask") {
+        QaRule::Fmask
+    } else if l.contains("qa_pixel") {
+        QaRule::LandsatC2
+    } else if l == "scl" || l.starts_with("scl ") || l.starts_with("scl_") {
+        QaRule::Scl
+    } else {
+        QaRule::None
+    }
+}
+
 /// A quality band recognised by name masks clouds from the start (the Display panel can turn it off).
 fn quality_by_name(info: &mut CubeInfo, sel: &BandSelection) {
     if !sel.chosen && sel.qa_band == 0 {
         for (b, name) in info.band_names.iter().enumerate() {
-            let l = name.to_lowercase();
-            let rule = if l.contains("fmask") {
-                QaRule::Fmask
-            } else if l.contains("qa_pixel") {
-                QaRule::LandsatC2
-            } else if l == "scl" || l.starts_with("scl ") || l.starts_with("scl_") {
-                QaRule::Scl
-            } else {
-                QaRule::None
-            };
+            let rule = quality_rule_of_name(name);
             if rule != QaRule::None {
                 info.sel.qa_band = b as i32 + 1;
                 info.sel.qa_rule = rule;
                 break;
             }
+        }
+    } else if sel.qa_band > 0 && sel.qa_rule == QaRule::None {
+        // a quality band given without its rule (the MCP's, a script's): the rule its name says
+        if let Some(name) = info.band_names.get(sel.qa_band as usize - 1) {
+            info.sel.qa_rule = quality_rule_of_name(name);
         }
     }
     if info.sel.qa_band <= 0 {
@@ -1219,19 +1395,44 @@ mod tests {
 
     #[test]
     fn quality_rules() {
-        assert!(QaRule::Fmask.usable(1) && !QaRule::Fmask.usable(4));
-        // HLS: water (bit 5) and aerosol (6, 7) usable; cloud, adjacent, shadow, snow and the fill masked
+        // the default classes: cloud, shadow, cirrus and snow masked, water kept
+        assert!(QaRule::Fmask.usable(1) && !QaRule::Fmask.usable(4) && !QaRule::Fmask.usable(3));
+        // HLS: cirrus (bit 0), cloud (1), adjacent (2), shadow (3) and snow (4) masked; water (5) and aerosol (6, 7)
+        // kept; 255 fill
         assert!(QaRule::HlsFmask.usable(0) && QaRule::HlsFmask.usable(32 | 64) && !QaRule::HlsFmask.usable(255));
-        assert!(!QaRule::HlsFmask.usable(2) && !QaRule::HlsFmask.usable(16));
+        assert!(!QaRule::HlsFmask.usable(2) && !QaRule::HlsFmask.usable(16) && !QaRule::HlsFmask.usable(1));
         assert!(QaRule::HlsFmask.is_cloud(8) && !QaRule::HlsFmask.is_cloud(16) && !QaRule::HlsFmask.is_cloud(255));
+        assert!(QaRule::HlsFmask.is_cloud(1), "cirrus counts as cloud for the distance");
         assert!(QaRule::Scl.is_cloud(9) && !QaRule::Scl.is_cloud(0) && QaRule::LandsatC2.is_cloud(1 << 3));
         assert!(!QaRule::LandsatC2.is_cloud(1 | 1 << 3), "a fill is no cloud");
-        // Landsat C2: bit 3 (cloud) masks, bit 6 (clear) does not
+        // Landsat C2: the clear bit (6) must be set; cloud, cirrus, shadow and snow masked, water kept
         assert!(!QaRule::LandsatC2.usable(1 << 3) && QaRule::LandsatC2.usable(1 << 6));
+        assert!(!QaRule::LandsatC2.usable(1 << 6 | 1 << 2), "cirrus");
+        assert!(!QaRule::LandsatC2.usable(1 << 6 | 1 << 5), "snow");
+        assert!(QaRule::LandsatC2.usable(1 << 6 | 1 << 7), "water");
         assert!(QaRule::NonZero.usable(7) && !QaRule::NonZero.usable(0));
-        // SCL: vegetation, soil and water kept; cloud shadow (3), clouds (8, 9), cirrus (10), snow (11) masked
-        assert!([4, 5, 6].iter().all(|&c| QaRule::Scl.usable(c)));
-        assert!([0, 1, 2, 3, 7, 8, 9, 10, 11].iter().all(|&c| !QaRule::Scl.usable(c)));
+        // SCL: vegetation, soil, water and unclassified kept; shadow (3), clouds (8, 9), cirrus (10), snow (11) masked
+        assert!([4, 5, 6, 7].iter().all(|&c| QaRule::Scl.usable(c)));
+        assert!([0, 1, 2, 3, 8, 9, 10, 11, 12].iter().all(|&c| !QaRule::Scl.usable(c)));
+        // the classes are the user's: water too, or none (only the fill)
+        let water = QaMask::from_names(&["cloud", "shadow", "cirrus", "snow", "water"]).unwrap();
+        assert!(
+            !QaRule::Scl.usable_with(6, water) && QaRule::Scl.usable_with(11, QaMask::from_names(&["cloud"]).unwrap())
+        );
+        assert!(QaRule::Scl.usable_with(9, QaMask::NONE) && !QaRule::Scl.usable_with(0, QaMask::NONE));
+    }
+
+    #[test]
+    fn qa_mask_text() {
+        assert_eq!(QaMask::parse("default").unwrap(), QaMask::DEFAULT);
+        assert_eq!(QaMask::parse("").unwrap(), QaMask::DEFAULT);
+        assert_eq!(QaMask::parse("none").unwrap(), QaMask::NONE);
+        assert_eq!(QaMask::parse("Cloud, shadow;snow").unwrap().names(), ["cloud", "shadow", "snow"]);
+        assert!(QaMask::parse("clouds").unwrap_err().contains("unknown quality class"));
+        assert!(QaMask::from_names::<&str>(&[]).unwrap() == QaMask::NONE);
+        for m in [QaMask::DEFAULT, QaMask::NONE, QaMask(31), QaMask(5)] {
+            assert_eq!(QaMask::parse(&m.to_text()).unwrap(), m);
+        }
     }
 
     #[test]

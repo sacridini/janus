@@ -150,6 +150,7 @@ fn composite_options(a: &Value, bands: &[BandChoice], items: &[Item], threads: u
         .iter()
         .find(|x| x.id() == m)
         .ok_or(format!("composite.method: bap, greenest, medoid or median, not {m:?}"))?;
+    let qa_mask = crate::mcp::qa_mask_arg(o.get("mask"), "composite.mask")?;
     let (mut idx, mut names) = (vec![], vec![]);
     let (mut qa_band, mut qa_rule) = (0, janus_cube::QaRule::None);
     for (i, b) in bands.iter().enumerate() {
@@ -207,6 +208,7 @@ fn composite_options(a: &Value, bands: &[BandChoice], items: &[Item], threads: u
         names,
         qa_band,
         qa_rule,
+        qa_mask,
         red,
         nir,
         bap: janus_zeit::composite::BapOptions {

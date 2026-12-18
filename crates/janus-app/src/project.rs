@@ -120,6 +120,8 @@ pub struct Selection {
     pub nd_band: i32,
     pub qa_band: i32,
     pub qa_rule: String,
+    /// the quality band's classes that mask: "default" (cloud, shadow, cirrus, snow; also absent), "none", or names
+    pub qa_mask: String,
     pub chosen: bool,
     pub expr_name: String,
     pub expr_text: String,
@@ -133,6 +135,7 @@ impl Selection {
             nd_band: s.nd_band,
             qa_band: s.qa_band,
             qa_rule: s.qa_rule.id().into(),
+            qa_mask: s.qa_mask.to_text(),
             chosen: s.chosen,
             expr_name: if s.expr.is_some() { s.expr.name() } else { String::new() },
             expr_text: if s.expr.is_some() { s.expr.text() } else { String::new() },
@@ -151,6 +154,7 @@ impl Selection {
             nd_band: self.nd_band,
             qa_band: self.qa_band,
             qa_rule: rule,
+            qa_mask: janus_cube::QaMask::parse(&self.qa_mask).unwrap_or_default(),
             chosen: self.chosen,
             expr: if self.expr_text.is_empty() {
                 janus_cube::calc::ExprId::NONE
@@ -1208,5 +1212,26 @@ mod tests {
         std::fs::write(&f, "{}").unwrap();
         assert!(Project::read(&f).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_quality_classes_are_saved_and_an_old_project_has_the_default() {
+        use janus_cube::{QaMask, QaRule};
+        for mask in [QaMask::DEFAULT, QaMask::NONE, QaMask::from_names(&["cloud", "water"]).unwrap()] {
+            let sel = janus_cube::BandSelection {
+                qa_band: 5,
+                qa_rule: QaRule::Scl,
+                qa_mask: mask,
+                chosen: true,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&Selection::of(&sel)).unwrap();
+            let back: Selection = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.band_selection().qa_mask, mask, "{json}");
+        }
+        // a project saved before the classes had none: the default (cloud, shadow, cirrus, snow)
+        let old: Selection = serde_json::from_str(r#"{"band":1,"qa_band":5,"qa_rule":"scl","chosen":true}"#).unwrap();
+        assert_eq!(old.band_selection().qa_mask, QaMask::DEFAULT);
+        assert_eq!(old.band_selection().qa_rule, QaRule::Scl);
     }
 }

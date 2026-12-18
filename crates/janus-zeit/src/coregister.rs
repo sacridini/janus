@@ -200,10 +200,11 @@ fn read_date(
     let values = inputs.read_dates_with(&[role.to_string()], &[k], x0, y0, w, h, false)?.swap_remove(0);
     let codes = inputs.qa_codes(&[k], x0, y0, w, h)?.map(|mut c| c.swap_remove(0));
     let rule = inputs.qa_rule().map(str::to_string);
+    let mask = inputs.qa_mask();
     let mut valid: Vec<bool> = values
         .iter()
         .enumerate()
-        .map(|(i, v)| v.is_finite() && codes.as_ref().is_none_or(|c| qa_usable(rule.as_deref(), c[i])))
+        .map(|(i, v)| v.is_finite() && codes.as_ref().is_none_or(|c| qa_usable(rule.as_deref(), mask, c[i])))
         .collect();
     let share = valid.iter().filter(|&&v| v).count() as f64 / valid.len().max(1) as f64;
     grow_invalid(&mut valid, w, h, buffer);
@@ -216,10 +217,11 @@ fn clear_share(inputs: &mut Inputs, role: &str, k: usize, window: [usize; 4]) ->
     let [x0, y0, x1, y1] = window;
     let (w, h) = (x1 - x0, y1 - y0);
     let rule = inputs.qa_rule().map(str::to_string);
+    let mask = inputs.qa_mask();
     let n = (w * h).max(1) as f64;
     if let Some(mut codes) = inputs.qa_codes(&[k], x0, y0, w, h)? {
         let codes = codes.swap_remove(0);
-        return Ok(codes.iter().filter(|&&c| qa_usable(rule.as_deref(), c)).count() as f64 / n);
+        return Ok(codes.iter().filter(|&&c| qa_usable(rule.as_deref(), mask, c)).count() as f64 / n);
     }
     let v = inputs.read_dates_with(&[role.to_string()], &[k], x0, y0, w, h, false)?.swap_remove(0);
     Ok(v.iter().filter(|x| x.is_finite()).count() as f64 / n)
@@ -244,6 +246,7 @@ fn composite(
     let [x0, y0, x1, y1] = window;
     let (w, h) = (x1 - x0, y1 - y0);
     let rule = inputs.qa_rule().map(str::to_string);
+    let mask = inputs.qa_mask();
     let strip = planes::strip_rows(dates.len(), 1, w, h);
     let mut data = vec![0f32; w * h];
     let mut valid = vec![false; w * h];
@@ -260,7 +263,7 @@ fn composite(
         for p in 0..np {
             stack.clear();
             for (d, plane) in planes_in.iter().enumerate() {
-                let kept = codes.as_ref().is_none_or(|c| qa_usable(rule.as_deref(), c[d][p]));
+                let kept = codes.as_ref().is_none_or(|c| qa_usable(rule.as_deref(), mask, c[d][p]));
                 if plane[p].is_finite() && kept {
                     stack.push(plane[p]);
                 }
@@ -1413,6 +1416,7 @@ pub(crate) fn run(
         if has_qa {
             output["qa_band"] = json!(nb + 1);
             output["qa_rule"] = json!(spec.qa_rule);
+            output["qa_mask"] = json!(spec.qa_mask().to_text());
         }
         outputs.push(output);
     }
@@ -1636,7 +1640,7 @@ mod tests {
         assert_eq!(fill_code(Some("hls_fmask")), 255.0);
         assert_eq!(fill_code(Some("landsat_c2")), 1.0);
         for rule in ["fmask", "hls_fmask", "landsat_c2", "nonzero", "scl"] {
-            assert!(!crate::job::qa_usable(Some(rule), fill_code(Some(rule))), "{rule}");
+            assert!(!crate::job::qa_usable(Some(rule), janus_cube::QaMask::NONE, fill_code(Some(rule))), "{rule}");
         }
     }
 }

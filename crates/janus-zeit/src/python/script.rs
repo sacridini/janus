@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use janus_cube::{CubeInfo, QaRule};
+use janus_cube::{CubeInfo, QaMask, QaRule};
 
 use super::{ToolCall, tool_call, wrap_call};
 use crate::pixel::{Params, PixelInput};
@@ -170,6 +170,25 @@ fn rule_arg(rule: QaRule) -> &'static str {
         QaRule::HlsFmask => "hls_fmask",
         QaRule::NonZero => "nonzero",
     }
+}
+
+/// The `mask=` argument of `load_raster` and `zeit.qa_mask` for the classes that mask, when they are not the default
+/// (cloud, shadow, cirrus and snow): a tuple of names, or "none". The rules without classes take none.
+fn mask_arg(rule: QaRule, mask: QaMask) -> Option<String> {
+    if !rule.has_classes() || mask.is_default() {
+        return None;
+    }
+    let names = mask.names();
+    Some(match names.len() {
+        0 => "\"none\"".to_string(),
+        1 => format!("(\"{}\",)", names[0]),
+        _ => format!("({})", names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ")),
+    })
+}
+
+/// `, mask=...` for a call of `zeit.qa_mask` ("" for the default classes).
+fn mask_suffix(rule: QaRule, mask: QaMask) -> String {
+    mask_arg(rule, mask).map_or(String::new(), |m| format!(", mask={m}"))
 }
 
 /// The lines of the script.
@@ -385,6 +404,10 @@ const ZEIT_WITH_EOF: &str = "\"zeit-cdts>=3.8\"";
 /// What `pip install` needs for a script of Zeit's `mnf`, `cva`, `imad`, `radcal`, `omnibus` or `topographic_correction` (Zeit 3.9).
 const ZEIT_WITH_CHANGE: &str = "\"zeit-cdts>=3.9\"";
 
+/// What `pip install` needs for a script that masks by a quality band (`load_raster(qa=)`, `zeit.qa_mask`): Zeit 3.13,
+/// whose rules mask cloud, shadow, cirrus and snow (not water) by default and take `mask=`, as Janus does.
+const ZEIT_WITH_QA_MASK: &str = "\"zeit-cdts>=3.13\"";
+
 /// The Python of a pin's or an ROI's series (and the tools fitted on it).
 pub fn pixel_script(spec: &Spec) -> Result<String, String> {
     let info = spec.info;
@@ -531,6 +554,8 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
     let loads = Cell::new(0usize);
     // whether it needs Zeit 3.2.1: `qa_to_fmask`, NaN in CCDC's and S-CCD's bands, a pixel for CODED and Tmask
     let zeit_321 = Cell::new(false);
+    // whether the script masks by a quality band (it then needs the Zeit of the one QA-mask convention)
+    let qa_masking = Cell::new(false);
 
     // whether a band of the files has a scale or an offset (`load_raster(scale=True)` applies them)
     let needs_scale = |nums: &[i32]| -> bool {
@@ -579,8 +604,12 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
             }
             if let Some((band, rule)) = qa {
                 new_zeit.set(true);
+                qa_masking.set(true);
                 a.push(format!("qa={band}"));
                 a.push(format!("qa_rule=\"{}\"", rule_arg(rule)));
+                if let Some(m) = mask_arg(rule, sel.qa_mask) {
+                    a.push(format!("mask={m}"));
+                }
             }
             if shared {
                 a.push("**region".into());
@@ -759,9 +788,11 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
                 }
                 if masks {
                     new_zeit.set(true);
+                    qa_masking.set(true);
                     body.line(format!(
-                        "series = series.where(zeit.qa_mask({qa_expr}, \"{}\"))  # the observations the quality band keeps",
-                        rule_arg(sel.qa_rule)
+                        "series = series.where(zeit.qa_mask({qa_expr}, \"{}\"{}))  # the observations the quality band keeps",
+                        rule_arg(sel.qa_rule),
+                        mask_suffix(sel.qa_rule, sel.qa_mask)
                     ));
                 }
             }
@@ -845,9 +876,11 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
                 role_cube(&mut body, "fine_cube", &fine_names, &bands, &names_list(&fine_names))?;
                 if qa_on {
                     new_zeit.set(true);
+                    qa_masking.set(true);
                     body.line(format!(
-                        "fine_cube = fine_cube.where(zeit.qa_mask(qa, \"{}\"))  # the dates the quality band refuses",
-                        rule_arg(sel.qa_rule)
+                        "fine_cube = fine_cube.where(zeit.qa_mask(qa, \"{}\"{}))  # the dates the quality band refuses",
+                        rule_arg(sel.qa_rule),
+                        mask_suffix(sel.qa_rule, sel.qa_mask)
                     ));
                 }
             }
@@ -1156,9 +1189,11 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
                 tool_code.line("fine_cube = harmonized  # ImproPhe's fine series: the harmonized bands of each date");
                 if qa_on {
                     new_zeit.set(true);
+                    qa_masking.set(true);
                     tool_code.line(format!(
-                        "fine_cube = fine_cube.where(zeit.qa_mask(qa, \"{}\"))  # the dates the quality band refuses",
-                        rule_arg(sel.qa_rule)
+                        "fine_cube = fine_cube.where(zeit.qa_mask(qa, \"{}\"{}))  # the dates the quality band refuses",
+                        rule_arg(sel.qa_rule),
+                        mask_suffix(sel.qa_rule, sel.qa_mask)
                     ));
                 }
             }
@@ -1258,7 +1293,9 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
         spec.name,
         // what `load_raster` and the indices gained in Zeit 3.2: scale=, qa=, bands=, window=, pixel=, nd; and in 3.2.1
         // what the pin's code did by hand
-        if calls.iter().any(|(_, _, c)| matches!(c.tool.as_str(), "mnf" | "cva" | "imad" | "radcal" | "omnibus" | "topocorr")) {
+        if qa_masking.get() {
+            ZEIT_WITH_QA_MASK
+        } else if calls.iter().any(|(_, _, c)| matches!(c.tool.as_str(), "mnf" | "cva" | "imad" | "radcal" | "omnibus" | "topocorr")) {
             ZEIT_WITH_CHANGE
         } else if calls.iter().any(|(_, _, c)| c.tool == "eof" || c.tool == "lagged_correlation") {
             ZEIT_WITH_EOF

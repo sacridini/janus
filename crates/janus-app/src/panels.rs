@@ -1053,9 +1053,13 @@ impl State {
                 })
                 .response
                 .on_hover_text(
-                    "Dates whose quality code is not usable (cloud, shadow, snow, fill)\nbecome no-data in the map, \
-                     the charts and the tools.",
+                    "Observations the quality code marks as cloud, shadow, cirrus or snow (and fill or no data)\n\
+                     become no-data in the map, the charts and the tools. Water is kept unless ticked.",
                 );
+            if sel.qa_rule.has_classes() {
+                ui.weak("Mask these classes");
+                qa_mask_checkboxes(ui, &mut sel.qa_mask);
+            }
         } else {
             sel.qa_rule = QaRule::None;
         }
@@ -1064,6 +1068,7 @@ impl State {
             && sel.nd_band == info.sel.nd_band
             && sel.qa_band == info.sel.qa_band
             && sel.qa_rule == info.sel.qa_rule
+            && (sel.qa_mask == info.sel.qa_mask || !sel.qa_rule.has_classes())
             && sel.expr == info.sel.expr;
         if !same {
             let sel = *sel;
@@ -1587,6 +1592,23 @@ pub(crate) fn path_label(ui: &mut Ui, text: &str) -> egui::Response {
     crate::layout_audit::cut_on_purpose(text);
     ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate().show_tooltip_when_elided(false))
         .on_hover_text(text)
+}
+
+/// Cloud, shadow, cirrus, snow and water: the classes of the quality band that mask (all unticked: only the fill).
+pub(crate) fn qa_mask_checkboxes(ui: &mut egui::Ui, mask: &mut janus_cube::QaMask) {
+    ui.horizontal_wrapped(|ui| {
+        for (i, name) in ["Cloud", "Shadow", "Cirrus", "Snow", "Water"].iter().enumerate() {
+            let bit = 1u8 << i;
+            let mut on = mask.0 & bit != 0;
+            if ui
+                .checkbox(&mut on, *name)
+                .on_hover_text("Untick every class to mask only the fill (no data) of the quality band.")
+                .changed()
+            {
+                mask.0 = if on { mask.0 | bit } else { mask.0 & !bit };
+            }
+        }
+    });
 }
 
 #[cfg(test)]

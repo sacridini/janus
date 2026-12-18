@@ -14,6 +14,8 @@ use gdal::{Dataset, DriverManager, Metadata};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use janus_cube::{QaMask, QaRule};
+
 use crate::manifest::{Output, Tool, manifest};
 use crate::pixel::{Params, PixelInput, Shown};
 
@@ -33,6 +35,10 @@ pub struct JobSpec {
     pub qa_input: Option<String>,
     #[serde(default)]
     pub qa_rule: Option<String>,
+    /// the quality band's classes that mask: "default" (cloud, shadow, cirrus, snow), "none" or names joined by
+    /// commas; absent = the default
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa_mask: Option<String>,
     /// multiband tools: each mapped role's band
     #[serde(default)]
     pub bands: BTreeMap<String, String>,
@@ -175,6 +181,11 @@ fn describe_classes(band: &mut gdal::raster::RasterBand, classes: &[ClassDef], s
 }
 
 impl JobSpec {
+    /// The classes of the quality band that mask (the default when the spec names none or names them wrongly).
+    pub fn qa_mask(&self) -> QaMask {
+        self.qa_mask.as_deref().and_then(|t| QaMask::parse(t).ok()).unwrap_or_default()
+    }
+
     /// Zeit's n_jobs.
     pub fn n_jobs(&self) -> i32 {
         match self.threads {
@@ -261,17 +272,14 @@ impl JobCtx {
 /// A tool's maps of a chunk by output id: [pixels] for a map, [T][pixels] for a series.
 pub type ChunkOut = BTreeMap<String, Vec<f64>>;
 
-/// The observations the quality rule keeps (NaN codes unusable; the bridge's qa_usable).
-pub fn qa_usable(rule: Option<&str>, qa: f64) -> bool {
+/// The observations the quality rule keeps, under the classes of `mask` (NaN codes unusable; the bridge's
+/// qa_usable). A rule the quality rules do not name keeps everything finite.
+pub fn qa_usable(rule: Option<&str>, mask: QaMask, qa: f64) -> bool {
     let ok = qa.is_finite() && qa >= 0.0;
-    let code = if ok { qa as i64 } else { 0 };
-    let keep = match rule {
-        Some("fmask") => code == 0 || code == 1,
-        Some("landsat_c2") => code & 0x3B == 0,
-        Some("nonzero") => code != 0,
-        Some("scl") => (4..=6).contains(&code),
-        Some("hls_fmask") => code != 255 && code & 0x1E == 0,
-        _ => true,
+    let code = if ok { qa as u32 } else { 0 };
+    let keep = match rule.and_then(QaRule::from_id) {
+        Some(r) => r.usable_with(code, mask),
+        None => true,
     };
     ok && keep
 }
@@ -462,7 +470,7 @@ impl Inputs {
         if let Some(q) = &qa {
             let rule = self.spec.qa_rule.as_deref();
             for (v, &code) in stack.iter_mut().zip(q) {
-                if !qa_usable(rule, code) {
+                if !qa_usable(rule, self.spec.qa_mask(), code) {
                     *v = f64::NAN;
                 }
             }
@@ -611,11 +619,12 @@ impl Inputs {
         }
         // the quality band's refusals, and the mask's pixels outside
         let rule = self.spec.qa_rule.clone();
+        let mask = self.spec.qa_mask();
         if let Some(qa) = self.qa.as_mut().filter(|_| apply_qa) {
             for (di, &d) in dates.iter().enumerate() {
                 let codes = read(qa.ds(), d + 1..=d + 1, x0, y0, w, h, true)?;
                 for (p, &code) in codes.iter().enumerate() {
-                    if !qa_usable(rule.as_deref(), code) {
+                    if !qa_usable(rule.as_deref(), mask, code) {
                         for b in 0..roles.len() {
                             out[di][b * n + p] = f64::NAN;
                         }
@@ -652,6 +661,11 @@ impl Inputs {
     ) -> Result<Option<Vec<Vec<f64>>>, String> {
         let Some(qa) = &mut self.qa else { return Ok(None) };
         dates.iter().map(|&d| read(qa.ds(), d + 1..=d + 1, x0, y0, w, h, true)).collect::<Result<Vec<_>, _>>().map(Some)
+    }
+
+    /// The classes of the quality band that mask (the default without any).
+    pub(crate) fn qa_mask(&self) -> QaMask {
+        self.spec.qa_mask()
     }
 
     /// The quality rule of the series (None without one).
@@ -1479,6 +1493,35 @@ fn run_layers(
 mod tests {
     use super::*;
     use crate::manifest::Param;
+
+    #[test]
+    fn the_quality_rule_keeps_what_its_classes_leave() {
+        let (cloud, snow, water) = (64.0 + 8.0, 64.0 + 32.0, 64.0 + 128.0);
+        let default = QaMask::DEFAULT;
+        // cloud, shadow, cirrus and snow masked, water kept, NaN never usable
+        assert!(!qa_usable(Some("landsat_c2"), default, cloud) && !qa_usable(Some("landsat_c2"), default, snow));
+        assert!(qa_usable(Some("landsat_c2"), default, water) && !qa_usable(Some("landsat_c2"), default, f64::NAN));
+        assert!(!qa_usable(Some("scl"), default, 11.0) && qa_usable(Some("scl"), default, 6.0));
+        assert!(qa_usable(Some("scl"), default, 7.0) && !qa_usable(Some("scl"), default, 0.0));
+        assert!(!qa_usable(Some("hls_fmask"), default, 16.0) && qa_usable(Some("hls_fmask"), default, 32.0));
+        assert!(!qa_usable(Some("fmask"), default, 3.0) && qa_usable(Some("fmask"), default, 1.0));
+        // the classes chosen
+        let water_too = QaMask::from_names(&["cloud", "shadow", "cirrus", "snow", "water"]).unwrap();
+        assert!(!qa_usable(Some("scl"), water_too, 6.0));
+        assert!(qa_usable(Some("scl"), QaMask::NONE, 9.0) && !qa_usable(Some("scl"), QaMask::NONE, 1.0));
+        // a rule without classes, and no rule
+        assert!(qa_usable(Some("nonzero"), QaMask::DEFAULT, 5.0) && !qa_usable(Some("nonzero"), QaMask::NONE, 0.0));
+        assert!(qa_usable(None, default, 9.0));
+        // the spec's classes: absent is the default, a bad text too
+        let mut spec = JobSpec::default();
+        assert_eq!(spec.qa_mask(), QaMask::DEFAULT);
+        spec.qa_mask = Some("none".into());
+        assert_eq!(spec.qa_mask(), QaMask::NONE);
+        spec.qa_mask = Some("cloud,snow".into());
+        assert_eq!(spec.qa_mask().names(), ["cloud", "snow"]);
+        spec.qa_mask = Some("lava".into());
+        assert_eq!(spec.qa_mask(), QaMask::DEFAULT);
+    }
 
     fn multi_tool() -> Tool {
         Tool {

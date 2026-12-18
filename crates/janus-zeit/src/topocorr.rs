@@ -449,8 +449,9 @@ pub(crate) fn run(
         }
         let codes = inputs.qa_codes(&[k], x0, y0, w, h)?.map(|mut c| c.swap_remove(0));
         let rule = inputs.qa_rule().map(str::to_string);
+        let mask = inputs.qa_mask();
         let usable: Option<Vec<bool>> =
-            codes.as_ref().map(|c| c.iter().map(|&code| qa_usable(rule.as_deref(), code)).collect());
+            codes.as_ref().map(|c| c.iter().map(|&code| qa_usable(rule.as_deref(), mask, code)).collect());
         // the vegetation: NDVI of the date
         let ndvi: Option<Vec<f64>> = if set.ndvi {
             let rn = inputs.read_dates_with(&["red".to_string(), "nir".to_string()], &[k], x0, y0, w, h, false)?;
@@ -643,6 +644,7 @@ pub(crate) fn run(
     if has_qa {
         output["qa_band"] = json!(nb + 1);
         output["qa_rule"] = json!(spec.qa_rule);
+        output["qa_mask"] = json!(spec.qa_mask().to_text());
     }
     progress(1.0, "done");
     Ok(JobResult { outputs: vec![output], window })

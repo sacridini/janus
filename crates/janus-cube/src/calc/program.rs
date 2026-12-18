@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use crate::QaRule;
+use crate::{QaMask, QaRule};
 
 /// Pixels per block: 4096 floats are 16 KB a register.
 pub const BLOCK: usize = 4096;
@@ -341,7 +341,13 @@ pub fn tern(f: TernFn, a: f32, b: f32, c: f32) -> f32 {
             _ => f32::NAN,
         },
         TernFn::Qa => {
-            if b.is_nan() || b < 0.0 || !qa_rule(c).usable(b as u32) {
+            if b.is_nan()
+                || b < 0.0
+                || !{
+                    let (rule, mask) = qa_rule(c);
+                    rule.usable_with(b as u32, mask)
+                }
+            {
                 f32::NAN
             } else {
                 a
@@ -350,9 +356,22 @@ pub fn tern(f: TernFn, a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-/// A quality rule from its code (QaRule::code).
-pub fn qa_rule(code: f32) -> QaRule {
-    match code as i32 {
+/// The code of qa()'s rule operand: the rule's number (QaRule::code), plus 16 x (the classes' bits + 1) when the
+/// classes are not the default (a plain number is the rule with the default classes).
+pub fn qa_code(rule: QaRule, mask: QaMask) -> f32 {
+    if mask.is_default() { rule.code() as f32 } else { (rule.code() + 16 * (mask.0 as i32 + 1)) as f32 }
+}
+
+/// A quality rule and its classes from qa()'s rule operand (`qa_code`).
+pub fn qa_rule(code: f32) -> (QaRule, QaMask) {
+    let c = code as i32;
+    let hi = c >> 4;
+    let mask = if hi == 0 { QaMask::DEFAULT } else { QaMask(((hi - 1) & 31) as u8) };
+    (qa_rule_of(c & 15), mask)
+}
+
+fn qa_rule_of(code: i32) -> QaRule {
+    match code {
         1 => QaRule::Fmask,
         2 => QaRule::LandsatC2,
         3 => QaRule::NonZero,
@@ -823,6 +842,22 @@ mod tests {
         // SCL: 4 vegetation kept, 9 cloud masked
         assert_eq!(tern(TernFn::Qa, 0.5, 4.0, QaRule::Scl.code() as f32), 0.5);
         assert!(tern(TernFn::Qa, 0.5, 9.0, QaRule::Scl.code() as f32).is_nan());
+        // the default classes: snow (11) masked, water (6) kept; the classes named change that
+        assert!(tern(TernFn::Qa, 0.5, 11.0, QaRule::Scl.code() as f32).is_nan());
+        assert_eq!(tern(TernFn::Qa, 0.5, 6.0, QaRule::Scl.code() as f32), 0.5);
+        let cloud = qa_code(QaRule::Scl, QaMask::from_names(&["cloud"]).unwrap());
+        assert_eq!(tern(TernFn::Qa, 0.5, 11.0, cloud), 0.5);
+        assert!(tern(TernFn::Qa, 0.5, 9.0, cloud).is_nan());
+        let water = qa_code(QaRule::Scl, QaMask::from_names(&["water"]).unwrap());
+        assert!(tern(TernFn::Qa, 0.5, 6.0, water).is_nan());
+        let none = qa_code(QaRule::Scl, QaMask::NONE);
+        assert_eq!(tern(TernFn::Qa, 0.5, 9.0, none), 0.5);
+        assert!(tern(TernFn::Qa, 0.5, 0.0, none).is_nan(), "the no data always goes");
+        for r in [QaRule::Fmask, QaRule::LandsatC2, QaRule::NonZero, QaRule::Scl, QaRule::HlsFmask] {
+            for m in [QaMask::DEFAULT, QaMask::NONE, QaMask(31), QaMask(5)] {
+                assert_eq!(qa_rule(qa_code(r, m)), (r, m));
+            }
+        }
     }
 
     #[test]

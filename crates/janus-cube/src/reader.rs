@@ -614,7 +614,7 @@ impl CubeReader {
             match raw(self, sel.qa_band, &mut tmp[..n]) {
                 Some(_) => {
                     for (v, &q) in buf[..n].iter_mut().zip(&tmp) {
-                        if q.is_nan() || q < 0.0 || !sel.qa_rule.usable(q as u32) {
+                        if q.is_nan() || q < 0.0 || !sel.qa_rule.usable_with(q as u32, sel.qa_mask) {
                             *v = f32::NAN;
                         }
                     }

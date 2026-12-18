@@ -248,7 +248,7 @@ pub(crate) fn read_date(
                 return false;
             }
             for (i, &q) in q.iter().enumerate() {
-                if q.is_nan() || q < 0.0 || !sel.qa_rule.usable(q as u32) {
+                if q.is_nan() || q < 0.0 || !sel.qa_rule.usable_with(q as u32, sel.qa_mask) {
                     for b in 0..info.bands_per_date {
                         out[b * n + i] = f32::NAN;
                     }

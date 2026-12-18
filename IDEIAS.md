@@ -2582,6 +2582,42 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   lia 8 bytes de um id mais curto e entrava em pânico (o teste do DEM, com ids de 1 caractere, falhou
   nas três plataformas, e a 1.30.0 não chegou a ser publicada); agora um id com menos de 8 bytes não
   tem tile.
+- 1.31.0: uma só máscara de QA, a do Zeit 3.13.0, ligada por padrão em todo lugar em que uma banda de
+  qualidade mascara observações: nuvem, sombra, cirro e neve (não água); as classes se escolhem no
+  painel Display, na composição STAC, no MCP (`qa_mask`, `composite.mask`) e na CLI, e `none` mascara
+  só os pixels sem dado (ver a seção abaixo).
+
+### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
+
+Decisão do usuário, a mesma convenção do Zeit 3.13.0 (`zeit/_qa.py`): em todo lugar em que
+uma banda de qualidade mascara observações no Janus (séries e mapa, gráficos, o `qa()` da
+calculadora, a amostragem do aprendizado de máquina, a série e a composição STAC, as
+entradas da coregistração, da correção topográfica e do ImproPhe), o padrão mascara
+**nuvem, sombra, cirro e neve**, mais os pixels sem dado. Quem não quiser mascarar tem a
+opção, mas precisa pedir explicitamente: desmarcar tudo (ou `none`) mascara só os pixels
+sem dado.
+
+- **Água fora do padrão**, de propósito: mascarar água esconde área queimada que o Fmask e
+  o Sen2Cor chamam de água, reservatórios, enchentes, arroz irrigado, rios que mudam de
+  lugar e os índices de água. Quem quiser marca Água.
+- **Escolha das classes**: caixas Nuvem, Sombra, Cirro, Neve e Água sob a regra de
+  qualidade no painel Display e na composição STAC; MCP `qa_mask` na série e
+  `composite.mask`; CLI `--stac-composite METODO[;yearly][;mask=cloud,shadow,snow|none]`.
+- **Ferramentas com lógica própria de QA mantêm a original**: CCDC, S-CCD, CODED, NDFI e
+  Tmask (leem os códigos do Fmask como os métodos originais).
+- **O que muda para o usuário**: o Landsat passa a mascarar também cirro e a exigir o bit
+  de céu claro (bit 6); o SCL passa a manter a classe 7; o HLS também mascara o bit 0
+  (sem uso na v2.0); a composição STAC, que seguia a regra antiga do Janus, segue a nova;
+  a ferramenta MCP com `qa_band` sem regra agora deduz a regra do nome da banda (antes não
+  mascarava nada, em silêncio) ou pede `qa_rule`; projetos salvos antes reabrem com o novo
+  padrão; os caches de overview de séries mascaradas por QA são refeitos; os scripts da
+  *Copy Python* que mascaram com QA pedem `zeit-cdts>=3.13`. Para o comportamento antigo
+  do Landsat: desmarcar Cirro (o bit de céu claro continua exigido).
+- **Teste de paridade** com uma tabela gerada pelo Zeit, para o Janus e o Zeit não
+  divergirem nas classes e nos códigos.
+- Documentação: a tabela das classes está em `docs/usage.md` (A máscara de qualidade),
+  com ligações nas páginas do site.
+- Versão: 1.31.0.
 
 ### O que falta, comparado ao ENVI (levantamento de 2026-11-05)
 

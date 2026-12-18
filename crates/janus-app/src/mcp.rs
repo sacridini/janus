@@ -236,7 +236,7 @@ impl Server {
 
 fn series_schema() -> Value {
     json!({
-        "description": "A series: a path (folder, file, wildcard) or {paths, band, expression, nd_band, qa_band}",
+        "description": "A series: a path (folder, file, wildcard) or {paths, band, expression, nd_band, qa_band, qa_rule, qa_mask}",
         "anyOf": [
             { "type": "string" },
             { "type": "object", "properties": {
@@ -245,7 +245,9 @@ fn series_schema() -> Value {
                 "band": { "type": "integer", "description": "the band shown, of each date's file (1-based)" },
                 "expression": { "type": "string", "description": "an index of the library by name (NDVI, EVI, NBR...) or a formula over the bands (b4, nir...)" },
                 "nd_band": { "type": "integer", "description": "the normalized difference (band - nd_band) / (band + nd_band)" },
-                "qa_band": { "type": "integer", "description": "a quality band masking clouds (Fmask, QA_PIXEL, SCL codes)" }
+                "qa_band": { "type": "integer", "description": "a quality band (Fmask, QA_PIXEL, SCL, HLS Fmask codes): by default it masks clouds, shadows, cirrus and snow (not water)" },
+                "qa_rule": { "type": "string", "enum": ["fmask", "landsat_c2", "scl", "hls_fmask", "nonzero"], "description": "how qa_band's codes are read; omitted: from the band's name (QA_PIXEL, SCL, Fmask), else an error" },
+                "qa_mask": { "description": "the classes of qa_band that mask: an array of cloud, shadow, cirrus, snow, water, or \"none\" (only the fill/no data); default [cloud, shadow, cirrus, snow]", "anyOf": [ { "type": "string" }, { "type": "array", "items": { "type": "string" } } ] }
             } }
         ]
     })
@@ -660,7 +662,7 @@ fn catalogue() -> Vec<Value> {
                 "orbit": { "type": "string", "description": "Sentinel-1: the pass kept (\"descending 83\"); default the one with the most scenes" },
                 "resolution": { "type": "number", "description": "the pixel size in metres (default the finest of the bands)" },
                 "mode": { "type": "string", "enum": ["open", "download", "composite"] },
-                "composite": { "type": "object", "description": "mode composite: {method: bap|greenest|medoid|median, yearly: bool, target: \"MM-DD\" (bap's day; default the middle of the dates), doy_sigma: days, info: bool}" },
+                "composite": { "type": "object", "description": "mode composite: {method: bap|greenest|medoid|median, yearly: bool, target: \"MM-DD\" (bap's day; default the middle of the dates), doy_sigma: days, info: bool, mask: classes of the quality band that mask: an array of cloud, shadow, cirrus, snow, water, or \"none\"; default [cloud, shadow, cirrus, snow]}" },
                 "output_dir": out_dir.clone()
             })),
             &["collection", "bbox_lonlat", "start", "end"],
@@ -744,14 +746,45 @@ impl Server {
         if let Some(b) = int("qa_band") {
             sel.qa_band = b;
             sel.chosen = true;
+            if let Some(r) = o.get("qa_rule").and_then(Value::as_str) {
+                sel.qa_rule = janus_cube::QaRule::from_id(r)
+                    .filter(|r| *r != janus_cube::QaRule::None)
+                    .ok_or(format!("qa_rule: fmask, landsat_c2, scl, hls_fmask or nonzero, not {r:?}"))?;
+            }
         }
+        sel.qa_mask = qa_mask_arg(o.get("qa_mask"), "qa_mask")?;
         if let Some(e) = o.get("expression").and_then(Value::as_str).filter(|e| !e.trim().is_empty()) {
             let name = janus_cube::calc::indices::find(e.trim()).map_or(String::new(), |i| i.name.clone());
             sel.expr = janus_cube::calc::ExprId::intern(&name, e.trim());
         }
-        let info = Arc::new(janus_cube::open_cube(&paths, &sel)?);
+        let info = janus_cube::open_cube(&paths, &sel)?;
+        if sel.qa_band > 0 && info.sel.qa_band == 0 {
+            return Err(format!(
+                "qa_band {}: the rule cannot be told from the band's name or the band does not exist: give qa_rule \
+                 (fmask, landsat_c2, scl, hls_fmask or nonzero)",
+                sel.qa_band
+            ));
+        }
+        let info = Arc::new(info);
         self.series.lock().unwrap().insert(key, info.clone());
         Ok(info)
+    }
+}
+
+/// The classes of a quality band that mask, from an MCP argument: an array of names, "none", "default" or names in a
+/// string; absent: the default (cloud, shadow, cirrus and snow).
+pub(crate) fn qa_mask_arg(v: Option<&Value>, what: &str) -> R<janus_cube::QaMask> {
+    match v {
+        None | Some(Value::Null) => Ok(janus_cube::QaMask::DEFAULT),
+        Some(Value::String(t)) => janus_cube::QaMask::parse(t).map_err(|e| format!("{what}: {e}")),
+        Some(Value::Array(a)) => {
+            let names: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            if names.len() != a.len() {
+                return Err(format!("{what}: an array of class names (cloud, shadow, cirrus, snow, water)"));
+            }
+            janus_cube::QaMask::from_names(&names).map_err(|e| format!("{what}: {e}"))
+        }
+        Some(_) => Err(format!("{what}: an array of class names, or \"none\"")),
     }
 }
 
@@ -2458,5 +2491,71 @@ mod tests {
         println!("{}", serde_json::to_string_pretty(&d).unwrap());
         assert!(r["series"].as_str().unwrap().ends_with("composite_*.tif"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 3 dates of 4 x 3 pixels with two bands: "Red" (value = date * 10 + col) and a quality band (named `qa_name`)
+    /// of SCL codes: clear on the first date, then (clear, water, snow, cloud) by column.
+    fn series_with_scl(dir: &Path, qa_name: &str) -> String {
+        let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+        let mut srs = SpatialRef::from_epsg(32720).unwrap();
+        srs.set_axis_mapping_strategy(AxisMappingStrategy::TraditionalGisOrder);
+        for (k, day) in ["2020-01-15", "2020-02-15", "2020-03-15"].iter().enumerate() {
+            let p = dir.join(format!("{day}.tif"));
+            let mut d = drv.create_with_band_type::<f32, _>(&p, 4, 3, 2).unwrap();
+            d.set_geo_transform(&[500000.0, 10.0, 0.0, 9000000.0, 0.0, -10.0]).unwrap();
+            d.set_spatial_ref(&srs).unwrap();
+            let v: Vec<f32> = (0..12).map(|i| (k * 10 + i % 4) as f32).collect();
+            let q: Vec<f32> = (0..12).map(|i| if k == 0 { 4.0 } else { [4.0, 6.0, 11.0, 9.0][i % 4] }).collect();
+            for (b, (name, data)) in [("Red", v), (qa_name, q)].into_iter().enumerate() {
+                use gdal::Metadata;
+                let mut rb = d.rasterband(b + 1).unwrap();
+                rb.set_description(name).unwrap();
+                rb.write((0, 0), (4, 3), &mut gdal::raster::Buffer::new((4, 3), data)).unwrap();
+            }
+        }
+        dir.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_quality_band_masks_by_default_with_the_rule_from_its_name_or_given() {
+        setup();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("janus-mcp-qa-{stamp}"));
+        let (named, plain) = (root.join("named"), root.join("plain"));
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        let (named, plain) = (series_with_scl(&named, "SCL"), series_with_scl(&plain, "Quality"));
+        let s = Server { threads: 2, ..Default::default() };
+        let at = |series: Value, col: i64| {
+            let p = s.pixel_series(&json!({ "series": series, "places": [{ "col": col, "row": 0 }] })).unwrap();
+            let v =
+                p["places"][0].as_object().unwrap().iter().find(|(k, _)| *k != "col" && *k != "row").unwrap().1.clone();
+            v.as_array().unwrap().iter().map(|x| x.as_f64()).collect::<Vec<_>>()
+        };
+        // the rule from the band's name: snow (col 2) and cloud (col 3) masked from the second date, water (col 1) kept
+        let by_name = json!({ "path": named, "band": 1, "qa_band": 2 });
+        assert_eq!(at(by_name.clone(), 1), [Some(1.0), Some(11.0), Some(21.0)]);
+        assert_eq!(at(by_name.clone(), 2), [Some(2.0), None, None]);
+        assert_eq!(at(by_name, 3), [Some(3.0), None, None]);
+        // the classes chosen: only the cloud masks, or the water too, or nothing
+        let cloud = json!({ "path": named, "band": 1, "qa_band": 2, "qa_mask": ["cloud"] });
+        assert_eq!(
+            (at(cloud.clone(), 2), at(cloud, 3)),
+            (vec![Some(2.0), Some(12.0), Some(22.0)], vec![Some(3.0), None, None])
+        );
+        let water = json!({ "path": named, "band": 1, "qa_band": 2, "qa_mask": "cloud,shadow,cirrus,snow,water" });
+        assert_eq!(at(water, 1), [Some(1.0), None, None]);
+        let none = json!({ "path": named, "band": 1, "qa_band": 2, "qa_mask": "none" });
+        assert_eq!(at(none, 3), [Some(3.0), Some(13.0), Some(23.0)]);
+        assert!(s.pixel_series(&json!({ "series": { "path": named, "qa_band": 2, "qa_mask": ["fog"] }, "places": [{ "col": 0, "row": 0 }] })).is_err());
+        // a band that says nothing about its rule: an error asking for qa_rule, or the rule given
+        let e = s.describe_series(&json!({ "series": { "path": plain, "band": 1, "qa_band": 2 } })).unwrap_err();
+        assert!(e.contains("qa_rule"), "{e}");
+        let given = json!({ "path": plain, "band": 1, "qa_band": 2, "qa_rule": "scl" });
+        assert_eq!(at(given, 2), [Some(2.0), None, None]);
+        let e =
+            s.describe_series(&json!({ "series": { "path": plain, "qa_band": 2, "qa_rule": "magic" } })).unwrap_err();
+        assert!(e.contains("qa_rule"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

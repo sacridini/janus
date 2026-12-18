@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use super::canonical::operands;
 use super::program::{BinFn, Node, NodeId, Program, TernFn, UnFn, qa_rule};
+use crate::{QaMask, QaRule};
 
 /// The helpers the translation calls (numpy as np).
 pub const NUMPY_PRELUDE: &str = r#"
@@ -72,18 +73,30 @@ def _bits(a, s, n):
     return np.where(ok, _f((x >> np.minimum(k, 31)) & mask), np.nan)
 
 
-def _qa(x, q, rule):
-    """x where the quality code q is usable by the rule, else no data."""
+def _qa(x, q, rule, mask=15):
+    """x where the quality code q is usable by the rule, else no data. mask: the classes that mask, as bits
+    (1 cloud, 2 shadow, 4 cirrus, 8 snow, 16 water); the default is cloud, shadow, cirrus and snow, not water (the
+    convention of Zeit 3.13). A fill or no-data code is always masked."""
     ok = np.isfinite(q) & (q >= 0)
     c = np.where(ok, q, 0).astype(np.int64)
-    if rule == "fmask":          # 0 clear land, 1 water
-        ok &= (c == 0) | (c == 1)
-    elif rule == "landsat_c2":   # QA_PIXEL bits 0 fill, 1 dilated cloud, 3 cloud, 4 shadow, 5 snow
-        ok &= (c & 0x3B) == 0
-    elif rule == "scl":          # Sentinel-2 SCL: 4 vegetation, 5 bare soil, 6 water
-        ok &= (c >= 4) & (c <= 6)
+    bit = lambda n: ((c >> n) & 1).astype(np.int64)
+    one = lambda m: m.astype(np.int64)
+    if rule == "fmask":          # 0 clear land, 1 water, 2 shadow, 3 snow, 4 cloud, 255 fill
+        valid = c <= 4
+        k = 16 * one(c == 1) + 2 * one(c == 2) + 8 * one(c == 3) + one(c == 4)
+    elif rule == "landsat_c2":   # QA_PIXEL bits 0 fill, 1 dilated cloud, 2 cirrus, 3 cloud, 4 shadow, 5 snow, 6 clear, 7 water
+        valid = bit(0) == 0
+        k = one((bit(1) | bit(3) | (1 - bit(6))) != 0) + 2 * bit(4) + 4 * bit(2) + 8 * bit(5) + 16 * bit(7)
+    elif rule == "scl":          # Sentinel-2 SCL: 3 shadow, 6 water, 8 and 9 cloud, 10 cirrus, 11 snow; 0 to 2 and above 11 masked
+        valid = (c >= 3) & (c <= 11)
+        k = 2 * one(c == 3) + 16 * one(c == 6) + one((c == 8) | (c == 9)) + 4 * one(c == 10) + 8 * one(c == 11)
+    elif rule == "hls_fmask":    # HLS Fmask bits 0 cirrus, 1 cloud, 2 adjacent, 3 shadow, 4 snow, 5 water; 255 fill
+        valid = c != 255
+        k = one((bit(1) | bit(2)) != 0) + 2 * bit(3) + 4 * bit(0) + 8 * bit(4) + 16 * bit(5)
     else:                        # a 0/1 mask
-        ok &= c != 0
+        valid = c != 0
+        k = np.zeros_like(c)
+    ok &= valid & ((k & mask) == 0)
     return np.where(ok, x, np.nan)
 
 
@@ -217,11 +230,15 @@ fn text(nodes: &[Node], id: NodeId, var: &[bool], input: &dyn Fn(u16) -> String,
         Node::Tern(TernFn::Clamp, x, lo, hi) => format!("_clamp({}, {}, {})", t(x), t(lo), t(hi)),
         Node::Tern(TernFn::Bits, x, s, n) => format!("_bits({}, {}, {})", t(x), t(s), t(n)),
         Node::Tern(TernFn::Qa, x, q, r) => {
-            let rule = match nodes[r as usize] {
-                Node::Const(c) => qa_rule(c).id(),
-                _ => "nonzero",
+            let (rule, mask) = match nodes[r as usize] {
+                Node::Const(c) => qa_rule(c),
+                _ => (QaRule::NonZero, QaMask::DEFAULT),
             };
-            format!("_qa({}, {}, \"{rule}\")", t(x), t(q))
+            if mask.is_default() {
+                format!("_qa({}, {}, \"{}\")", t(x), t(q), rule.id())
+            } else {
+                format!("_qa({}, {}, \"{}\", {})", t(x), t(q), rule.id(), mask.0)
+            }
         }
     }
 }
@@ -242,6 +259,8 @@ mod tests {
         "sqrt(abs(R - G)) + log10(N) + exp(-B) + atan2(R, N) + hypot(R, G) + sign(R - G) + round(N * 7)",
         "max(N, R, G) - min(N, R) + mean(R, G) + (R or B) + (R != G) + floor(N) + ceil(R) + trunc(-R)",
         "R / (G - G)",
+        "qa(N, QA_PIXEL, \"landsat_c2:cloud+shadow\") + qa(R, QA_PIXEL, \"hls_fmask\") + qa(G, QA_PIXEL, \"scl:none\")",
+        "qa(N, QA_PIXEL, \"fmask\") + qa(R, QA_PIXEL, \"scl:snow+water\") + qa(B, QA_PIXEL, \"nonzero\")",
     ];
 
     /// The texts as numpy and the values Janus computes, as a script that checks them (needs numpy).
@@ -295,6 +314,8 @@ mod tests {
     fn translates() {
         let s = script();
         assert!(s.contains("_nd(") && s.contains("_qa(") && s.contains("\"landsat_c2\""));
+        // the classes that mask, when not the default (cloud + shadow = bits 1 + 2), and the HLS rule
+        assert!(s.contains("\"landsat_c2\", 3)") && s.contains("\"hls_fmask\")") && s.contains("\"scl\", 0)"), "{s}");
     }
 
     /// Janus's values against numpy's (needs python with numpy on the PATH).

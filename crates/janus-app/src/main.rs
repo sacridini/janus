@@ -256,8 +256,10 @@ Developer options:
   --stac CATALOG;COLLECTION;W,S,E,N;START;END[;CLOUD]  the Search STAC catalog window filled in (CATALOG:
                       earth-search, planetary-computer, bdc, cdse or an API's URL) and its search run
   --stac-open         and the series found opened as a layer (its bands at first, every date)
-  --stac-composite METHOD[;yearly]  or its composite downloaded and opened (bap, greenest, medoid,
-                      median; one a year with ;yearly)
+  --stac-composite METHOD[;yearly][;mask=CLASSES]  or its composite downloaded and opened (bap,
+                      greenest, medoid, median; one a year with ;yearly). The quality band masks cloud,
+                      shadow, cirrus and snow (not water) unless ;mask= names the classes, e.g.
+                      ;mask=cloud,shadow,snow or ;mask=none (cloud, shadow, cirrus, snow, water)
   --expr TEXT|INDEX   the inputs shown as an expression of their bands, e.g. \"(N - R) / (N + R)\", or an
                       index of the Awesome Spectral Indices by name (EVI, NDWI, NBR...)
   --calc TEXT         Tools > Raster calculator open with TEXT (statements apart by ;)

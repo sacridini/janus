@@ -180,7 +180,7 @@ pub const FUNCS: &[Func] = &[
     f(
         "qa",
         "x, q, \"rule\"",
-        "x where the quality code q is usable, else no data; rule: \"fmask\", \"landsat_c2\", \"scl\" or \"nonzero\"",
+        "x where the quality code q is usable, else no data; rule: \"fmask\", \"landsat_c2\", \"scl\", \"hls_fmask\" or \"nonzero\". Cloud, shadow, cirrus and snow mask, not water; name the classes after a colon (\"scl:cloud+shadow\", \"landsat_c2:none\")",
         Group::Bits,
         Kind::Qa,
         (3, 3),

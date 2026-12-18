@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use gdal::Metadata;
 use gdal::spatial_ref::SpatialRef;
 use janus_cube::dates::{civil_from_days, days_from_civil};
-use janus_cube::{CubeInfo, QaRule, with_thread_reader};
+use janus_cube::{CubeInfo, QaMask, QaRule, with_thread_reader};
 use zeit_core::bap;
 
 /// The best available pixel's settings (zeit_core::bap's), for callers without zeit-core.
@@ -78,6 +78,8 @@ pub struct CompOptions {
     /// the quality band (1-based, 0: none) and its rule
     pub qa_band: i32,
     pub qa_rule: QaRule,
+    /// the classes of the quality band that mask (default: cloud, shadow, cirrus and snow)
+    pub qa_mask: QaMask,
     /// Greenest: the red and NIR bands (1-based)
     pub red: i32,
     pub nir: i32,
@@ -105,6 +107,7 @@ impl Default for CompOptions {
             names: Vec::new(),
             qa_band: 0,
             qa_rule: QaRule::None,
+            qa_mask: QaMask::DEFAULT,
             red: 0,
             nir: 0,
             bap: bap::Options { cloud_min: 30.0, cloud_max: 1500.0, ..Default::default() },
@@ -198,11 +201,11 @@ fn read(info: &Arc<CubeInfo>, t: usize, band: i32, win: (usize, usize, usize, us
 }
 
 /// The quality states (zeit_core::bap) of a quality band's codes.
-fn states_of(q: &[f32], rule: QaRule, out: &mut [u8]) {
+fn states_of(q: &[f32], rule: QaRule, mask: QaMask, out: &mut [u8]) {
     for (s, &v) in out.iter_mut().zip(q) {
         *s = if v.is_nan() || v < 0.0 {
             bap::NO_DATA
-        } else if rule == QaRule::None || rule.usable(v as u32) {
+        } else if rule == QaRule::None || rule.usable_with(v as u32, mask) {
             bap::CLEAR
         } else if rule.is_cloud(v as u32) {
             bap::CLOUD
@@ -529,7 +532,7 @@ fn bap_block(
     let mut states = vec![bap::NO_DATA; nd * hn];
     for (d, q) in qs.into_iter().enumerate() {
         match q {
-            Some(Some(q)) => states_of(&q, rule, &mut states[d * hn..(d + 1) * hn]),
+            Some(Some(q)) => states_of(&q, rule, opts.qa_mask, &mut states[d * hn..(d + 1) * hn]),
             _ => {
                 reads.failed.fetch_add(1, Ordering::Relaxed);
             }
@@ -626,7 +629,7 @@ fn greenest_block(
             }
             for i in 0..n {
                 if let Some(q) = q
-                    && (q[i].is_nan() || q[i] < 0.0 || !opts.qa_rule.usable(q[i] as u32))
+                    && (q[i].is_nan() || q[i] < 0.0 || !opts.qa_rule.usable_with(q[i] as u32, opts.qa_mask))
                 {
                     continue;
                 }
@@ -701,7 +704,9 @@ fn typical_block(
             };
             let dst = &mut values[(d * nb + b) * n..(d * nb + b + 1) * n];
             for i in 0..n {
-                let ok = q.is_none_or(|q| !q[i].is_nan() && q[i] >= 0.0 && opts.qa_rule.usable(q[i] as u32));
+                let ok = q.is_none_or(|q| {
+                    !q[i].is_nan() && q[i] >= 0.0 && opts.qa_rule.usable_with(q[i] as u32, opts.qa_mask)
+                });
                 dst[i] = if ok { v[i] } else { f32::NAN };
             }
         }
@@ -734,4 +739,43 @@ fn typical_block(
         Vec::new()
     };
     Block { win, out, inf }
+}
+
+#[cfg(test)]
+mod qa_tests {
+    use super::*;
+
+    fn states(rule: QaRule, mask: QaMask, codes: &[f32]) -> Vec<u8> {
+        let mut out = vec![0u8; codes.len()];
+        states_of(codes, rule, mask, &mut out);
+        out
+    }
+
+    #[test]
+    fn best_available_pixel_states_follow_the_classes() {
+        // Landsat: clear, snow, water, cirrus, cloud, shadow, fill
+        let l = [64.0, 64.0 + 32.0, 64.0 + 128.0, 64.0 + 4.0, 64.0 + 8.0, 64.0 + 16.0, 1.0];
+        // snow and water are no data, not clouds: the distance to a cloud counts cloud, shadow and cirrus only
+        assert_eq!(
+            states(QaRule::LandsatC2, QaMask::DEFAULT, &l),
+            [bap::CLEAR, bap::NO_DATA, bap::CLEAR, bap::CLOUD, bap::CLOUD, bap::CLOUD, bap::NO_DATA]
+        );
+        let water = QaMask::from_names(&["cloud", "shadow", "cirrus", "snow", "water"]).unwrap();
+        assert_eq!(states(QaRule::LandsatC2, water, &l)[2], bap::NO_DATA);
+        assert_eq!(states(QaRule::LandsatC2, QaMask::NONE, &l)[3], bap::CLEAR);
+        // HLS: clear, cirrus, cloud, shadow, snow, water, fill
+        let h = [0.0, 1.0, 2.0, 8.0, 16.0, 32.0, 255.0];
+        assert_eq!(
+            states(QaRule::HlsFmask, QaMask::DEFAULT, &h),
+            [bap::CLEAR, bap::CLOUD, bap::CLOUD, bap::CLOUD, bap::NO_DATA, bap::CLEAR, bap::NO_DATA]
+        );
+        // a code with both a cloud and snow bit, snow ticked and the cloud not: the cloud still keeps its distance
+        assert_eq!(states(QaRule::HlsFmask, QaMask::from_names(&["snow"]).unwrap(), &[2.0 + 16.0])[0], bap::CLOUD);
+        // SCL: vegetation, shadow, cloud, cirrus, snow, water, unclassified, no data
+        let s = [4.0, 3.0, 9.0, 10.0, 11.0, 6.0, 7.0, 0.0];
+        assert_eq!(
+            states(QaRule::Scl, QaMask::DEFAULT, &s),
+            [bap::CLEAR, bap::CLOUD, bap::CLOUD, bap::CLOUD, bap::NO_DATA, bap::CLEAR, bap::CLEAR, bap::NO_DATA]
+        );
+    }
 }

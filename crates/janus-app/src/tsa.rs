@@ -652,7 +652,7 @@ pub(crate) fn pixel_view(
                 && (!masked
                     || reader
                         .read_band_pixel(t, info.sel.qa_band, x, y, true)
-                        .is_some_and(|q| !q.is_nan() && q >= 0.0 && rule.usable(q as u32)))
+                        .is_some_and(|q| !q.is_nan() && q >= 0.0 && rule.usable_with(q as u32, info.sel.qa_mask)))
         })
         .collect();
     let kept: Vec<f32> = raw.iter().zip(&clear).map(|(&v, &c)| if c { v } else { f32::NAN }).collect();

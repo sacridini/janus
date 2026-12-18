@@ -43,7 +43,7 @@ pub const CATALOGS: [Catalog; 4] = [
             name: "Sentinel-2 L2A, Collection 1",
             bands: &["blue", "green", "red", "nir", "swir16", "swir22", "scl"],
             help: "Surface reflectance, 10 to 60 m, every 5 days (2015 on), reprocessed by ESA as Collection 1; \
-                   the scene classification (SCL) masks clouds",
+                   the scene classification (SCL) masks clouds, shadows, cirrus and snow",
         }],
     },
     Catalog {
@@ -58,21 +58,21 @@ pub const CATALOGS: [Catalog; 4] = [
                 name: "Sentinel-2 L2A",
                 bands: &["B02", "B03", "B04", "B08", "B11", "B12", "SCL"],
                 help: "Surface reflectance, 10 to 60 m, every 5 days (2015 on); the scene classification (SCL) \
-                       masks clouds",
+                       masks clouds, shadows, cirrus and snow",
             },
             Collection {
                 id: "landsat-c2-l2",
                 name: "Landsat Collection 2 Level-2",
                 bands: &["blue", "green", "red", "nir08", "swir16", "swir22", "qa_pixel"],
                 help: "Surface reflectance of Landsat 4 to 9, 30 m, every 8 to 16 days (1982 on); QA_PIXEL masks \
-                       clouds",
+                       clouds, shadows, cirrus and snow",
             },
             Collection {
                 id: "hls2-s30",
                 name: "HLS Sentinel-2 (S30)",
                 bands: &["B02", "B03", "B04", "B8A", "B11", "B12", "Fmask"],
                 help: "Harmonized Landsat Sentinel-2 v2.0: Sentinel-2 adjusted to Landsat's bands and resampled to \
-                       its 30 m grid (2015 on); Fmask masks clouds",
+                       its 30 m grid (2015 on); Fmask masks clouds, shadows, cirrus and snow",
             },
             Collection {
                 id: "hls2-l30",
@@ -149,7 +149,7 @@ pub const CATALOGS: [Catalog; 4] = [
                 id: "sentinel-2-l2a",
                 name: "Sentinel-2 L2A",
                 bands: &["B02_10m", "B03_10m", "B04_10m", "B08_10m", "B11_20m", "B12_20m", "SCL_20m"],
-                help: "Surface reflectance, 10 to 60 m, every 5 days (2015 on); SCL_20m masks clouds",
+                help: "Surface reflectance, 10 to 60 m, every 5 days (2015 on); SCL_20m masks clouds, shadows, cirrus and snow",
             },
             Collection {
                 id: "sentinel-1-grd",

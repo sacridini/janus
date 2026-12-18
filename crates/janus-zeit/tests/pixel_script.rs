@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gdal::raster::Buffer;
 use gdal::{DriverManager, Metadata};
-use janus_cube::{BandSelection, CubeInfo};
+use janus_cube::{BandSelection, CubeInfo, QaMask, QaRule};
 use janus_zeit::Params;
 use janus_zeit::python::{Roi, Spec, Target, pixel_script};
 
@@ -178,18 +178,39 @@ fn a_folder_of_landsat_dates_gives_the_normalized_difference_under_the_quality_b
     assert!(code.contains("scale=True") && code.contains("qa_rule=\"landsat_c2\""), "{code}");
     assert!(code.contains("pixel=(2, 1)"), "{code}");
     assert!(code.contains("zeit.normalized_difference(cube, \"nir\", \"red\")"), "{code}");
-    assert!(code.contains("\"zeit-cdts>=3.2\""), "{code}");
+    assert!(code.contains("\"zeit-cdts>=3.13\""), "masking by the quality band needs Zeit 3.13:\n{code}");
     assert!(code.lines().count() <= 14, "{code}");
     assert!(code.contains("result = zeit.mann_kendall("), "{code}");
     if let Some(v) = run(&code, "nd") {
         let want: Vec<f64> = (0..3)
             .map(|t| {
                 let r = |b: usize| f64::from(dn(b, t, 2, 1)) * 2.75e-5 - 0.2;
-                if qa(t, 2, 1) & 0x3B != 0 { f64::NAN } else { (r(3) - r(2)) / (r(3) + r(2)) }
+                if !QaRule::LandsatC2.usable(u32::from(qa(t, 2, 1))) { f64::NAN } else { (r(3) - r(2)) / (r(3) + r(2)) }
             })
             .collect();
         same(&v, &want);
         assert!(v[1].is_nan(), "the cloud of the second date is masked");
+    }
+}
+
+#[test]
+fn the_script_names_the_classes_that_mask_only_when_they_are_not_the_default() {
+    let d = landsat_folder("mask-classes");
+    let base = BandSelection { band: 4, nd_band: 3, ..Default::default() };
+    // the default: Zeit's own (3.13), nothing to say but the version
+    let code = script(&open(std::slice::from_ref(&d), &base), pin(2, 1), &[tool("mann_kendall")]);
+    assert!(code.contains("qa=7") && !code.contains("mask="), "{code}");
+    assert!(code.contains("\"zeit-cdts>=3.13\""), "{code}");
+    // the classes chosen: a tuple of names, "none", or one name
+    for (mask, want) in [
+        (QaMask::from_names(&["cloud", "shadow", "snow"]).unwrap(), "mask=(\"cloud\", \"shadow\", \"snow\")"),
+        (QaMask::NONE, "mask=\"none\""),
+        (QaMask::from_names(&["water"]).unwrap(), "mask=(\"water\",)"),
+    ] {
+        let info = open(std::slice::from_ref(&d), &BandSelection { qa_mask: mask, chosen: false, ..base });
+        assert_eq!(info.sel.qa_rule, QaRule::LandsatC2);
+        let code = script(&info, pin(2, 1), &[tool("mann_kendall")]);
+        assert!(code.contains(want) && code.contains("\"zeit-cdts>=3.13\""), "{want}:\n{code}");
     }
 }
 
@@ -254,7 +275,7 @@ fn an_roi_is_the_mean_of_the_cells_inside() {
                 for y in 1..4 {
                     for x in 1..5 {
                         let r = |b: usize| f64::from(dn(b, t, x, y)) * 2.75e-5 - 0.2;
-                        if qa(t, x, y) & 0x3B == 0 {
+                        if QaRule::LandsatC2.usable(u32::from(qa(t, x, y))) {
                             vals.push((r(3) - r(2)) / (r(3) + r(2)));
                         }
                     }
@@ -289,7 +310,7 @@ fn an_roi_is_the_mean_of_the_cells_inside() {
                             continue;
                         }
                         let r = |b: usize| f64::from(dn(b, t, x, y)) * 2.75e-5 - 0.2;
-                        if qa(t, x, y) & 0x3B == 0 {
+                        if QaRule::LandsatC2.usable(u32::from(qa(t, x, y))) {
                             vals.push((r(3) - r(2)) / (r(3) + r(2)));
                         }
                     }
@@ -656,10 +677,11 @@ fn a_run_of_mnf_cva_imad_or_radcal_calls_zeit_on_every_band() {
         ("radcal", "zeit.radcal(bands_all, reference=0"),
     ] {
         let code = script(&info, run_target([0, 0, W, H], &out), &[tool(id)]);
+        // the series is masked by its quality band: Zeit 3.13, which is above the 3.9 these tools need
         println!("{code}");
         let flat = code.replace("(\n    ", "(").replace("\n    ", " ");
         assert!(flat.contains(call), "{id}:\n{code}");
-        assert!(code.contains("bands_all = ") && code.contains("zeit-cdts>=3.9"), "{id}:\n{code}");
+        assert!(code.contains("bands_all = ") && code.contains("zeit-cdts>=3.13"), "{id}:\n{code}");
         assert!(code.contains("zeit.save_raster(result, f\"{out_dir}/result\")"), "{id}:\n{code}");
         // the script is Python at least (the data of a test are too regular for the calls to be run)
         if let Ok(python) = std::env::var("JANUS_PYTHON") {

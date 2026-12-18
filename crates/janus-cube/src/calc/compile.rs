@@ -7,7 +7,8 @@ use std::ops::Range;
 
 use super::funcs::{self, Kind};
 use super::parse::{Ast, BinOp, CalcError, Expr, ExprKind, Stmt, UnOp};
-use super::program::{BinFn, Builder, DateVar, NodeId, Program, TernFn, UnFn};
+use super::program::{BinFn, Builder, DateVar, NodeId, Program, TernFn, UnFn, qa_code};
+use crate::{QaMask, QaRule};
 
 /// The series of the periods of a reduction `by year` (`by month`): not a layer's dates but new ones, one per
 /// period (Value::series).
@@ -754,16 +755,37 @@ impl<S: Scope> Compiler<'_, S> {
         for (i, a) in args.iter().enumerate() {
             // qa's rule by name
             if f.kind == Kind::Qa && i == 2 {
+                const RULES: &str = "the rule is \"fmask\", \"landsat_c2\", \"scl\", \"hls_fmask\" or \"nonzero\", \
+                     optionally with the classes that mask: \"scl:cloud+shadow+snow\", \"landsat_c2:none\"";
                 let code = match &a.kind {
-                    ExprKind::Layer(r) => match r.to_lowercase().as_str() {
-                        "fmask" => 1.0,
-                        "landsat_c2" | "landsat" | "qa_pixel" => 2.0,
-                        "nonzero" | "mask" => 3.0,
-                        "scl" => 4.0,
-                        _ => return Err(err(&a.span, "the rule is \"fmask\", \"landsat_c2\", \"scl\" or \"nonzero\"")),
-                    },
-                    ExprKind::Num(v) if (1.0..=4.0).contains(v) => *v as f32,
-                    _ => return Err(err(&a.span, "the rule is \"fmask\", \"landsat_c2\", \"scl\" or \"nonzero\"")),
+                    ExprKind::Layer(r) => {
+                        let lower = r.to_lowercase();
+                        let (name, classes) = match lower.split_once(':') {
+                            Some((n, c)) => (n.trim().to_string(), Some(c.to_string())),
+                            None => (lower.trim().to_string(), None),
+                        };
+                        let rule = match name.as_str() {
+                            "fmask" => QaRule::Fmask,
+                            "landsat_c2" | "landsat" | "qa_pixel" => QaRule::LandsatC2,
+                            "nonzero" | "mask" => QaRule::NonZero,
+                            "scl" => QaRule::Scl,
+                            "hls_fmask" | "hls" => QaRule::HlsFmask,
+                            _ => return Err(err(&a.span, RULES)),
+                        };
+                        let mask = match classes {
+                            Some(c) => QaMask::parse(&c).map_err(|e| err(&a.span, e))?,
+                            None => QaMask::DEFAULT,
+                        };
+                        qa_code(rule, mask)
+                    }
+                    // a rule's number, or what the canonical form of a program gives
+                    ExprKind::Num(v) if v.fract() == 0.0 && (1.0..=5.0).contains(v) => *v as f32,
+                    ExprKind::Num(v)
+                        if v.fract() == 0.0 && *v >= 17.0 && *v < 17.0 + 16.0 * 32.0 && (*v as i32 & 15) <= 5 =>
+                    {
+                        *v as f32
+                    }
+                    _ => return Err(err(&a.span, RULES)),
                 };
                 vals.push(self.konst(b, code));
                 continue;

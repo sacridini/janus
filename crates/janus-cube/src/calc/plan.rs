@@ -287,8 +287,8 @@ struct CalcScope<'a> {
     stages: Vec<Stage>,
 }
 
-fn qa_code(r: QaRule) -> f32 {
-    r.code() as f32
+fn qa_code(sel: &crate::BandSelection) -> f32 {
+    super::program::qa_code(sel.qa_rule, sel.qa_mask)
 }
 
 impl CalcScope<'_> {
@@ -363,7 +363,7 @@ impl CalcScope<'_> {
         let sel = &info.sel;
         let v = if masked && sel.qa_band > 0 && sel.qa_rule != QaRule::None && band != sel.qa_band {
             let q = b.input(Key::Band { layer, band: sel.qa_band, raw: true, fixed: None });
-            let r = b.konst(qa_code(sel.qa_rule));
+            let r = b.konst(qa_code(sel));
             b.tern(TernFn::Qa, v, q, r)
         } else {
             v
@@ -397,7 +397,7 @@ impl CalcScope<'_> {
         };
         let v = if sel.qa_band > 0 && sel.qa_rule != QaRule::None {
             let q = b.input(Key::Band { layer, band: sel.qa_band, raw: true, fixed: None });
-            let r = b.konst(qa_code(sel.qa_rule));
+            let r = b.konst(qa_code(&sel));
             b.tern(TernFn::Qa, v, q, r)
         } else {
             v

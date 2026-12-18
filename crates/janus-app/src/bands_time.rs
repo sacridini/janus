@@ -101,7 +101,7 @@ fn read_pixel(reader: &mut CubeReader, r: &Request, x: usize, y: usize) -> Vec<f
     for t in 0..n {
         if let Some((qb, rule)) = r.qa {
             let code = reader.read_band_pixel(t, qb, x, y, true);
-            if !code.is_some_and(|c| c.is_finite() && c >= 0.0 && rule.usable(c as u32)) {
+            if !code.is_some_and(|c| c.is_finite() && c >= 0.0 && rule.usable_with(c as u32, r.info.sel.qa_mask)) {
                 continue;
             }
         }
@@ -137,7 +137,7 @@ fn read_roi(reader: &mut CubeReader, r: &Request, [x0, y0, x1, y1]: [usize; 4], 
                 continue;
             }
             for (u, &c) in usable.iter_mut().zip(&buf) {
-                *u &= c.is_finite() && c >= 0.0 && rule.usable(c as u32);
+                *u &= c.is_finite() && c >= 0.0 && rule.usable_with(c as u32, r.info.sel.qa_mask);
             }
         }
         for (row, &b) in r.bands.iter().enumerate() {
@@ -262,7 +262,13 @@ impl State {
             Place::Pixel(x, y) => (*x, *y, 0),
             Place::Roi(..) => (usize::MAX, usize::MAX, self.series.roi_gen),
         };
-        let key = Key { cube: info.id, x, y, roi, qa: qa.map_or((0, 0), |(b, r)| (b, r.code())) };
+        let key = Key {
+            cube: info.id,
+            x,
+            y,
+            roi,
+            qa: qa.map_or((0, 0), |(b, r)| (b, r.code() | (info.sel.qa_mask.0 as i32) << 8)),
+        };
         self.bands_request(info, key.clone(), place.clone(), bands, qa, ctx);
         let generation = self.bands.grid.as_ref().filter(|g| g.key == key && g.dates == info.t()).map(|g| g.generation);
         (generation, key)

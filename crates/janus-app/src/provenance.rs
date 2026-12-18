@@ -33,6 +33,8 @@ pub struct SeriesRecord {
     pub expression: String,
     pub qa_band: i32,
     pub qa_rule: String,
+    /// the classes of the quality band that mask ("default": cloud, shadow, cirrus, snow; "none"; or names)
+    pub qa_mask: String,
     pub dates: usize,
     pub first: String,
     pub last: String,
@@ -55,6 +57,7 @@ impl SeriesRecord {
             expression: info.expr.as_ref().map_or(String::new(), |e| e.text.clone()),
             qa_band: info.sel.qa_band,
             qa_rule: info.sel.qa_rule.id().to_string(),
+            qa_mask: info.sel.qa_mask.to_text(),
             dates: n,
             first: label(0),
             last: label(n.saturating_sub(1)),
