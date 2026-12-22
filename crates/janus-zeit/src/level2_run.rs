@@ -21,7 +21,7 @@ use zeit_core::resmerge::{self, NT, Scene};
 use zeit_core::s2l1c::NB;
 use zeit_core::sunview::GeoTable;
 
-use crate::level2::{self, DEM_NODATA, FmaskDem, Safe};
+use crate::level2::{self, DEM_NODATA, FmaskBuffers, FmaskDem, Safe};
 
 /// The bands of `boa` in the order of the product (`BOA_BANDS`).
 pub const BOA_BANDS: [&str; 10] =
@@ -81,6 +81,14 @@ pub struct Level2Options {
     pub fmask: bool,
     pub gswo: Option<PathBuf>,
     pub fmask_compat: bool,
+    /// The buffers of the Fmask's cloud, shadow and snow in metres (only when the Fmask runs).
+    pub cloud_buffer: f64,
+    pub shadow_buffer: f64,
+    pub snow_buffer: f64,
+    /// Flag the cirrus from B10 in the core (only when the Fmask runs).
+    pub cirrus: bool,
+    /// FORCE's `CIRRUS_BUFFER` in metres.
+    pub cirrus_buffer: f64,
     /// The resampling of the DEM onto the grid of the scene: `bilinear`, `nearest`, `cubic`...
     pub dem_resampling: String,
     pub n_jobs: usize,
@@ -100,6 +108,11 @@ impl Default for Level2Options {
             fmask: true,
             gswo: None,
             fmask_compat: false,
+            cloud_buffer: 300.0,
+            shadow_buffer: 90.0,
+            snow_buffer: 30.0,
+            cirrus: true,
+            cirrus_buffer: 0.0,
             dem_resampling: "bilinear".into(),
             n_jobs: 8,
             merge: None,
@@ -321,6 +334,7 @@ fn fmask_attrs(
     dem: bool,
     gswo: bool,
     compat: bool,
+    buffers: FmaskBuffers,
 ) -> Vec<(String, Attr)> {
     let f = |k: &str, a: Attr| (k.to_string(), a);
     let mut v = vec![
@@ -347,20 +361,41 @@ fn fmask_attrs(
         f("gswo", Attr::Bool(gswo)),
         f("compat", Attr::Bool(compat)),
         f("grid", Attr::List(vec![Attr::Int(grid.0 as i64), Attr::Int(grid.1 as i64)])),
-        f("cloud_buffer_m", Attr::Float(300.0)),
+        f("cloud_buffer_m", Attr::Float(buffers.cloud)),
+        f("shadow_buffer_m", Attr::Float(buffers.shadow)),
+        f("snow_buffer_m", Attr::Float(buffers.snow)),
     ]);
     v
 }
 
+/// What the cirrus detection did (`_cirrus_info`): the fraction of the observed (not off) pixels of the final QAI in cloud
+/// state 3, and the buffer. They follow the Fmask's summary.
+fn cirrus_attrs(qai: &[i16], buffer_m: f64) -> [(String, Attr); 2] {
+    let (mut on, mut found) = (0usize, 0usize);
+    for &q in qai {
+        if q & 1 == 0 {
+            on += 1;
+            found += usize::from((q >> 1) & 3 == 3);
+        }
+    }
+    [
+        ("cirrus".to_string(), Attr::Float(found as f64 / on.max(1) as f64)),
+        ("cirrus_buffer_m".to_string(), Attr::Float(buffer_m)),
+    ]
+}
+
 /// The atmospheric correction of a Sentinel-2 Level 1C scene to surface reflectance (`level2` of `zeit/_level2.py`): the
 /// inputs of [`crate::level2`], the Fmask unless `opts.fmask` is false, the merge of `opts.merge` on the TOA between the
-/// flags and the correction, and zeit-core's `level2_scene` with the sun and the BRDF factor of the core.
+/// flags and the correction, the cirrus detection of `opts.cirrus` when the Fmask runs, and zeit-core's `level2_scene` with the sun and the BRDF factor of the core.
 pub fn level2(safe: &Safe, opts: &Level2Options) -> Result<Level2Output, String> {
     if opts.topography && opts.dem.is_none() {
         return Err(
             "level2: topography=true needs the DEM: pass a dem (a raster in metres) or switch topography off".into()
         );
     }
+    let buffers = FmaskBuffers { cloud: opts.cloud_buffer, shadow: opts.shadow_buffer, snow: opts.snow_buffer };
+    buffers.check()?;
+    level2::check_buffer("cirrus_buffer", opts.cirrus_buffer)?;
     let n_jobs = opts.n_jobs.clamp(1, 8);
     let desc = safe.describe()?;
     let (nr, nc) = (desc.nrows, desc.ncols);
@@ -381,6 +416,7 @@ pub fn level2(safe: &Safe, opts: &Level2Options) -> Result<Level2Output, String>
             opts.dem.as_deref().map(FmaskDem::File),
             opts.gswo.as_deref(),
             opts.fmask_compat,
+            buffers,
             n_jobs,
         )?;
         fmask = Some(info);
@@ -411,6 +447,7 @@ pub fn level2(safe: &Safe, opts: &Level2Options) -> Result<Level2Output, String>
         },
         dem_nodata: DEM_NODATA,
         buffer_nodata: false,
+        cirrus: (opts.cirrus && fmask.is_some()).then_some(opts.cirrus_buffer),
         n_jobs: n_jobs as i32,
     };
     let bands: Vec<&[u16]> = dn.chunks(n.max(1)).collect();
@@ -477,7 +514,14 @@ pub fn level2(safe: &Safe, opts: &Level2Options) -> Result<Level2Output, String>
                     opts.dem.is_some(),
                     opts.gswo.is_some(),
                     opts.fmask_compat,
+                    buffers,
                 )
+            })
+            .map(|mut v| {
+                if opts.cirrus {
+                    v.extend(cirrus_attrs(&l2.qai, opts.cirrus_buffer));
+                }
+                v
             })
             .unwrap_or_default(),
         provenance: PROVENANCE,
@@ -548,6 +592,9 @@ mod tests {
         let o = Level2Options::default();
         assert!(o.brdf && o.topography && o.aod && o.adjacency && o.multiple_scattering && o.fmask);
         assert!(!o.erase_cloud && !o.fmask_compat && o.merge.is_none() && o.n_jobs == 8);
+        assert_eq!((o.cloud_buffer, o.shadow_buffer, o.snow_buffer), (300.0, 90.0, 30.0));
+        assert!(o.cirrus && o.cirrus_buffer == 0.0);
+        assert_eq!(FmaskBuffers::default(), FmaskBuffers { cloud: 300.0, shadow: 90.0, snow: 30.0 });
     }
 
     #[test]
@@ -558,6 +605,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("needs the DEM"), "{e}");
+    }
+
+    #[test]
+    fn a_negative_buffer_is_an_error() {
+        let safe = Safe { path: "x".into(), product: "x".into(), granule: "x".into(), tile: "x".into(), bands: vec![] };
+        let base = Level2Options { topography: false, ..Default::default() };
+        for (name, o) in [
+            ("cloud_buffer", Level2Options { cloud_buffer: -1.0, ..base.clone() }),
+            ("shadow_buffer", Level2Options { shadow_buffer: f64::NAN, ..base.clone() }),
+            ("snow_buffer", Level2Options { snow_buffer: -30.0, fmask: false, ..base.clone() }),
+            ("cirrus_buffer", Level2Options { cirrus_buffer: f64::INFINITY, ..base.clone() }),
+        ] {
+            let e = level2(&safe, &o).unwrap_err();
+            assert!(e.starts_with(name) && e.contains("0 or more"), "{e}");
+        }
+    }
+
+    #[test]
+    fn cirrus_is_the_fraction_of_observed_pixels_in_cloud_state_3() {
+        // off (bit 0), clear, cirrus (state 3), confident cloud (state 2)
+        let a = cirrus_attrs(&[0b111, 0, 0b110, 0b100], 20.0);
+        assert_eq!(a[0], ("cirrus".to_string(), Attr::Float(1.0 / 3.0)));
+        assert_eq!(a[1], ("cirrus_buffer_m".to_string(), Attr::Float(20.0)));
     }
 
     #[test]

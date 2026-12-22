@@ -5407,6 +5407,49 @@
      "help": "Run Zeit's Fmask 4.7 for the cloud, shadow, snow and water flags. Off: no cloud detection, the QAI has no such flags."
     },
     {
+     "id": "cloud_buffer",
+     "label": "Cloud buffer (m)",
+     "type": "float",
+     "default": 300.0,
+     "min": 0,
+     "max": 10000,
+     "help": "Width of the less confident cloud ring around the confident cloud, in metres (FORCE's CLOUD_BUFFER; 0: none). Used only when the Fmask runs."
+    },
+    {
+     "id": "shadow_buffer",
+     "label": "Shadow buffer (m)",
+     "type": "float",
+     "default": 90.0,
+     "min": 0,
+     "max": 10000,
+     "help": "Dilation of the cloud shadow, in metres (FORCE's SHADOW_BUFFER; 0: none). Used only when the Fmask runs."
+    },
+    {
+     "id": "snow_buffer",
+     "label": "Snow buffer (m)",
+     "type": "float",
+     "default": 30.0,
+     "min": 0,
+     "max": 10000,
+     "help": "Dilation of the snow, in metres (FORCE's SNOW_BUFFER; 0: none). Used only when the Fmask runs."
+    },
+    {
+     "id": "cirrus",
+     "label": "Flag cirrus",
+     "type": "bool",
+     "default": true,
+     "help": "Flag cirrus (cloud state 3 of the QAI) from the top-of-atmosphere reflectance of B10, by FORCE's rule. Used only when the Fmask runs. Without a digital elevation model the elevation is 0, and high dry terrain is flagged as cirrus too."
+    },
+    {
+     "id": "cirrus_buffer",
+     "label": "Cirrus buffer (m)",
+     "type": "float",
+     "default": 0.0,
+     "min": 0,
+     "max": 10000,
+     "help": "Dilation of the detected cirrus, in metres (FORCE's CIRRUS_BUFFER; 0: none). Used only when the Fmask runs and flags cirrus."
+    },
+    {
      "id": "fmask_compat",
      "label": "Fmask as FORCE's baseline",
      "type": "bool",

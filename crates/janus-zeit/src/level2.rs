@@ -27,7 +27,7 @@ use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
 use gdal::{Dataset, DriverManager};
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use zeit_core::fmask::detect::FmaskParameters;
+use zeit_core::fmask::detect::{FmaskParameters, Sensor};
 use zeit_core::fmask::run::{self, DnBands, Radiometry, RunConfig, RunInput};
 use zeit_core::l2scene::{self, GeoGrid};
 use zeit_core::s2l1c::{self, L1c, NB};
@@ -482,6 +482,37 @@ pub enum FmaskDem<'a> {
     Array(&'a [f32]),
 }
 
+/// FORCE's `CLOUD_BUFFER`, `SHADOW_BUFFER` and `SNOW_BUFFER` of the flags [`fmask_flags`] gives, in metres (0: no buffer).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FmaskBuffers {
+    pub cloud: f64,
+    pub shadow: f64,
+    pub snow: f64,
+}
+
+impl Default for FmaskBuffers {
+    fn default() -> Self {
+        FmaskBuffers { cloud: 300.0, shadow: 90.0, snow: 30.0 }
+    }
+}
+
+/// A buffer distance in metres: a finite number that is not negative (`_buffer_m`).
+pub fn check_buffer(name: &str, v: f64) -> Result<(), String> {
+    if !v.is_finite() || v < 0.0 {
+        return Err(format!("{name} must be a finite number of metres, 0 or more, got {v:?}"));
+    }
+    Ok(())
+}
+
+impl FmaskBuffers {
+    /// Each buffer by [`check_buffer`], under the name of its parameter.
+    pub fn check(&self) -> Result<(), String> {
+        check_buffer("cloud_buffer", self.cloud)?;
+        check_buffer("shadow_buffer", self.shadow)?;
+        check_buffer("snow_buffer", self.snow)
+    }
+}
+
 /// What [`fmask_flags`] did besides the flags.
 #[derive(Clone, Debug)]
 pub struct FmaskInfo {
@@ -518,8 +549,9 @@ fn decimate(dn: &[u16], nr: usize, nc: usize, step: usize) -> Cow<'_, [u16]> {
 /// window of the scene: the 10 m bands (B02, B03, B04, B08) go in whole, the 20 m ones (B8A, B11, B12, B07) by `[::2, ::2]`
 /// and B10 (60 m) by `[::6, ::6]` (so `nrows` and `ncols` must be multiples of 6, as the 10980 of a tile are). The radiometry
 /// is that of `nd2toarbt_msi2.m` from processing baseline 04.00 on and the old one before. The sun is the `Mean_Sun_Angle`
-/// of the `MTD_TL.xml` and the view angles those of B8A per pixel. The cloud buffer of the output is 300 m and cirrus is
-/// never flagged (as in FORCE).
+/// of the `MTD_TL.xml` and the view angles those of B8A per pixel. `buffers` dilates the cloud, shadow and snow of the
+/// output; cirrus is never flagged here (the core does it afterwards, [`crate::level2_run`]).
+#[allow(clippy::too_many_arguments)]
 pub fn fmask_flags(
     safe: &Safe,
     desc: &Desc,
@@ -527,8 +559,10 @@ pub fn fmask_flags(
     dem: Option<FmaskDem>,
     gswo: Option<&Path>,
     compat: bool,
+    buffers: FmaskBuffers,
     n_jobs: usize,
 ) -> Result<(Vec<i16>, FmaskInfo), String> {
+    buffers.check()?;
     let (nr, nc) = (desc.nrows, desc.ncols);
     let n = nr * nc;
     if dn.len() != NB * n {
@@ -631,10 +665,26 @@ pub fn fmask_flags(
         vza: &vza,
         vaa: &vaa,
         resolution: 20.0,
+        sensor: Sensor::SMsi,
+        bt: None,
     };
     let cfg = RunConfig { params: FmaskParameters::default(), compat, keep_steps: false };
     let r = run::run(&inp, &cfg);
-    let flags = r.to_qai(2, 20.0, 300.0, threads(n_jobs) as i32);
+    let flags = run::to_qai_buffers(
+        r.rows,
+        r.cols,
+        2,
+        20.0,
+        &r.mask,
+        &r.pcloud,
+        &r.water,
+        &r.psnow,
+        &r.pshadow,
+        buffers.cloud,
+        buffers.shadow,
+        buffers.snow,
+        threads(n_jobs) as i32,
+    );
 
     let observed = r.mask.iter().filter(|&&m| m != 0).count();
     let n_obs = observed.max(1) as f64;

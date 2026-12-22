@@ -589,7 +589,7 @@ mod tests {
         .unwrap();
         let code = super::folder_code(tool, &params, "out").unwrap();
         let flat = code.replace("(\n    ", "(").replace(",\n    ", ", ").replace("\n)", ")");
-        assert!(code.contains("import zeit") && code.contains("zeit-cdts>=3.6.0"), "{code}");
+        assert!(code.contains("import zeit") && code.contains("zeit-cdts>=3.15"), "{code}");
         assert!(flat.contains(".SAFE\", dem=\"dem.tif\", merge=\"improphe\", adjacency=False)"), "{code}");
         assert!(code.contains(&format!("l2.zeit.save(\"out/{name}\")")), "{code}");
         assert!(!code.contains("brdf") && !code.contains("topography") && !code.contains("del l2"), "{code}");
@@ -599,7 +599,7 @@ mod tests {
     }
 
     /// The Copy Python of a run of Level 1C to surface reflectance on the real scene of tile 23LKC (the JPEG 2000 product,
-    /// no merge) run in Zeit (the Python of JANUS_PYTHON, with the Zeit repository in ZEIT_REPO: the 3.6 `zeit.level2`) gives
+    /// no merge) run in Zeit (the Python of JANUS_PYTHON, with the Zeit repository in ZEIT_REPO: the 3.15 `zeit.level2`) gives
     /// GeoTIFFs equal in every pixel to those the tool wrote. By hand: the two runs take 18 and 29 GiB, one after the other.
     ///
     /// ```text

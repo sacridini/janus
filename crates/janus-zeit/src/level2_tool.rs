@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 
 use crate::job::{Estimate, JobResult, JobSpec};
-use crate::level2::Safe;
+use crate::level2::{Safe, check_buffer};
 use crate::level2_run::{self, Attr, Level2Options, Level2Output, Merge};
 use crate::manifest::Tool;
 use crate::pixel::Params;
@@ -66,13 +66,30 @@ fn path_param(p: &Params, id: &str) -> Option<PathBuf> {
     Some(p.str(id).trim()).filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
+/// A buffer parameter in metres, checked as Zeit's `_buffer_m`.
+fn buffer_param(p: &Params, id: &str) -> Result<f64, String> {
+    let v = p.0.get(id).cloned().unwrap_or(Value::Null);
+    let Some(x) = v.as_f64() else {
+        return Err(format!("TypeError: {id} must be a number of metres, got {v}"));
+    };
+    check_buffer(id, x).map_err(|e| format!("ValueError: {e}"))?;
+    Ok(x)
+}
+
 /// The options of `zeit.level2` for the tool's parameters, checked as Zeit checks them (a DEM when the topography is on,
-/// the files there, a merge Zeit has). `threads` caps the work (Zeit's `n_jobs`).
+/// the files there, a merge Zeit has, buffers that are not negative). `threads` caps the work (Zeit's `n_jobs`).
 pub fn options(p: &Params, threads: usize) -> Result<Level2Options, String> {
     let merge = match p.str("merge") {
         "" | "none" => None,
         m => Merge::parse(Some(m)).map_err(|e| format!("ValueError: {e}"))?,
     };
+    let cloud_buffer = buffer_param(p, "cloud_buffer")?;
+    let shadow_buffer = buffer_param(p, "shadow_buffer")?;
+    let snow_buffer = buffer_param(p, "snow_buffer")?;
+    let Some(cirrus) = p.0.get("cirrus").and_then(Value::as_bool) else {
+        return Err("TypeError: cirrus must be True or False".into());
+    };
+    let cirrus_buffer = buffer_param(p, "cirrus_buffer")?;
     let dem = path_param(p, "dem");
     if p.bool("topography") && dem.is_none() {
         return Err(
@@ -98,6 +115,11 @@ pub fn options(p: &Params, threads: usize) -> Result<Level2Options, String> {
         fmask: p.bool("fmask"),
         gswo,
         fmask_compat: p.bool("fmask_compat"),
+        cloud_buffer,
+        shadow_buffer,
+        snow_buffer,
+        cirrus,
+        cirrus_buffer,
         n_jobs: threads.clamp(1, 8),
         merge,
         ..Default::default()
@@ -240,6 +262,28 @@ mod tests {
         let missing = params(&[("dem", json!("no/such/dem.tif"))]);
         assert!(options(&missing, 4).unwrap_err().contains("is not a file"));
         assert!(options(&params(&[("topography", json!(false)), ("merge", json!("starfm"))]), 4).is_err());
+    }
+
+    #[test]
+    fn the_buffers_and_the_cirrus_default_as_zeit_and_refuse_negatives() {
+        let opts = |given: &[(&str, Value)]| {
+            let mut all = vec![("topography", json!(false))];
+            all.extend_from_slice(given);
+            options(&params(&all), 4)
+        };
+        let o = opts(&[]).unwrap();
+        assert_eq!((o.cloud_buffer, o.shadow_buffer, o.snow_buffer, o.cirrus_buffer), (300.0, 90.0, 30.0, 0.0));
+        assert!(o.cirrus);
+        let o = opts(&[("cloud_buffer", json!(0)), ("cirrus", json!(false)), ("cirrus_buffer", json!(60.5))]).unwrap();
+        assert_eq!((o.cloud_buffer, o.cirrus, o.cirrus_buffer), (0.0, false, 60.5));
+        for id in ["cloud_buffer", "shadow_buffer", "snow_buffer", "cirrus_buffer"] {
+            let e = opts(&[(id, json!(-1.0))]).unwrap_err();
+            assert!(e.starts_with("ValueError: ") && e.contains(id), "{e}");
+            // checked with the Fmask off too, as Zeit does
+            assert!(opts(&[(id, json!(-1.0)), ("fmask", json!(false))]).is_err());
+            assert!(opts(&[(id, json!("x"))]).unwrap_err().starts_with("TypeError: "));
+        }
+        assert!(opts(&[("cirrus", json!("yes"))]).unwrap_err().starts_with("TypeError: "));
     }
 
     #[test]

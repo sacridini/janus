@@ -207,7 +207,9 @@ fn scene(name: &str) {
     drop((vza, vaa));
 
     let t0 = Instant::now();
-    let (flags, info) = level2::fmask_flags(&safe, &desc, &dn, Some(FmaskDem::Array(&d20)), None, false, jobs).unwrap();
+    let (flags, info) =
+        level2::fmask_flags(&safe, &desc, &dn, Some(FmaskDem::Array(&d20)), None, false, Default::default(), jobs)
+            .unwrap();
     clock("fmask_flags", t0);
     rows.push(ints("flags", &flags, &load_i16(&refs.join("flags.npy")).0));
     println!("{info:?}");
@@ -222,7 +224,9 @@ fn scene(name: &str) {
 
     // the whole path of the flags, from the DEM's file (its warp inside)
     let t0 = Instant::now();
-    let (again, _) = level2::fmask_flags(&safe, &desc, &dn, Some(FmaskDem::File(&dem)), None, false, jobs).unwrap();
+    let (again, _) =
+        level2::fmask_flags(&safe, &desc, &dn, Some(FmaskDem::File(&dem)), None, false, Default::default(), jobs)
+            .unwrap();
     clock("fmask_flags (dem file)", t0);
     rows.push(ints("flags (file)", &again, &load_i16(&refs.join("flags.npy")).0));
     report(name, &rows, &times);

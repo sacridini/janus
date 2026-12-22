@@ -9759,7 +9759,7 @@ dependencies = [
 [[package]]
 name = "zeit-core"
 version = "1.7.0"
-source = "git+https://github.com/sacridini/zeit-cdts?rev=9f7b3196a12754d1548f54da039ce448197f48f6#9f7b3196a12754d1548f54da039ce448197f48f6"
+source = "git+https://github.com/sacridini/zeit-cdts?rev=e3b4742f1e4823649b1c1721c1663e455bc562d7#e3b4742f1e4823649b1c1721c1663e455bc562d7"
 dependencies = [
  "faer",
  "rayon",
