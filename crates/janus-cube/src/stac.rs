@@ -284,6 +284,11 @@ pub struct Item {
     pub sun_azimuth: Option<f64>,
     /// the tile it belongs to (MGRS, WRS-2 path/row, a cube's tile; else its id): items of a tile share a grid
     pub tile: String,
+    /// the start of its Sentinel-2 datastrip ("YYYYMMDDTHHMMSS" of s2:datastrip_id), the same in every processing
+    /// of a scene, with its processing baseline and when it was generated (s2:generation_time): see latest_processing
+    pub datastrip: Option<String>,
+    pub baseline: Option<f64>,
+    pub generation_time: Option<String>,
     /// its CRS: "EPSG:n" or WKT2 (None: read from its files)
     pub crs: Option<String>,
     pub shape: Option<[usize; 2]>,
@@ -412,6 +417,16 @@ pub fn parse_item(f: &Value) -> Option<Item> {
         .or_else(|| s("tileId"))
         .or_else(|| glad_tile_in(id_str).map(str::to_string))
         .unwrap_or_else(|| id_str.to_string());
+    // "..._DS_2BPS_20230728T154244_S20230728T132240_N05.09": the start is what follows "_S"
+    let datastrip = s("s2:datastrip_id").and_then(|d| {
+        d.match_indices("_S").find_map(|(i, _)| {
+            let t = d.get(i + 2..i + 17)?;
+            let ok = t.bytes().enumerate().all(|(k, c)| if k == 8 { c == b'T' } else { c.is_ascii_digit() });
+            ok.then(|| t.to_string())
+        })
+    });
+    // Sentinel-2 since processing baseline 04.00 (2022-01-25) adds 1000 to its reflectances (BOA_ADD_OFFSET)
+    let baseline = s("s2:processing_baseline").and_then(|b| b.parse::<f64>().ok());
     let mut item = Item {
         id: id_str.to_string(),
         collection: f.get("collection").and_then(Value::as_str).unwrap_or("").to_string(),
@@ -429,15 +444,19 @@ pub fn parse_item(f: &Value) -> Option<Item> {
             .and_then(Value::as_f64)
             .or_else(|| p.get("view:sun_azimuth").and_then(Value::as_f64)),
         tile,
+        datastrip,
+        baseline,
+        generation_time: s("s2:generation_time"),
         crs: crs(p),
         shape: p.get("proj:shape").and_then(shape),
         gt: p.get("proj:transform").and_then(geotransform),
         geometry: f.get("geometry").cloned().unwrap_or(Value::Null),
         assets: BTreeMap::new(),
     };
-    // Sentinel-2 since processing baseline 04.00 (2022-01-25) adds 1000 to its reflectances (BOA_ADD_OFFSET); a
-    // catalog that does not give the scale (Planetary Computer) gets ESA's
-    let baseline = s("s2:processing_baseline").and_then(|b| b.parse::<f64>().ok());
+    // Earth Search's sentinel-2-l2a says when the offset was already taken off its files, but still gives it in
+    // raster:bands (sentinel-2-c1-l2a says nothing and its offset is to be applied)
+    let offset_applied = p.get("earthsearch:boa_offset_applied").and_then(Value::as_bool) == Some(true);
+    // a catalog that does not give the scale (Planetary Computer) gets ESA's, with the offset of the baseline
     for (key, a) in f.get("assets").and_then(Value::as_object).into_iter().flatten() {
         let Some(href) = a.get("href").and_then(Value::as_str) else { continue };
         let eo = a.get("eo:bands").and_then(Value::as_array).or_else(|| a.get("bands").and_then(Value::as_array));
@@ -479,6 +498,9 @@ pub fn parse_item(f: &Value) -> Option<Item> {
             shape: a.get("proj:shape").and_then(shape),
             gt: a.get("proj:transform").and_then(geotransform),
         };
+        if offset_applied && asset.offset.is_some() {
+            asset.offset = Some(0.0);
+        }
         // HLS gives no raster:bands: its reflectances are DN / 10000, L30's thermal bands DN / 100 (HLS v2.0 User
         // Guide, tables 6 to 8); S30's narrow NIR (B8A, the one matched to OLI's) has no common name
         if item.id.starts_with("HLS.") && asset.scale.is_none() {
@@ -504,6 +526,35 @@ pub fn parse_item(f: &Value) -> Option<Item> {
         item.assets.insert(key.clone(), asset);
     }
     Some(item)
+}
+
+/// The items without the older processings of the same Sentinel-2 scene, which the catalogs keep beside the new one:
+/// the highest baseline stays, then the last generated, then the greatest id. A scene is a platform's datastrip over a
+/// tile (an overpass cut into two products of a tile has two starts, each with part of the tile: both stay). The order
+/// is kept, and items that give no datastrip are left as they are.
+pub fn latest_processing(items: Vec<Item>) -> Vec<Item> {
+    fn key(it: &Item) -> Option<(String, &str, &str)> {
+        Some((it.platform.to_ascii_lowercase(), it.tile.as_str(), it.datastrip.as_deref()?))
+    }
+    fn newer(a: &Item, b: &Item) -> bool {
+        a.baseline
+            .unwrap_or(0.0)
+            .total_cmp(&b.baseline.unwrap_or(0.0))
+            .then_with(|| a.generation_time.cmp(&b.generation_time))
+            .then_with(|| a.id.cmp(&b.id))
+            .is_gt()
+    }
+    let mut best = std::collections::HashMap::new();
+    for (i, it) in items.iter().enumerate() {
+        if let Some(k) = key(it) {
+            let b = best.entry(k).or_insert(i);
+            if newer(it, &items[*b]) {
+                *b = i;
+            }
+        }
+    }
+    let keep: Vec<bool> = items.iter().enumerate().map(|(i, it)| key(it).is_none_or(|k| best[&k] == i)).collect();
+    items.into_iter().zip(keep).filter_map(|(it, k)| k.then_some(it)).collect()
 }
 
 /// A search: a collection over an area (longitude, latitude) and dates (inclusive, "YYYY-MM-DD").
@@ -559,6 +610,8 @@ pub fn search(s: &Search, progress: &dyn Fn(usize), cancel: &AtomicBool) -> Resu
             }
             items.push(it);
         }
+        // before the count, so that repeated scenes do not use up max_items
+        items = latest_processing(items);
         progress(items.len());
         if items.len() >= s.max_items || feats.is_empty() {
             break;
@@ -1146,6 +1199,64 @@ mod tests {
         f["properties"]["s2:processing_baseline"] = json!("03.01");
         let a = &parse_item(&f).unwrap().assets["red"];
         assert_eq!((a.scale, a.offset), (Some(1e-4), Some(0.0)));
+    }
+
+    #[test]
+    fn sentinel2_offset_already_applied() {
+        // Earth Search's sentinel-2-l2a: the offset is given but was already taken off the files
+        let mut f = feature();
+        let offsets = |f: &Value| {
+            let it = parse_item(f).unwrap();
+            (it.assets["red"].offset, it.assets["scl"].offset)
+        };
+        assert_eq!(offsets(&f), (Some(-0.1), None), "not said (Collection 1)");
+        f["properties"]["earthsearch:boa_offset_applied"] = json!(false);
+        assert_eq!(offsets(&f), (Some(-0.1), None));
+        f["properties"]["earthsearch:boa_offset_applied"] = json!(true);
+        assert_eq!(offsets(&f), (Some(0.0), None));
+        assert_eq!(parse_item(&f).unwrap().assets["red"].scale, Some(1e-4));
+    }
+
+    /// A processing of a scene: its id, tile, datastrip start, baseline and generation time.
+    fn processing(id: &str, tile: &str, start: &str, baseline: &str, generated: &str) -> Item {
+        let mut f = feature();
+        f["id"] = json!(id);
+        f["properties"]["grid:code"] = json!(tile);
+        f["properties"]["s2:datastrip_id"] =
+            json!(format!("S2B_OPER_MSI_L2A_DS_2BPS_20230728T154244_S{start}_N{baseline}"));
+        f["properties"]["s2:processing_baseline"] = json!(baseline);
+        f["properties"]["s2:generation_time"] = json!(generated);
+        parse_item(&f).unwrap()
+    }
+
+    #[test]
+    fn only_the_latest_processing_of_a_scene() {
+        let (s1, s2) = ("20230728T132240", "20230728T132301");
+        let (old, new) = ("2023-07-28T15:00:00Z", "2024-05-01T00:00:00Z");
+        let a = processing("a", "MGRS-20LMP", s1, "05.09", old);
+        assert_eq!(a.datastrip.as_deref(), Some(s1));
+        assert_eq!((a.baseline, a.generation_time.as_deref()), (Some(5.09), Some(old)));
+        let no_datastrip = parse_item(&feature()).unwrap();
+        let items = vec![
+            processing("z-old-baseline", "MGRS-20LMP", s1, "05.00", new),
+            no_datastrip.clone(),
+            processing("other-tile", "MGRS-20LMQ", s1, "05.00", old),
+            processing("b-newer-baseline", "MGRS-20LMP", s1, "05.10", old),
+            processing("other-half", "MGRS-20LMP", s2, "05.00", old),
+            no_datastrip.clone(),
+            a,
+        ];
+        let ids = |v: &[Item]| v.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let kept = latest_processing(items);
+        let plain = no_datastrip.id.as_str();
+        assert_eq!(ids(&kept), [plain, "other-tile", "b-newer-baseline", "other-half", plain]);
+        // the same baseline: the last generated, whatever the order
+        let pair = vec![
+            processing("a", "MGRS-20LMP", s1, "05.09", new),
+            processing("b", "MGRS-20LMP", s1, "05.09", old),
+        ];
+        assert_eq!(ids(&latest_processing(pair.clone())), ["a"]);
+        assert_eq!(ids(&latest_processing(pair.into_iter().rev().collect())), ["a"]);
     }
 
     #[test]

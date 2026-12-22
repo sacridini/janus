@@ -166,3 +166,37 @@ fn brazil_data_cube() {
     }
     assert_eq!(QaRule::Scl.id(), "scl");
 }
+
+/// The catalogs keep several processings of a Sentinel-2 scene: the search gives one of each, and Earth Search's
+/// sentinel-2-l2a, whose files have the offset already taken off, comes without it.
+#[test]
+#[ignore]
+fn one_processing_of_each_scene() {
+    let search = |url: &str, start: &str, end: &str| {
+        let q = janus_cube::stac::Search {
+            url: url.into(),
+            collection: "sentinel-2-l2a".into(),
+            bbox: [-46.84, -15.84, -46.82, -15.82],
+            start: start.into(),
+            end: end.into(),
+            max_cloud: None,
+            max_items: 500,
+        };
+        janus_cube::stac::search(&q, &|_| {}, &std::sync::atomic::AtomicBool::new(false)).unwrap()
+    };
+    for (url, start, end, red) in [
+        ("https://earth-search.aws.element84.com/v1", "2020-07-01", "2020-07-31", "red"),
+        ("https://planetarycomputer.microsoft.com/api/stac/v1", "2023-07-01", "2023-07-31", "B04"),
+    ] {
+        let items = search(url, start, end);
+        let mut scenes: Vec<_> = items.iter().map(|i| (i.tile.clone(), i.day(), i.datastrip.clone())).collect();
+        let n = scenes.len();
+        scenes.sort();
+        scenes.dedup();
+        println!("{url}: {n} items, {} scenes, offset {:?}", scenes.len(), items[0].assets[red].offset);
+        assert!(n >= 10 && scenes.len() == n && scenes.iter().all(|s| s.2.is_some()));
+        assert!(items.iter().all(|i| i.baseline.unwrap() >= 5.0), "the reprocessed ones");
+        let offset = if red == "red" { 0.0 } else { -0.1 };
+        assert!(items.iter().all(|i| i.assets[red].offset == Some(offset)));
+    }
+}
