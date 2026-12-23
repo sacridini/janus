@@ -787,8 +787,9 @@ fn draw_view_layer(
         Mode::Rgb => {}
         Mode::Composite => {
             let (a, b) = d.temporal_window(&info, t);
-            params.layers = [a as i32, b as i32, d.reducer];
+            params.layers = [a as i32, b as i32, d.reducer_code(&info)];
         }
+        Mode::Mean => params.layers = crate::display::mean_layers(&info, t as i32),
         Mode::Similarity => {
             params.layers = [i32::from(d.sim.shape), d.sim.key as i32, (d.sim.key >> 32) as i32];
         }

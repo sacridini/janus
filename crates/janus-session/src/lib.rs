@@ -391,6 +391,7 @@ impl Session {
             self.roi_by_blocks(&roi, block, block_bytes);
             return roi;
         }
+        let power_db = self.info.power_db();
         for i in 0..t {
             let (roi, info, full) = (roi.clone(), self.info.clone(), self.full_res.clone());
             // chronological: the oldest date first
@@ -408,7 +409,7 @@ impl Session {
                                 *v = f32::NAN;
                             }
                         }
-                        let _ = roi.per_t[i].set(sample_stats(&mut buf));
+                        let _ = roi.per_t[i].set(sample_stats(&mut buf, power_db));
                     }
                 }
                 if roi.done.fetch_add(1, Ordering::AcqRel) + 1 == roi.per_t.len() {
@@ -512,7 +513,7 @@ fn roi_group_work(roi: &RoiData, info: &Arc<CubeInfo>, grp: &RoiGroup, sampling:
                                 *v = f32::NAN;
                             }
                         }
-                        let _ = roi.per_t[i].set(sample_stats(&mut buf));
+                        let _ = roi.per_t[i].set(sample_stats(&mut buf, info.power_db()));
                     }
                     if roi.done.fetch_add(1, Ordering::AcqRel) + 1 == roi.per_t.len() {
                         *roi.ms.lock().unwrap() = Some(roi.started.elapsed().as_secs_f64() * 1000.0);

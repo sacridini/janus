@@ -222,7 +222,7 @@ fn whole_chunks((y, h): (usize, usize), bh: usize, k: usize) -> Option<Vec<(usiz
 }
 
 /// Nodata and infinities become NaN; the band's scale and offset are applied.
-fn post_process(m: &BandMeta, v: &mut [f32]) {
+pub(crate) fn post_process(m: &BandMeta, v: &mut [f32]) {
     let scaled = m.scale != 1.0 || m.offset != 0.0;
     let (s, o) = (m.scale as f32, m.offset as f32);
     let nd = m.no_data.map(|n| n as f32);

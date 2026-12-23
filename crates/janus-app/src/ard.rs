@@ -251,6 +251,7 @@ fn virtual_series(raw: &CubeInfo, descs: &[String]) -> (CubeInfo, BTreeMap<Strin
     info.bands_per_date = info.band_names.len();
     info.sel = harmonized_selection(raw, descs.len());
     info.expr = None;
+    info.band_db = false;
     let roles = roles_of(&info);
     (info, roles)
 }

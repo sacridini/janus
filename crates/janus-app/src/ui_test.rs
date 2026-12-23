@@ -1807,7 +1807,7 @@ impl State {
                         .map(|k| buf[k])
                         .collect();
                     inside = v.len();
-                    let e = janus_cube::stats::sample_stats(&mut v);
+                    let e = janus_cube::stats::sample_stats(&mut v, false);
                     let g = per.get()?;
                     if e.n != g.n {
                         return fail("the ROI's pixel count on B differs from the pixels inside");

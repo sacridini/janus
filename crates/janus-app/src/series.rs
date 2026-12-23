@@ -61,7 +61,7 @@ pub fn approx_series(s: &Session, x: usize, y: usize) -> Vec<f32> {
 
 fn view(s: &Session, id: u32, x: usize, y: usize, color: Color32) -> SeriesView {
     let values = approx_series(s, x, y);
-    let stats = series_stats(&s.years, &values);
+    let stats = series_stats(&s.years, &values, s.info.power_db());
     SeriesView { id, x, y, values, exact: false, stats, color }
 }
 
@@ -73,7 +73,7 @@ fn take_exact(s: &Session, v: &mut SeriesView) -> bool {
     let Some(r) = s.exact(v.x, v.y) else { return false };
     v.values = r.values;
     v.exact = true;
-    v.stats = series_stats(&s.years, &v.values);
+    v.stats = series_stats(&s.years, &v.values, s.info.power_db());
     true
 }
 
@@ -109,7 +109,7 @@ impl RoiSeries {
     }
 
     /// The dates computed since the last call; whether any came.
-    fn update(&mut self, years: &[f64]) -> bool {
+    fn update(&mut self, years: &[f64], power_db: bool) -> bool {
         let Some(d) = &self.data else { return false };
         let done = d.done.load(Ordering::Acquire);
         if done == self.seen {
@@ -131,7 +131,8 @@ impl RoiSeries {
             self.p75[t] = st.p75;
             self.q[t] = st.q;
         }
-        self.stats = series_stats(years, &self.mean);
+        // (each date's mean is a level already: a power's in decibels taken on the linear power)
+        self.stats = series_stats(years, &self.mean, power_db);
         true
     }
 
@@ -499,7 +500,7 @@ impl State {
             if !h.exact && s.s.overview.layers_done() != sr.approx_layers {
                 sr.approx_layers = s.s.overview.layers_done();
                 h.values = approx_series(s, h.x, h.y);
-                h.stats = series_stats(&s.years, &h.values);
+                h.stats = series_stats(&s.years, &h.values, s.info.power_db());
             }
         }
         for p in &mut sr.pins {
@@ -538,7 +539,7 @@ impl State {
                 sr.roi_pending = false;
             }
         }
-        sr.roi.update(&s.years);
+        sr.roi.update(&s.years, s.info.power_db());
         if request_others {
             self.request_other_series(true);
         }
@@ -600,7 +601,7 @@ impl State {
                     }
                 }
             }
-            l.series.roi.update(&s.years);
+            l.series.roi.update(&s.years, s.info.power_db());
         }
     }
 

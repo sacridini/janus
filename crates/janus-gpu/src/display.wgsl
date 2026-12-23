@@ -110,8 +110,8 @@ fn out_color(c: vec3<f32>, a: f32) -> vec4<f32> {
 }
 
 // Temporal composite of the dates t0..t1 in the season (time not NaN), of the overview: 0 median, 1 mean,
-// 2 maximum, 3 minimum, 4 number of observations. The median sorts up to 64 values: with more, every k-th one
-// (as compositeValue in app_season.cpp).
+// 2 maximum, 3 minimum, 4 number of observations, 5 the mean of decibels taken on the linear power. The median
+// sorts up to 64 values: with more, every k-th one (as compositeValue in app_season.cpp).
 fn composite(t0: i32, t1: i32, reducer: i32) -> f32 {
     var n = 0.0;
     var s = 0.0;
@@ -122,13 +122,16 @@ fn composite(t0: i32, t1: i32, reducer: i32) -> f32 {
         let v = cube_at(t);
         if (is_nan(v)) { continue; }
         n += 1.0;
-        s += v;
+        // 5: 10^(v / 10)
+        s += select(v, exp2(v * 0.33219280948873623), reducer == 5);
         mn = min(mn, v);
         mx = max(mx, v);
     }
     if (reducer == 4) { return n; }
     if (n < 1.0) { return nan(); }
     if (reducer == 1) { return s / n; }
+    // 10 log10 of the mean power
+    if (reducer == 5) { return log2(s / n) * 3.0102999566398120; }
     if (reducer == 2) { return mx; }
     if (reducer == 3) { return mn; }
     var vals: array<f32, 64>;
@@ -345,6 +348,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         v = cube_at(u.layers.x) - ref_at(u.layers.y);
     } else if (mode == 14) {
         if (u.source == 0) { v = similarity(u.layers.x == 1); } else { v = nan(); }
+    } else if (mode == 2 && u.layers.z == 5) {
+        // the temporal mean of a power in decibels: not the statistics' (the mean of the decibels)
+        if (u.source == 0) { v = composite(u.layers.x, u.layers.y, 5); } else { v = nan(); }
     } else if (mode == 13) {
         if (u.source == 0) { v = composite(u.layers.x, u.layers.y, u.layers.z); } else { v = nan(); }
     } else {

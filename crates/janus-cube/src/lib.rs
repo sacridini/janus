@@ -10,6 +10,7 @@ pub mod dates;
 mod grouped;
 pub mod inputs;
 pub mod multidim;
+mod radar;
 mod raw_blocks;
 mod reader;
 pub mod remote;
@@ -396,6 +397,9 @@ pub struct CubeInfo {
     pub network_sources: bool,
     /// sel.expr compiled over the bands (the reader evaluates it)
     pub expr: Option<Arc<calc::LayerExpr>>,
+    /// the shown plain band (no expression, no normalized difference) is a radar band already in decibels, as told
+    /// from a sample of its values (radar.rs): its means are taken on the linear power
+    pub band_db: bool,
 }
 
 impl CubeInfo {
@@ -481,6 +485,12 @@ impl CubeInfo {
         }
         let (dx, dy) = (gx - g[0], gy - g[3]);
         Some(((dx * g[5] - dy * g[2]) / det, (dy * g[1] - dx * g[4]) / det))
+    }
+
+    /// The shown quantity is a power in decibels (`calc::is_decibel_power`): a mean shown as a level is then taken on
+    /// the linear power and converted back (`stats::power_mean_db`).
+    pub fn power_db(&self) -> bool {
+        self.expr.as_ref().map_or(self.band_db, |e| e.power_db)
     }
 
     /// A short text for the shown quantity, e.g. "Band 4" or "ND(nir, red), QA fmask".
@@ -880,9 +890,13 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
             info.sel.qa_rule = QaRule::None;
         }
         info.sel.band = info.sel.band.clamp(1, packed_dims as i32);
-        if sel.expr.is_some() {
-            let e = compile_expr(&info, sel)?;
-            info.sel.expr = resolved_expr(&info, sel.expr);
+        // radar: its linear backscatter in decibels
+        let date_bands = packed_dims + info.encoding.map_or(0, Encoding::extra_bands);
+        let dates: Vec<(&str, usize)> = (0..packed_dates).map(|g| (files[0].as_str(), g * date_bands)).collect();
+        let shown = BandSelection { expr: radar::default_display(&mut info, sel, &dates).unwrap_or(sel.expr), ..*sel };
+        if shown.expr.is_some() {
+            let e = compile_expr(&info, &shown)?;
+            info.sel.expr = resolved_expr(&info, shown.expr);
             info.sel.band = e.bands.first().copied().unwrap_or(1).clamp(1, packed_dims as i32);
             info.sel.nd_band = 0;
             info.expr = Some(Arc::new(e));
@@ -1050,10 +1064,13 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
             info.sel.nd_band = b;
         }
         quality_by_name(&mut info, sel);
+        // radar: its linear backscatter in decibels
+        let dates: Vec<(&str, usize)> = files.iter().map(|f| (f.as_str(), 0)).collect();
+        let shown = BandSelection { expr: radar::default_display(&mut info, sel, &dates).unwrap_or(sel.expr), ..*sel };
         // an expression: compiled over the bands' names, the first band it reads stands for the shown one
-        if sel.expr.is_some() {
-            let e = compile_expr(&info, sel)?;
-            info.sel.expr = resolved_expr(&info, sel.expr);
+        if shown.expr.is_some() {
+            let e = compile_expr(&info, &shown)?;
+            info.sel.expr = resolved_expr(&info, shown.expr);
             info.sel.band = e.bands.first().copied().unwrap_or(1);
             info.sel.nd_band = 0;
             info.expr = Some(Arc::new(e));
@@ -1392,6 +1409,38 @@ pub fn gdal_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shown quantity of an index given by its name (--expr VVdB) is its formula: in decibels of a power; a
+    /// ratio's and a plain band's are not.
+    #[test]
+    fn power_in_decibels() {
+        let dir = std::env::temp_dir().join(format!("janus_power_db_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // two dates of a file each, its bands VV and VH
+        let inputs = ["s1_20200101.tif", "s1_20200113.tif"].map(|name| {
+            use gdal::Metadata;
+            let p = dir.join(name);
+            let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+            let d = drv.create_with_band_type::<f32, _>(&p, 4, 4, 2).unwrap();
+            for (b, name) in ["VV", "VH"].iter().enumerate() {
+                d.rasterband(b + 1).unwrap().set_description(name).unwrap();
+            }
+            p.to_string_lossy().into_owned()
+        });
+        let open = |expr: &str| {
+            let sel = BandSelection {
+                expr: if expr.is_empty() { calc::ExprId::NONE } else { calc::ExprId::intern(expr, expr) },
+                ..Default::default()
+            };
+            open_cube(&inputs, &sel).unwrap()
+        };
+        for (expr, want) in
+            [("VVdB", true), ("VHdB", true), ("VHVVdB", false), ("10 * log10(VH)", true), ("VV", false), ("", false)]
+        {
+            assert_eq!(open(expr).power_db(), want, "{expr}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn quality_rules() {

@@ -8,7 +8,7 @@ use janus_cube::{BandSelection, QaRule};
 use janus_gpu::{Mode, colormaps};
 
 use crate::app::State;
-use crate::display::{MODE_ORDER, Stretch, mode_name_of, range_label};
+use crate::display::{MODE_ORDER, POWER_DB_NOTE, Stretch, mode_name_of, range_label};
 use crate::theme;
 
 /// A section's title with a line after it (ImGui's SeparatorText).
@@ -644,18 +644,25 @@ impl State {
         let d = &mut self.display;
         let mut dirty = false;
         let mut stretch_visible = false;
-        ComboBox::from_id_salt("mode")
+        let db_note = info.power_db();
+        let mode_combo = ComboBox::from_id_salt("mode")
             .width(ui.available_width())
             .height(400.0)
             .selected_text(mode_name_of(d.mode, &info))
             .show_ui(ui, |ui| {
                 for (k, m) in MODE_ORDER.into_iter().enumerate() {
-                    dirty |= ui
+                    let item = ui
                         .add_enabled_ui(available[k], |ui| ui.selectable_value(&mut d.mode, m, mode_name_of(m, &info)))
-                        .inner
-                        .changed();
+                        .inner;
+                    dirty |= item.changed();
+                    if db_note && m == Mode::Mean {
+                        item.on_hover_text(POWER_DB_NOTE);
+                    }
                 }
             });
+        if db_note && d.mode == Mode::Mean {
+            mode_combo.response.on_hover_text(POWER_DB_NOTE);
+        }
         if d.mode == Mode::Similarity {
             dirty |= crate::similarity::options_ui(ui, &mut d.sim, &sim_pins, sim_roi);
         }
@@ -1298,7 +1305,7 @@ impl State {
         );
         let rows: [Row; 12] = [
             ("Valid n", |s, _, _, _| s.n.to_string()),
-            ("Mean", |s, _, num, _| num(s.mean)),
+            ("Mean", |s, _, num, _| num(s.level)),
             ("Median", |s, _, num, _| num(s.median)),
             ("Std. deviation", |s, _, num, _| num(s.std)),
             ("CV", |s, _, num, _| num(s.cv)),
@@ -1337,7 +1344,11 @@ impl State {
                                     remove_pin = c.pin;
                                 }
                             }
-                            ui.colored_label(theme::on_window(c.color), egui::RichText::new(&c.name).strong());
+                            let name =
+                                ui.colored_label(theme::on_window(c.color), egui::RichText::new(&c.name).strong());
+                            if c.roi && info.power_db() {
+                                name.on_hover_text(POWER_DB_NOTE);
+                            }
                         });
                     }
                     ui.end_row();
@@ -1380,8 +1391,12 @@ impl State {
                             ui.end_row();
                         }
                     } else {
+                        let db = cols.iter().any(|c| c.cube.unwrap_or(&info).power_db());
                         for (label, f) in rows {
-                            ui.weak(label);
+                            let name = ui.weak(label);
+                            if db && label == "Mean" {
+                                name.on_hover_text(POWER_DB_NOTE);
+                            }
                             for c in &cols {
                                 let cube = c.cube.unwrap_or(&info);
                                 ui.label(f(c.st, &|i| date(cube, i), &num, unit));

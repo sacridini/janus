@@ -206,7 +206,7 @@ impl State {
 pub fn temporal_options_ui(ui: &mut Ui, d: &mut Display, info: &CubeInfo) -> bool {
     {
         let mut changed = false;
-        ComboBox::from_id_salt("reducer")
+        let reducer = ComboBox::from_id_salt("reducer")
             .selected_text(REDUCERS[d.reducer as usize])
             .width(ui.available_width())
             .show_ui(ui, |ui| {
@@ -220,6 +220,9 @@ pub fn temporal_options_ui(ui: &mut Ui, d: &mut Display, info: &CubeInfo) -> boo
                  them: every k-th one beyond), the mean,\nthe maximum (e.g. greenest NDVI), the minimum, or how many \
                  there are",
             );
+        if info.power_db() && d.reducer == 1 {
+            reducer.on_hover_text(crate::display::POWER_DB_NOTE);
+        }
         if info.time_is_date && !info.spectral {
             const WINDOWS: [&str; 3] = ["The date's year", "Days around the date", "The whole series"];
             ComboBox::from_id_salt("window")

@@ -13,7 +13,7 @@ use egui::{Color32, Ui, vec2};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Polygon};
 use janus_zeit::areas::AreaSource;
 use janus_zeit::warp::Grid;
-use janus_zeit::zonal::{STATS, ZonalKind, ZonalOptions, ZonalTable, write_gpkg, zonal};
+use janus_zeit::zonal::{STATS, ZonalKind, ZonalMaps, ZonalOptions, ZonalTable, write_gpkg, zonal_maps};
 
 use crate::app::State;
 use crate::contents::Sel;
@@ -48,6 +48,8 @@ const MAX_COLUMNS: usize = 1990;
 pub struct ZonalMeta {
     pub title: String,
     pub vector: u32,
+    /// what a series' values are (empty: a run's map)
+    pub quantity: String,
     pub names: HashMap<i64, String>,
     pub colors: HashMap<i64, [u8; 3]>,
     pub folder: String,
@@ -67,7 +69,21 @@ impl ZonalMeta {
 
 type Pending = (Arc<Mutex<JobStatus>>, Arc<Mutex<Option<ZonalTable>>>, ZonalMeta);
 /// The maps, their grid, the names and colours of their values, the title and the window.
-type Sources = (Vec<AreaSource>, Grid, ZonalMeta, Option<[usize; 4]>);
+type Sources = (ZonalMaps, Grid, ZonalMeta, Option<[usize; 4]>);
+
+/// What a zonal statistic of the series measures at date `t`, e.g. "VVdB" or "ND(nir, red), QA fmask".
+fn quantity(info: &janus_cube::CubeInfo, t: usize) -> String {
+    let shown = info.selection_text();
+    if !shown.is_empty() {
+        shown
+    } else if info.expr.is_some() {
+        info.sel.expr.label()
+    } else if info.stack {
+        info.layers[t].label.clone()
+    } else {
+        "the files' band".into()
+    }
+}
 
 #[derive(Default)]
 pub struct ZonalUi {
@@ -166,7 +182,8 @@ impl State {
                 }
                 None => None,
             };
-            return Ok((vec![AreaSource { path: r.path.clone(), band: 1, label: r.name.clone() }], grid, meta, window));
+            let map = AreaSource { path: r.path.clone(), band: 1, label: r.name.clone() };
+            return Ok((ZonalMaps::Files(vec![map]), grid, meta, window));
         }
         let s = self.session.as_ref().ok_or("open a series")?;
         let info = &s.info;
@@ -192,14 +209,8 @@ impl State {
         // a stack's bands are different variables: the one shown
         let dates: Vec<usize> =
             if info.stack { vec![self.display.t.min(info.t() - 1)] } else { (0..info.t()).collect() };
-        let sources = dates
-            .iter()
-            .map(|&t| {
-                let l = &info.layers[t];
-                AreaSource { path: l.path.clone(), band: l.band.max(1) as usize, label: l.label.clone() }
-            })
-            .collect();
-        Ok((sources, grid, meta, roi))
+        meta.quantity = quantity(info, dates[0]);
+        Ok((ZonalMaps::Series { info: info.clone(), dates }, grid, meta, roi))
     }
 
     fn zonal_form(&mut self, ui: &mut Ui) {
@@ -224,6 +235,11 @@ impl State {
             None => self.session.as_ref().map_or(vec![], |s| s.info.layers.iter().map(|l| l.label.clone()).collect()),
         };
         let series = self.layers.get(self.active).map_or("the active series".into(), |l| l.name.clone());
+        // what the series' values are, and whether they are a power in decibels
+        let measured = self.session.as_ref().filter(|_| self.zonal.source.is_none()).map(|s| {
+            let t = self.display.t.min(s.info.t().saturating_sub(1));
+            (quantity(&s.info, t), s.info.power_db())
+        });
         ui.label(format!("{vname}: {features} features, each a zone"));
         let has_roi = self.series.roi_rect.is_some();
         let z = &mut self.zonal;
@@ -246,6 +262,14 @@ impl State {
                     }
                 });
             ui.end_row();
+            if let Some((q, power_db)) = &measured {
+                ui.label("");
+                let line = ui.weak(format!("Values: {q}"));
+                if *power_db {
+                    line.on_hover_text(crate::display::POWER_DB_NOTE);
+                }
+                ui.end_row();
+            }
             ui.label("What");
             ui.vertical(|ui| {
                 for (k, n) in KINDS {
@@ -384,7 +408,7 @@ impl State {
     pub(crate) fn zonal_run(&mut self, ctx: &egui::Context) {
         let Some(v) = self.zonal.vector.and_then(|id| self.vectors.iter().find(|v| v.id == id)) else { return };
         let (path, layer, vname, vid) = (v.data.path.clone(), v.data.layer.clone(), v.name.clone(), v.id);
-        let (sources, grid, mut meta, window) = match self.zonal_sources() {
+        let (maps, grid, mut meta, window) = match self.zonal_sources() {
             Ok(x) => x,
             Err(e) => {
                 self.zonal.status = e;
@@ -394,6 +418,9 @@ impl State {
         let z = &self.zonal;
         let name = if z.name.trim().is_empty() { format!("{vname} zonal") } else { z.name.trim().into() };
         meta.title = format!("{vname} on {}", meta.title);
+        if !meta.quantity.is_empty() {
+            meta.title += &format!(" ({})", meta.quantity);
+        }
         meta.vector = vid;
         let stem = janus_cube::stac_vrt::sanitize(&name);
         let folder = self.results_dir().join("zonal").join(format!("{stem}_{}", crate::zeit::timestamp()));
@@ -401,8 +428,8 @@ impl State {
             self.zonal.status = format!("could not create {}: {e}", folder.display());
             return;
         }
-        let transitions = (z.kind == ZonalKind::Classes && z.transitions && sources.len() > 1)
-            .then(|| (z.from.min(sources.len() - 1), z.to.min(sources.len() - 1)));
+        let transitions = (z.kind == ZonalKind::Classes && z.transitions && maps.len() > 1)
+            .then(|| (z.from.min(maps.len() - 1), z.to.min(maps.len() - 1)));
         let opts = ZonalOptions {
             layer: layer.clone(),
             id_field: z.id_field.clone(),
@@ -411,16 +438,18 @@ impl State {
             window,
             transitions,
             threads: self.zonal.threads.unwrap_or(self.processing_threads()),
+            power_db: matches!(&maps, ZonalMaps::Series { info, .. } if info.power_db()),
         };
         let stat = z.stat;
         let gpkg = folder.join(format!("{stem}.gpkg"));
         let title = format!("Zonal statistics of {vname}");
         let log = JobLog { path: folder.join("job.log"), t0: Instant::now() };
         log.write(&format!(
-            "=== Zonal statistics: {name}\n{}\nvector: {path} ({layer})\n{} map(s), first {}\noptions: {opts:?}\noutput: {}\n",
+            "=== Zonal statistics: {name}\n{}\nvector: {path} ({layer})\n{} map(s), first {}\n{}options: {opts:?}\noutput: {}\n",
             crate::zeit::timestamp_text(),
-            sources.len(),
-            sources[0].path,
+            maps.len(),
+            maps.paths()[0],
+            if meta.quantity.is_empty() { String::new() } else { format!("values: {}\n", meta.quantity) },
             folder.display()
         ));
         {
@@ -434,13 +463,16 @@ impl State {
                 ("kind", serde_json::json!(format!("{:?}", opts.kind))),
                 ("all_touched", serde_json::json!(opts.all_touched)),
                 ("transitions", serde_json::json!(opts.transitions)),
-                ("maps", serde_json::json!(sources.iter().map(|s| &s.path).collect::<Vec<_>>())),
+                ("maps", serde_json::json!(maps.paths())),
             ] {
                 p.params.insert(k.into(), v);
             }
+            if !meta.quantity.is_empty() {
+                p.params.insert("quantity".into(), serde_json::json!(meta.quantity));
+            }
             p.python_note = "rasterstats.zonal_stats(vector, map, stats=..., categorical=...) per date".into();
             let names: Vec<(i64, String)> = meta.names.iter().map(|(k, n)| (*k, n.clone())).collect();
-            let code = crate::scripts::zonal(&path, &sources, &opts, stat, &names, &folder);
+            let code = crate::scripts::zonal(&path, &maps, &opts, stat, &names, &folder);
             crate::scripts::attach(&folder, &mut p, code);
             self.begin_provenance(&folder, p);
         }
@@ -470,7 +502,7 @@ impl State {
                     c.request_repaint();
                 };
                 let name_of = |v: i64| names.get(&v).cloned().unwrap_or_else(|| v.to_string());
-                let r = zonal(&vpath, &grid, &sources, &opts, &progress, &cn).and_then(|t| {
+                let r = zonal_maps(&vpath, &grid, &maps, &opts, &progress, &cn).and_then(|t| {
                     let w = |file: &str, text: String| {
                         std::fs::write(dir.join(file), text).map_err(|e| format!("{file}: {e}"))
                     };
@@ -623,9 +655,11 @@ impl State {
                 let pts = |k: usize| -> Vec<[f64; 2]> {
                     (0..dates).filter(|&s| !at(s, k).is_nan()).map(|s| [s as f64, at(s, k)]).collect()
                 };
-                Plot::new("zonal values")
-                    .height(h)
-                    .legend(Legend::default().position(egui_plot::Corner::RightTop).background_alpha(0.6))
+                let mut plot = Plot::new("zonal values").height(h);
+                if !meta.quantity.is_empty() {
+                    plot = plot.y_axis_label(meta.quantity.clone());
+                }
+                plot.legend(Legend::default().position(egui_plot::Corner::RightTop).background_alpha(0.6))
                     .x_labels(fmt)
                     .allow_scroll(false)
                     .show(ui, |pu| {

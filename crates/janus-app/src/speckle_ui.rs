@@ -259,8 +259,8 @@ impl State {
             cancel,
             loaded: true,
         });
-        // the filtered series shown as the one filtered (its dB, an index), with the same bands
-        let sel = info.sel.expr.is_some().then_some(info.sel);
+        // the filtered series shown as the one filtered (its dB, an index, a band), with the same bands
+        let sel = (info.sel.expr.is_some() || info.bands_per_date > 1).then_some(info.sel);
         self.emb_downloads.push(EmbDownload {
             title,
             status,

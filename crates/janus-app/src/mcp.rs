@@ -1018,6 +1018,7 @@ impl Server {
             janus_ml::data::read_points(&info, &inputs, &px)
         };
         let t = s.t;
+        let power_db = info.power_db();
         let rows: Vec<Value> = (0..t)
             .map(|d| {
                 let mut v: Vec<f32> = (0..s.n).map(|i| s.values[i * t + d]).filter(|x| x.is_finite()).collect();
@@ -1030,6 +1031,8 @@ impl Server {
                 } else {
                     (v.iter().map(|&x| (f64::from(x) - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt()
                 };
+                // decibels of a power: the level on the linear power (std stays the decibels' spread)
+                let mean = if power_db { janus_cube::stats::power_mean_db(v.iter().map(|&x| f64::from(x))) } else { mean };
                 json!({
                     "date": info.layers[d].label,
                     "valid": n,

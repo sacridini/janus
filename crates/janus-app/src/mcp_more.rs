@@ -529,13 +529,16 @@ impl Server {
         let mut text = String::from("feature,id,date,value,pixels\n");
         let mut summary = vec![];
         let mut at = 0;
+        let power_db = info.power_db();
         for (k, (id, px)) in feats.iter().enumerate() {
             let mut means = vec![f64::NAN; t_n];
             let mut counts = vec![0usize; t_n];
             for j in 0..px.len() {
                 for (t, &v) in raw.pixel(at + j).iter().take(t_n).enumerate() {
                     if v.is_finite() {
-                        means[t] = if counts[t] == 0 { 0.0 } else { means[t] } + f64::from(v);
+                        // decibels of a power are summed as linear power
+                        let v = if power_db { 10f64.powf(f64::from(v) / 10.0) } else { f64::from(v) };
+                        means[t] = if counts[t] == 0 { 0.0 } else { means[t] } + v;
                         counts[t] += 1;
                     }
                 }
@@ -544,6 +547,9 @@ impl Server {
             for t in 0..t_n {
                 if counts[t] > 0 {
                     means[t] /= counts[t] as f64;
+                    if power_db {
+                        means[t] = 10.0 * means[t].log10();
+                    }
                 }
                 let v =
                     if means[t].is_finite() { format!("{}", (means[t] * 1e6).round() / 1e6) } else { String::new() };
@@ -557,7 +563,14 @@ impl Server {
                     "id": id,
                     "pixels": px.len(),
                     "dates_with_a_value": ok.len(),
-                    "mean": (!ok.is_empty()).then(|| (ok.iter().sum::<f64>() / ok.len() as f64 * 1e4).round() / 1e4),
+                    "mean": (!ok.is_empty()).then(|| {
+                        let m = if power_db {
+                            janus_cube::stats::power_mean_db(ok.iter().copied())
+                        } else {
+                            ok.iter().sum::<f64>() / ok.len() as f64
+                        };
+                        (m * 1e4).round() / 1e4
+                    }),
                 }));
             }
         }

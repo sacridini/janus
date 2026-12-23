@@ -36,6 +36,46 @@ pub use names::{BandNames, Resolved};
 pub use parse::{CalcError, parse};
 pub use program::{Builder, DateVars, Program};
 
+use parse::{BinOp, Expr, ExprKind};
+
+/// Whether the whole of `text` is decibels of a power: `10 * log10(ARG)` (or `log10(ARG) * 10`) with no division
+/// and no `nd` in ARG. A ratio in decibels is left out: the biases of its two bands cancel, so its mean is taken
+/// on the decibels.
+pub fn is_decibel_power(text: &str) -> bool {
+    let Ok(ast) = parse(text) else { return false };
+    let [s] = &ast.stmts[..] else { return false };
+    if s.target.is_some() || s.cond.is_some() {
+        return false;
+    }
+    let ExprKind::Binary(BinOp::Mul, a, b) = &s.expr.kind else { return false };
+    let ten = |e: &Expr| matches!(e.kind, ExprKind::Num(v) if v == 10.0);
+    let log = if ten(a) {
+        b
+    } else if ten(b) {
+        a
+    } else {
+        return false;
+    };
+    matches!(&log.kind, ExprKind::Call { name, args, .. }
+        if name.eq_ignore_ascii_case("log10") && args.len() == 1 && no_ratio(&args[0]))
+}
+
+/// No division and no normalized difference anywhere in `e`.
+fn no_ratio(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Num(_) | ExprKind::Name(_) | ExprKind::Layer(_) | ExprKind::Input(_) | ExprKind::Duration { .. } => {
+            true
+        }
+        ExprKind::Member { base, .. } | ExprKind::By { base, .. } => no_ratio(base),
+        ExprKind::Index { base, index } => no_ratio(base) && no_ratio(index),
+        ExprKind::Unary(_, a) => no_ratio(a),
+        ExprKind::Binary(op, a, b) => *op != BinOp::Div && no_ratio(a) && no_ratio(b),
+        ExprKind::Call { name, args, .. } => !name.eq_ignore_ascii_case("nd") && args.iter().all(no_ratio),
+        ExprKind::Range(a, b) => no_ratio(a) && no_ratio(b),
+        ExprKind::Keyword { value, .. } => no_ratio(value),
+    }
+}
+
 /// An expression of a band selection, kept by its text in a registry so that a selection stays a small value
 /// that can be copied (0: none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -132,6 +172,8 @@ pub struct LayerExpr {
     pub bands: Vec<i32>,
     /// the name the text gives its result, if any
     pub result_name: Option<String>,
+    /// `is_decibel_power` of the text, found once (CubeInfo::power_db)
+    pub power_db: bool,
 }
 
 impl LayerExpr {
@@ -143,6 +185,7 @@ impl LayerExpr {
             program: c.program(),
             bands: c.builder.inputs.clone(),
             result_name: c.name,
+            power_db: is_decibel_power(text),
         })
     }
 
@@ -207,6 +250,42 @@ pub fn cached_canonical(text: &str, n: usize) -> Result<Arc<Program>, CalcError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decibels_of_power() {
+        for yes in [
+            "10 * log10(VV)",
+            "10.0 * log10(VH)",
+            "log10(VV) * 10",
+            "  10*log10( VV )  ",
+            "((10.0 * (log10((VV)))))",
+            "10 * log10(VV + VH)",
+            "10 * LOG10($1)",
+            indices::find("VVdB").unwrap().formula.as_str(),
+            indices::find("VHdB").unwrap().formula.as_str(),
+        ] {
+            assert!(is_decibel_power(yes), "{yes}");
+        }
+        for no in [
+            indices::find("VHVVdB").unwrap().formula.as_str(),
+            "10 * log10(VH / VV)",
+            "10 * log10(nd(VH, VV))",
+            "10 * log10(abs(1 + VH / VV))",
+            "10 * log10(VV) + 3",
+            "20 * log10(VV)",
+            "log10(VV)",
+            "10 * log(VV)",
+            "-10 * log10(VV)",
+            "x = 10 * log10(VV)",
+            "x = VV; 10 * log10(x)",
+            "(N - R) / (N + R)",
+            "VV",
+            "",
+            "10 * log10(",
+        ] {
+            assert!(!is_decibel_power(no), "{no}");
+        }
+    }
 
     fn landsat() -> BandNames {
         let names = ["Blue", "Green", "Red", "NIR", "SWIR 1", "SWIR 2", "QA_PIXEL"];

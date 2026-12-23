@@ -102,12 +102,16 @@ pub struct Warp {
     pub src: [f32; 4],
 }
 
+/// The reducer (the third of `LayerParams::layers`) of a mean of decibels taken on the linear power, in Composite
+/// and in Mean modes: display.wgsl's 5.
+pub const POWER_MEAN: i32 = 5;
+
 /// How a layer is drawn (gpu.hpp, DrawParams).
 #[derive(Clone)]
 pub struct LayerParams {
     pub mode: Mode,
     /// the date (Value, Anomaly), the date and its reference (Diff), three dates (Rgb), or the composite's first
-    /// and last date and reducer
+    /// and last date and reducer (Mean of a power in decibels: the same, over every date, reducer POWER_MEAN)
     pub layers: [i32; 3],
     pub range: [f32; 2],
     /// categorical data: class value -> colour (see Gpu::create_class_lut)

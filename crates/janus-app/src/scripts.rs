@@ -493,21 +493,30 @@ patches.to_file(out, layer=@layer@, driver="GPKG")
 
 /// Zonal statistics over time (janus_zeit::zonal): `zeit.zonal_stats` or `zeit.zonal_areas`, each feature burned
 /// alone on the grid (its pixels, whose centre is inside or every one touched), each map's values in it:
-/// statistics, or each class's (year's) pixels and true area, and the transitions; the same CSVs.
-#[allow(clippy::too_many_arguments)]
+/// statistics, or each class's (year's) pixels and true area, and the transitions; the same CSVs. A map of a file
+/// (or a series shown as its files' bands) is the file's band; else the series' shown quantity is made date by date
+/// (`shown_maps`).
 pub fn zonal(
     vector: &str,
-    sources: &[janus_zeit::areas::AreaSource],
+    maps: &janus_zeit::zonal::ZonalMaps,
     opts: &janus_zeit::zonal::ZonalOptions,
     stat: usize,
     names: &[(i64, String)],
     run: &Path,
 ) -> String {
-    use janus_zeit::zonal::ZonalKind;
+    use janus_zeit::zonal::{ZonalKind, ZonalMaps};
     const STATS: [&str; 10] = ["n", "mean", "std", "min", "p10", "p25", "median", "p75", "p90", "max"];
     let kind = opts.kind;
     let classes = kind == ZonalKind::Classes;
-    let transitions = opts.transitions.filter(|&(a, b)| classes && a.max(b) < sources.len());
+    let transitions = opts.transitions.filter(|&(a, b)| classes && a.max(b) < maps.len());
+    // the files read as they are, or the series whose shown quantity the script makes
+    let (files, shown) = match maps {
+        ZonalMaps::Files(f) => (Some(f.clone()), None),
+        ZonalMaps::Series { info, dates } => match janus_zeit::zonal::plain_files(info, dates) {
+            Some(f) => (Some(f), None),
+            None => (None, Some((info.as_ref(), dates.as_slice()))),
+        },
+    };
     let mut names = names.to_vec();
     names.sort();
     let what = match kind {
@@ -544,23 +553,139 @@ pub fn zonal(
     if let Some(b) = opts.window {
         args.push(format!("window=({}, {}, {}, {})", b[0], b[1], b[2], b[3]));
     }
+    let qa_on = shown.is_some_and(|(i, _)| i.sel.qa_band > 0 && i.sel.qa_rule != janus_cube::QaRule::None);
+    let power_db = kind == ZonalKind::Continuous && opts.power_db;
     let mut s = format!(
-        "\"\"\"Zonal statistics over time as Janus {} ran them: each feature of the layer is a zone, its pixels on the maps' grid those whose centre is inside it{} (a pixel in several features counts in each); {what}. {NEEDS}\"\"\"\nimport zeit\n\nmaps = [  # (file, band, label)\n",
+        "\"\"\"Zonal statistics over time as Janus {} ran them: each feature of the layer is a zone, its pixels on the maps' grid those whose centre is inside it{} (a pixel in several features counts in each); {what}. {}\"\"\"\n",
         version(),
-        if opts.all_touched { " (or that it touches)" } else { "" }
+        if opts.all_touched { " (or that it touches)" } else { "" },
+        if qa_on { NEEDS_QA_MASK } else { NEEDS }
     );
-    for m in sources {
-        s += &format!(
-            "    ({}, {}, {}),\n",
-            py_str(&crate::provenance::absolute(&m.path)),
-            m.band.max(1),
-            py_str(&m.label)
-        );
+    if let Some((info, dates)) = shown {
+        args.push("labels=labels".into());
+        s += &shown_maps(info, dates, power_db);
+    } else {
+        s += "import zeit\n\nmaps = [  # (file, band, label)\n";
+        for m in files.iter().flatten() {
+            s += &format!(
+                "    ({}, {}, {}),\n",
+                py_str(&crate::provenance::absolute(&m.path)),
+                m.band.max(1),
+                py_str(&m.label)
+            );
+        }
+        s += "]\n";
     }
-    s += "]\n";
     let function = if kind == ZonalKind::Continuous { "zeit.zonal_stats" } else { "zeit.zonal_areas" };
     s += &py_call(&format!("tables = {function}"), &args);
+    if power_db {
+        // zonal_stats averages what it is given: the means again from the linear power, back in decibels
+        let mut linear = args.clone();
+        linear[1] = "linear".into();
+        s += "\n# the values are decibels of a power: their means are taken on the linear power\n";
+        if shown.is_some() {
+            s += "linear = [m.copy(data=10.0 ** (m.values.astype(\"float64\") / 10.0)) for m in maps]\n";
+        } else {
+            linear.push("labels=[label for _, _, label in maps]".into());
+            s += "import numpy as np\n\n";
+            s += "linear = [10.0 ** (zeit.load_raster(path, band=band, masked=True) / 10.0) for path, band, _ in maps]\n";
+        }
+        s += &py_call(&format!("power = {function}"), &linear);
+        s += "\ntables.long[\"mean\"] = 10.0 * np.log10(power.long[\"mean\"].values)\n";
+        s += "for column in tables.wide.columns:\n    if column.startswith(\"mean_\"):\n";
+        s += "        tables.wide[column] = 10.0 * np.log10(power.wide[column])\n";
+    }
     s += &format!("\ntables.to_csv({})\n", out_dir(run));
+    s
+}
+
+/// The maps of a series' shown quantity as Python: each date's bands read with their grid, the expression or the
+/// normalized difference, then the quality band's mask (after them, as Janus reads), as `maps` and `labels`.
+fn shown_maps(info: &janus_cube::CubeInfo, dates: &[usize], power_db: bool) -> String {
+    let sel = info.sel;
+    let expr = info.expr.as_ref();
+    let nd = sel.nd_band > 0 && expr.is_none();
+    let qa = (sel.qa_band > 0 && sel.qa_rule != janus_cube::QaRule::None).then_some(sel.qa_band);
+    let dated = expr.is_some_and(|e| e.program.uses_date());
+    let mut read_bands = vec![];
+    let mut items = String::new();
+    for &t in dates {
+        let l = &info.layers[t];
+        let path = crate::provenance::absolute(&l.path);
+        let file_band = |b: i32| if b <= 0 { l.band } else { b + l.band_base };
+        let wanted = match expr {
+            Some(e) => e.bands.clone(),
+            None if nd => vec![0, sel.nd_band],
+            None => vec![0],
+        };
+        let inputs: Vec<String> = wanted
+            .iter()
+            .map(|&b| {
+                read_bands.push((l.path.clone(), file_band(b)));
+                format!("({}, {})", py_str(&path), file_band(b))
+            })
+            .collect();
+        let quality = qa.map_or("None".into(), |b| format!("({}, {})", py_str(&path), file_band(b)));
+        let when = if dated {
+            let v: Vec<String> =
+                janus_cube::calc::plan::date_vars(info, t).0.iter().map(|&x| num(f64::from(x))).collect();
+            format!(", ({})", v.join(", "))
+        } else {
+            String::new()
+        };
+        items += &format!("    ({}, [{}], {quality}{when}),\n", py_str(&l.label), inputs.join(", "));
+    }
+    let scale = if scaled(&read_bands) { ", scale=True" } else { "" };
+    let mut s = String::new();
+    if expr.is_some() || nd || qa.is_some() || power_db {
+        s += "import numpy as np\n";
+    } else {
+        s += "\n";
+    }
+    s += "import zeit\n";
+    if let Some(e) = expr {
+        let mut f = numpy_function(&e.program);
+        if !dated {
+            f = f.replacen("def expression(b, year, month, day, doy, decyear, t):", "def expression(b):", 1);
+        }
+        s += &format!("\n\n{}\n\n", f.trim_end());
+    }
+    let what = info.selection_text().replace('\n', " ");
+    if !what.is_empty() {
+        s += &format!("\n# the maps: what the series shows, {what}, at each date\n");
+    } else {
+        s += "\n# the maps: what the series shows at each date\n";
+    }
+    let when = if dated { ", year, month, day, day of the year, decimal year and place" } else { "" };
+    s += &format!("dates = [  # (label, (file, band) of each input, (file, band) of the quality codes{when})\n");
+    s += &items;
+    s += "]\nlabels, maps = [], []\nfor label, inputs, quality";
+    if dated {
+        s += ", when";
+    }
+    s += " in dates:\n";
+    s += &format!("    bands = [zeit.load_raster(path, band=band, masked=True{scale}) for path, band in inputs]\n");
+    if expr.is_some() {
+        s += "    with np.errstate(all=\"ignore\"):\n";
+        s += &format!(
+            "        values = expression([x.values.astype(\"float64\") for x in bands]{})\n",
+            if dated { ", *when" } else { "" }
+        );
+        s += "    values = np.broadcast_to(values, bands[0].shape).astype(\"float32\")\n";
+    } else if nd {
+        s += "    a, b = (x.values.astype(\"float32\") for x in bands)\n";
+        s += "    with np.errstate(all=\"ignore\"):\n        values = np.where(a + b != 0, (a - b) / (a + b), np.float32(\"nan\"))\n";
+    } else {
+        s += "    values = bands[0].values.astype(\"float32\")\n";
+    }
+    if qa.is_some() {
+        s += &format!(
+            "    codes = zeit.load_raster(quality[0], band=quality[1], masked=False).values\n    usable = zeit.qa_mask(codes, {}{})  # the quality band's mask\n    values = np.where(usable, values, np.float32(\"nan\"))\n",
+            py_str(qa_rule_name(sel.qa_rule)),
+            qa_mask_arg(sel.qa_rule, sel.qa_mask).map_or(String::new(), |m| format!(", mask={m}"))
+        );
+    }
+    s += "    labels.append(label)\n    maps.append(bands[0].copy(data=values))  # on the bands' grid\n\n";
     s
 }
 
@@ -1244,7 +1369,7 @@ mod tests {
     #[test]
     fn vector_scripts_call_zeit() {
         use janus_zeit::areas::AreaSource;
-        use janus_zeit::zonal::{ZonalKind, ZonalOptions};
+        use janus_zeit::zonal::{ZonalKind, ZonalMaps, ZonalOptions};
         let run = Path::new("C:/runs/p");
         let o = janus_zeit::polygonize::PolyOptions {
             band: 1,
@@ -1270,15 +1395,72 @@ mod tests {
             assert!(s.contains(want), "{want}: {s}");
         }
         assert!(!s.contains("osgeo") && !s.contains("rasterio"), "{s}");
-        let maps = vec![AreaSource { path: "a.tif".into(), band: 2, label: "2000".into() }];
+        let maps = ZonalMaps::Files(vec![AreaSource { path: "a.tif".into(), band: 2, label: "2000".into() }]);
         let o = ZonalOptions { kind: ZonalKind::Continuous, window: Some([1, 2, 3, 4]), ..Default::default() };
         let s = zonal("z.gpkg", &maps, &o, 6, &[], run);
         assert!(s.contains("(\"a.tif\", 2, \"2000\")"), "{s}");
         assert!(s.contains("zeit.zonal_stats(\"z.gpkg\", maps, stat=\"median\", window=(1, 2, 3, 4))"), "{s}");
+        assert!(!s.contains("log10"), "{s}");
+        let o = ZonalOptions { power_db: true, ..Default::default() };
+        let db = zonal("z.gpkg", &maps, &o, 1, &[], run);
+        for want in [
+            "power = zeit.zonal_stats(\"z.gpkg\", linear, labels=[label for _, _, label in maps])",
+            "tables.long[\"mean\"] = 10.0 * np.log10(power.long[\"mean\"].values)",
+        ] {
+            assert!(db.contains(want), "{want}: {db}");
+        }
         let o = ZonalOptions { kind: ZonalKind::Years, all_touched: true, ..Default::default() };
         let s = zonal("z.gpkg", &maps, &o, 1, &[], run);
         assert!(s.contains("zeit.zonal_areas(\"z.gpkg\", maps, kind=\"years\", all_touched=True)"), "{s}");
         assert!(s.contains("tables.to_csv("), "{s}");
+    }
+
+    /// A series' zonal script: its files' bands when it shows them as they are (the same script), else the shown
+    /// quantity made date by date.
+    #[test]
+    fn a_series_zonal_script() {
+        use janus_cube::{BandSelection, QaRule};
+        use janus_zeit::zonal::{ZonalMaps, ZonalOptions, plain_files};
+        let run = Path::new("C:/runs/z");
+        let d = std::env::temp_dir().join(format!("janus_scripts_zonal_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let files: Vec<String> = ["20230101", "20230201"]
+            .iter()
+            .map(|day| {
+                let f = d.join(format!("s_{day}.tif"));
+                let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+                let ds = drv.create_with_band_type::<f32, _>(&f, 4, 4, 3).unwrap();
+                for (b, name) in ["Red", "NIR", "Fmask"].iter().enumerate() {
+                    gdal::Metadata::set_description(&mut ds.rasterband(b + 1).unwrap(), name).unwrap();
+                }
+                f.to_string_lossy().into_owned()
+            })
+            .collect();
+        let script = |sel: BandSelection| {
+            let info = std::sync::Arc::new(janus_cube::open_cube(&files, &sel).unwrap());
+            let maps = ZonalMaps::Series { info: info.clone(), dates: vec![0, 1] };
+            let s = zonal("z.gpkg", &maps, &ZonalOptions::default(), 1, &[], run);
+            (s, plain_files(&info, &[0, 1]))
+        };
+        let plain = BandSelection { chosen: true, ..Default::default() };
+        let (s, stored) = script(plain);
+        assert_eq!(s, zonal("z.gpkg", &ZonalMaps::Files(stored.unwrap()), &ZonalOptions::default(), 1, &[], run));
+        assert!(s.contains("maps = [  # (file, band, label)") && !s.contains("qa_mask"), "{s}");
+        let masked = BandSelection { qa_band: 3, qa_rule: QaRule::Fmask, ..plain };
+        let expr = janus_cube::calc::ExprId::intern("NDVI", "(NIR - Red) / (NIR + Red)");
+        let (s, _) = script(BandSelection { expr, ..masked });
+        for want in [
+            "def expression(b):",
+            "codes = zeit.load_raster(quality[0], band=quality[1], masked=False).values",
+            "usable = zeit.qa_mask(codes, \"fmask\")",
+            "zeit.zonal_stats(\"z.gpkg\", maps, labels=labels)",
+            "zeit-cdts>=3.13",
+        ] {
+            assert!(s.contains(want), "{want}: {s}");
+        }
+        let (s, _) = script(BandSelection { band: 2, nd_band: 1, ..plain });
+        assert!(s.contains("np.where(a + b != 0") && !s.contains("qa_mask"), "{s}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! colormap (the C++'s self-test checks the map the same way, app_selftest.cpp), detail tiles, class colours,
 //! images and the blending of layers.
 
-use janus_gpu::{Blend, CLASS_LUT_SIZE, Gpu, LayerParams, Mode, colormaps};
+use janus_gpu::{Blend, CLASS_LUT_SIZE, Gpu, LayerParams, Mode, POWER_MEAN, colormaps};
 
 /// One test on the GPU at a time: devices made side by side crash Windows' software adapter (WARP) on the CI's
 /// runners (STATUS_ACCESS_VIOLATION once there were four tests). The guard comes first, so it is dropped last.
@@ -469,5 +469,38 @@ fn half_floats_match_f32() {
             }
         }
         assert!(s[0].s2[p] == s[1].s2[p] || (s[0].s2[p].is_nan() && s[1].s2[p].is_nan()));
+    }
+}
+
+/// A power in decibels: the Mean mode (reducer POWER_MEAN, every date) and the composite's draw the mean of the
+/// linear power in decibels (-10 and -20 dB: -12.6 dB, not -15), dates outside the season left out.
+#[test]
+fn power_means_in_decibels() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    // the third date is outside the season, the second pixel's first date has no value
+    let times = [0.0f32, 1.0, f32::NAN];
+    let mut cube = gpu.create_cube(2, 1, 3, &times);
+    cube.upload_layer(0, &[-10.0, f32::NAN]);
+    cube.upload_layer(1, &[-20.0, -18.0]);
+    cube.upload_layer(2, &[0.0, 0.0]);
+    let want = [10.0 * 0.055f32.log10(), -18.0];
+    let range = [-20.0, -10.0];
+    let lut = colormaps::all()[colormaps::VIRIDIS].lut();
+    for (mode, layers) in [(Mode::Mean, [0, 2, POWER_MEAN]), (Mode::Composite, [0, 2, POWER_MEAN])] {
+        let p = LayerParams::new(mode, layers, range);
+        let mut f = gpu.begin_map(0, [2, 1], [0.0; 4]);
+        gpu.draw_cube(&mut f, &cube, [0.0, 0.0, 2.0, 1.0], &p, colormaps::VIRIDIS, 1.0);
+        gpu.end_map(f);
+        let (_, _, img) = gpu.read_target(0).unwrap();
+        for (i, &v) in want.iter().enumerate() {
+            let got = &img[i * 4..i * 4 + 3];
+            let x = (v - range[0]) / (range[1] - range[0]);
+            assert!(near_colormap(got, &lut, x), "{mode:?} pixel {i}: {got:?} for {v}");
+        }
     }
 }

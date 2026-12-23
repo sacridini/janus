@@ -918,6 +918,7 @@ impl State {
                 // the quantity shown (mean, trend...) at the overview pixel under the cursor
                 let (a, b) = (st.s0[p], st.s1[p]);
                 let v = match d.mode {
+                    Mode::Mean if info.power_db() => d.power_mean_at(s, p),
                     Mode::Mean => a[0],
                     Mode::Std => a[1],
                     Mode::Slope => a[2],

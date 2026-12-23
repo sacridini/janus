@@ -5,16 +5,19 @@
 //! threads: for a continuous series each zone's number of values, mean, standard deviation, least, percentiles 10,
 //! 25, 50, 75 and 90 (numpy's, linear) and largest; for classes each class's pixels and area (each pixel's true
 //! area, areas::PixelAreas) and the transitions between two dates; for a map of change dates the area by year.
+//! A series' dates are read as it shows them (ZonalMaps::Series), a run's map as its file stores it.
 
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::Path;
 use std::ptr::null_mut;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gdal::Dataset;
 use gdal::vector::{Geometry, LayerAccess};
+use janus_cube::stats::power_mean_db;
+use janus_cube::{CubeInfo, QaRule, drop_thread_reader, with_thread_reader};
 
 use crate::areas::{AreaSource, PixelAreas};
 use crate::rasterize::{burn_strips, to_crs};
@@ -47,6 +50,71 @@ pub struct ZonalOptions {
     /// classes: the transitions between these two maps (their indexes in the sources)
     pub transitions: Option<(usize, usize)>,
     pub threads: usize,
+    /// continuous: the maps' values are a power in decibels, their mean taken on the linear power and converted back
+    /// (std stays the decibels' spread)
+    pub power_db: bool,
+}
+
+/// What the zones are measured on.
+#[derive(Clone)]
+pub enum ZonalMaps {
+    /// files' bands as they are stored (a run's map)
+    Files(Vec<AreaSource>),
+    /// the quantity a series shows (its expression or normalized difference, scale and offset, no data and quality
+    /// mask, as CubeReader reads it) at each of these dates
+    Series { info: Arc<CubeInfo>, dates: Vec<usize> },
+}
+
+impl ZonalMaps {
+    pub fn len(&self) -> usize {
+        match self {
+            ZonalMaps::Files(f) => f.len(),
+            ZonalMaps::Series { dates, .. } => dates.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn labels(&self) -> Vec<String> {
+        match self {
+            ZonalMaps::Files(f) => f.iter().map(|s| s.label.clone()).collect(),
+            ZonalMaps::Series { info, dates } => dates.iter().map(|&t| info.layers[t].label.clone()).collect(),
+        }
+    }
+
+    /// The file of each map.
+    pub fn paths(&self) -> Vec<&str> {
+        match self {
+            ZonalMaps::Files(f) => f.iter().map(|s| s.path.as_str()).collect(),
+            ZonalMaps::Series { info, dates } => dates.iter().map(|&t| info.layers[t].path.as_str()).collect(),
+        }
+    }
+}
+
+/// The files' bands of the series' dates, when what it shows is those bands as they are: no expression, normalized
+/// difference, quality mask, scale or offset (nor Zeit's compact codes). None otherwise.
+pub fn plain_files(info: &CubeInfo, dates: &[usize]) -> Option<Vec<AreaSource>> {
+    let sel = info.sel;
+    if info.expr.is_some()
+        || sel.nd_band > 0
+        || (sel.qa_band > 0 && sel.qa_rule != QaRule::None)
+        || info.encoding.is_some()
+    {
+        return None;
+    }
+    dates
+        .iter()
+        .map(|&t| {
+            let l = &info.layers[t];
+            (l.meta.scale == 1.0 && l.meta.offset == 0.0).then(|| AreaSource {
+                path: l.path.clone(),
+                band: l.band.max(1) as usize,
+                label: l.label.clone(),
+            })
+        })
+        .collect()
 }
 
 /// A class's or a year's count in a zone: (zone, value, pixels, m²).
@@ -91,8 +159,8 @@ fn percentile(v: &[f32], q: f64) -> f64 {
     a + (b - a) * (pos - lo as f64)
 }
 
-/// The statistics of a zone's values (sorted here).
-fn statistics(v: &mut [f32]) -> [f64; 10] {
+/// The statistics of a zone's values (sorted here); `power_db`: see ZonalOptions.
+fn statistics(v: &mut [f32], power_db: bool) -> [f64; 10] {
     let mut s = [f64::NAN; 10];
     s[0] = v.len() as f64;
     if v.is_empty() {
@@ -102,7 +170,7 @@ fn statistics(v: &mut [f32]) -> [f64; 10] {
     let n = v.len() as f64;
     let mean = v.iter().map(|&x| x as f64).sum::<f64>() / n;
     let var = v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / n;
-    s[1] = mean;
+    s[1] = if power_db { power_mean_db(v.iter().map(|&x| x as f64)) } else { mean };
     s[2] = var.sqrt();
     s[3] = v[0] as f64;
     for (k, q) in [0.1, 0.25, 0.5, 0.75, 0.9].iter().enumerate() {
@@ -226,9 +294,33 @@ pub fn zonal(
     progress: &(dyn Fn(f64, &str) + Sync),
     cancel: &AtomicBool,
 ) -> Result<ZonalTable, String> {
-    if sources.is_empty() {
+    zonal_maps(vector, grid, &ZonalMaps::Files(sources.to_vec()), opts, progress, cancel)
+}
+
+/// `zonal` of files' bands or of a series' shown quantity (ZonalMaps).
+pub fn zonal_maps(
+    vector: &str,
+    grid: &Grid,
+    maps: &ZonalMaps,
+    opts: &ZonalOptions,
+    progress: &(dyn Fn(f64, &str) + Sync),
+    cancel: &AtomicBool,
+) -> Result<ZonalTable, String> {
+    if maps.is_empty() {
         return Err("no map".into());
     }
+    // classes and years of a type float32 does not hold exactly, shown as stored: read from the files
+    let stored = match maps {
+        ZonalMaps::Series { info, dates }
+            if opts.kind != ZonalKind::Continuous
+                && matches!(info.data_type.as_str(), "Int32" | "UInt32" | "Int64" | "UInt64" | "Float64") =>
+        {
+            plain_files(info, dates).map(ZonalMaps::Files)
+        }
+        _ => None,
+    };
+    let maps = stored.as_ref().unwrap_or(maps);
+    let count = maps.len();
     let ds = Dataset::open(vector).map_err(|e| format!("{vector}: {e}"))?;
     let mut layer = if opts.layer.is_empty() { ds.layer(0) } else { ds.layer_by_name(&opts.layer) }
         .map_err(|e| format!("{vector}: {e}"))?;
@@ -416,20 +508,32 @@ pub fn zonal(
     // blocks of rows of every map (then of the transitions), taken by the threads in turn
     let rows = (8_000_000 / w).clamp(16, 1024).min(h);
     let per = h.div_ceil(rows);
-    let trans = opts.transitions.filter(|&(a, b)| opts.kind == ZonalKind::Classes && a.max(b) < sources.len());
-    let jobs = sources.len() + usize::from(trans.is_some());
+    let trans = opts.transitions.filter(|&(a, b)| opts.kind == ZonalKind::Classes && a.max(b) < count);
+    let jobs = count + usize::from(trans.is_some());
     let blocks = jobs * per;
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let left: Vec<AtomicUsize> = (0..jobs).map(|_| AtomicUsize::new(per)).collect();
     let parts: Vec<Mutex<Option<Part>>> = (0..blocks).map(|_| Mutex::new(None)).collect();
-    let stats: Vec<Mutex<Vec<[f64; 10]>>> = (0..sources.len()).map(|_| Mutex::new(vec![])).collect();
+    let stats: Vec<Mutex<Vec<[f64; 10]>>> = (0..count).map(|_| Mutex::new(vec![])).collect();
     let counts: Vec<Mutex<Vec<Count>>> = (0..jobs).map(|_| Mutex::new(vec![])).collect();
     let error: Mutex<Option<String>> = Mutex::new(None);
     let (gw, gh) = (grid.w, grid.h);
     // a block of rows of a map, as f64 (no data NaN)
     let read = |open: &mut HashMap<usize, Dataset>, s: usize, by: usize, n: usize| -> Result<Vec<f64>, String> {
-        let src = &sources[s];
+        let src = match maps {
+            ZonalMaps::Files(f) => &f[s],
+            ZonalMaps::Series { info, dates } => {
+                let t = dates[s];
+                let mut v = vec![0f32; w * n];
+                let win = (x0, y0 + by, w, n);
+                if !with_thread_reader(info, |r| r.read_window(t, win, &mut v, (w, n))) {
+                    let l = &info.layers[t];
+                    return Err(format!("{}: {} could not be read", l.path, l.label));
+                }
+                return Ok(v.into_iter().map(f64::from).collect());
+            }
+        };
         let d = match open.entry(s) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
@@ -469,7 +573,7 @@ pub fn zonal(
     // a map's (or the transitions') blocks put together, in their order
     let finish = |j: usize| {
         let mine: Vec<Part> = (0..per).filter_map(|b| parts[j * per + b].lock().unwrap().take()).collect();
-        if j < sources.len() && opts.kind == ZonalKind::Continuous {
+        if j < count && opts.kind == ZonalKind::Continuous {
             let mut n = vec![0usize; zones + 1];
             for p in &mine {
                 if let Part::Values(v) = p {
@@ -491,7 +595,8 @@ pub fn zonal(
                     }
                 }
             }
-            *stats[j].lock().unwrap() = (0..zones).map(|z| statistics(&mut all[n[z]..n[z + 1]])).collect();
+            *stats[j].lock().unwrap() =
+                (0..zones).map(|z| statistics(&mut all[n[z]..n[z + 1]], opts.power_db)).collect();
         } else {
             let mut c: HashMap<(u32, i64, i64), (u64, f64)> = HashMap::new();
             for p in mine {
@@ -513,7 +618,7 @@ pub fn zonal(
             }
             let mut v: Vec<(u32, i64, i64, u64, f64)> = c.into_iter().map(|(k, e)| (k.0, k.1, k.2, e.0, e.1)).collect();
             v.sort_unstable_by_key(|e| (e.0, e.1, e.2));
-            *counts[j].lock().unwrap() = if j < sources.len() {
+            *counts[j].lock().unwrap() = if j < count {
                 v.into_iter().map(|e| (e.0, e.1, e.3, e.4)).collect()
             } else {
                 // the transitions, kept as (zone, from, pixels, m²) with `to` in the value's place: unpacked below
@@ -529,7 +634,7 @@ pub fn zonal(
                 loop {
                     let b = next.fetch_add(1, Ordering::Relaxed);
                     if b >= blocks || cancel.load(Ordering::Relaxed) || error.lock().unwrap().is_some() {
-                        return;
+                        break;
                     }
                     let (j, by) = (b / per, (b % per) * rows);
                     let n = rows.min(h - by);
@@ -543,14 +648,14 @@ pub fn zonal(
                                 pa.row(by + i / w, area);
                             }
                         };
-                        if j < sources.len() && opts.kind == ZonalKind::Continuous {
+                        if j < count && opts.kind == ZonalKind::Continuous {
                             let v = read(&mut open, j, by, n)?;
                             return Ok(Part::Values(
                                 zs.iter().filter(|e| !v[e.0].is_nan()).map(|&(i, z)| (z, v[i] as f32)).collect(),
                             ));
                         }
                         let mut last = usize::MAX;
-                        if j < sources.len() {
+                        if j < count {
                             let v = read(&mut open, j, by, n)?;
                             let mut m: HashMap<(u32, i64), (u64, f64)> = HashMap::new();
                             for &(i, z) in &zs {
@@ -580,7 +685,7 @@ pub fn zonal(
                         Ok(p) => *parts[b].lock().unwrap() = Some(p),
                         Err(e) => {
                             error.lock().unwrap().get_or_insert(e);
-                            return;
+                            break;
                         }
                     }
                     if left[j].fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -589,6 +694,8 @@ pub fn zonal(
                     let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                     progress(0.15 + 0.85 * d as f64 / blocks as f64, &format!("{d} of {blocks} blocks of rows"));
                 }
+                // a series' files closed with their buffers
+                drop_thread_reader();
             });
         }
     });
@@ -614,7 +721,7 @@ pub fn zonal(
     values.dedup();
     Ok(ZonalTable {
         kind: opts.kind,
-        labels: sources.iter().map(|s| s.label.clone()).collect(),
+        labels: maps.labels(),
         fids,
         ids,
         pixels,
@@ -718,6 +825,19 @@ mod tests {
     use super::*;
     use gdal::spatial_ref::SpatialRef;
 
+    /// Decibels of a power: the mean on the linear power, everything else as for any values.
+    #[test]
+    fn decibel_zone() {
+        let mut v = [-10.0f32, -20.0];
+        let (db, plain) = (statistics(&mut v, true), statistics(&mut v, false));
+        assert!((db[1] - 10.0 * 0.055f64.log10()).abs() < 1e-12, "{}", db[1]);
+        assert_eq!(plain[1], -15.0);
+        assert_eq!(db[2], 5.0);
+        for k in [0, 2, 3, 4, 5, 6, 7, 8, 9] {
+            assert_eq!(db[k], plain[k]);
+        }
+    }
+
     /// A 10 x 10 map at 30 m in UTM (value = row * 10 + column; one pixel without a value) and two overlapping
     /// squares and a feature without geometry: each square's pixels counted, the shared ones in both.
     #[test]
@@ -768,7 +888,7 @@ mod tests {
             .map(|(r, c)| (r * 10 + c) as f32)
             .collect();
         let mut sorted = want.clone();
-        let s = statistics(&mut sorted);
+        let s = statistics(&mut sorted, false);
         assert_eq!(t.stats[0][0], s);
         assert_eq!(t.stats[1][0], s);
         assert_eq!(t.stats[0][0][0], 24.0);

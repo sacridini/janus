@@ -663,7 +663,7 @@ impl State {
         }
         // heatmap: years (newest on top) x parts of the year, in the layer's colours
         let bins = (per_year as usize).clamp(2, 46);
-        let g = seasonal_grid(&times, v, bins, start);
+        let g = seasonal_grid(&times, v, bins, start, info.power_db());
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         for &m in g.mean.iter().filter(|m| m.is_finite()) {
             lo = lo.min(m);

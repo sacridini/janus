@@ -159,7 +159,7 @@ impl State {
                 for i in 0..t {
                     let mut buf = vec![0f32; roi.bw * roi.bh];
                     r.read_window(i, (roi.x0, roi.y0, roi.x1 - roi.x0, roi.y1 - roi.y0), &mut buf, (roi.bw, roi.bh));
-                    let a = sample_stats(&mut buf);
+                    let a = sample_stats(&mut buf, false);
                     let Some(b) = roi.per_t[i].get() else { return fail("every date of the ROI should be read") };
                     let bits = |x: f32, y: f32| x.to_bits() == y.to_bits();
                     if a.n != b.n

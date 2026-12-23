@@ -33,10 +33,24 @@ pub fn sample_percentiles(data: &[f32], max_samples: usize, q_lo: f64, q_hi: f64
     (lo, hi)
 }
 
+/// The mean of values in decibels taken on the linear power, back in decibels: 10 log10(mean(10^(v / 10))). NaN
+/// without values. (The mean of the decibels themselves is biased low: about 0.5 dB at 4.4 looks.)
+pub fn power_mean_db(values: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut s, mut n) = (0.0, 0usize);
+    for v in values {
+        s += 10f64.powf(v / 10.0);
+        n += 1;
+    }
+    if n == 0 { f64::NAN } else { 10.0 * (s / n as f64).log10() }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeriesStats {
     pub n: usize,
+    /// the values' arithmetic mean: the centre of std, anomalies and trends (in decibels too)
     pub mean: f64,
+    /// the mean shown as a level: `mean`, or for a power in decibels `power_mean_db`
+    pub level: f64,
     pub median: f64,
     pub std: f64,
     pub cv: f64,
@@ -72,7 +86,8 @@ pub fn largest_drop(v: &[f32]) -> (f64, Option<usize>) {
     if n < 2 { (f64::NAN, at) } else { (mag, at) }
 }
 
-pub fn series_stats(x_all: &[f64], v_all: &[f32]) -> SeriesStats {
+/// `power_db`: the values are a power in decibels (CubeInfo::power_db).
+pub fn series_stats(x_all: &[f64], v_all: &[f32], power_db: bool) -> SeriesStats {
     let mut s = SeriesStats::default();
     let (mut x, mut v, mut idx) = (Vec::new(), Vec::new(), Vec::new());
     for (i, (&xi, &vi)) in x_all.iter().zip(v_all).enumerate() {
@@ -104,6 +119,7 @@ pub fn series_stats(x_all: &[f64], v_all: &[f32]) -> SeriesStats {
         }
     }
     s.mean = sum / n as f64;
+    s.level = if power_db { power_mean_db(v.iter().copied()) } else { s.mean };
     let mx = sx / n as f64;
     s.median = median(&mut v.clone());
     let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
@@ -148,7 +164,9 @@ pub const QUANTILES: usize = 41;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampleStats {
     pub n: usize,
+    /// shown as a level: of a power in decibels, `power_mean_db`
     pub mean: f32,
+    /// the values' spread around their arithmetic mean (in decibels too)
     pub std: f32,
     pub p10: f32,
     pub p25: f32,
@@ -166,8 +184,8 @@ impl Default for SampleStats {
     }
 }
 
-/// Reorders `v` (its NaN values dropped).
-pub fn sample_stats(v: &mut Vec<f32>) -> SampleStats {
+/// Reorders `v` (its NaN values dropped). `power_db`: the values are a power in decibels (CubeInfo::power_db).
+pub fn sample_stats(v: &mut Vec<f32>, power_db: bool) -> SampleStats {
     v.retain(|x| !x.is_nan());
     let n = v.len();
     if n == 0 {
@@ -176,6 +194,7 @@ pub fn sample_stats(v: &mut Vec<f32>) -> SampleStats {
     let mean = (v.iter().map(|&x| f64::from(x)).sum::<f64>() / n as f64) as f32;
     let sq: f64 = v.iter().map(|&x| f64::from(x - mean) * f64::from(x - mean)).sum();
     let std = if n > 1 { (sq / (n - 1) as f64).sqrt() as f32 } else { 0.0 };
+    let mean = if power_db { power_mean_db(v.iter().map(|&x| f64::from(x))) as f32 } else { mean };
     // the quantiles in increasing order, each selected among the values above the one before (p: the value at
     // index p (n - 1), rounded down)
     let mut q = [f32::NAN; QUANTILES];
@@ -251,7 +270,8 @@ pub fn cusum(v: &[f64]) -> Vec<f64> {
 }
 
 /// A series by year and part of the year: `bins` parts of 366 days, the mean of the observations in each cell; the
-/// years start on day `start` (season_year_and_day).
+/// years start on day `start` (season_year_and_day). `power_db`: the values are a power in decibels, each cell's mean
+/// taken on the linear power (CubeInfo::power_db).
 #[derive(Clone, Debug, Default)]
 pub struct SeasonalGrid {
     pub year0: i32,
@@ -263,7 +283,7 @@ pub struct SeasonalGrid {
     pub n: Vec<usize>,
 }
 
-pub fn seasonal_grid(t: &[f64], v: &[f32], bins: usize, start: i32) -> SeasonalGrid {
+pub fn seasonal_grid(t: &[f64], v: &[f32], bins: usize, start: i32, power_db: bool) -> SeasonalGrid {
     let bins = bins.max(1);
     let mut g = SeasonalGrid { bins, ..Default::default() };
     let yd: Vec<(i32, i32)> = t.iter().take(v.len()).map(|&x| season_year_and_day(x, start)).collect();
@@ -277,10 +297,11 @@ pub fn seasonal_grid(t: &[f64], v: &[f32], bins: usize, start: i32) -> SeasonalG
             continue;
         }
         let k = (y - y0) as usize * bins + ((d as usize - 1) * bins / 366).min(bins - 1);
-        sum[k] += f64::from(x);
+        sum[k] += if power_db { 10f64.powf(f64::from(x) / 10.0) } else { f64::from(x) };
         g.n[k] += 1;
     }
-    g.mean = sum.iter().zip(&g.n).map(|(&s, &n)| if n > 0 { (s / n as f64) as f32 } else { f32::NAN }).collect();
+    let level = |m: f64| if power_db { 10.0 * m.log10() } else { m };
+    g.mean = sum.iter().zip(&g.n).map(|(&s, &n)| if n > 0 { level(s / n as f64) as f32 } else { f32::NAN }).collect();
     g
 }
 
@@ -312,7 +333,7 @@ mod tests {
         }
         assert_eq!(observations_per_year(&times), 12);
         assert_eq!(observations_per_year(&jan1), 1);
-        let g = seasonal_grid(&times, &values, 12, 1);
+        let g = seasonal_grid(&times, &values, 12, 1, false);
         assert_eq!((g.year0, g.years, g.bins), (2009, 3, 12));
         for y in 0..3 {
             for m in 0..12 {
@@ -323,7 +344,7 @@ mod tests {
         // years from 1 July: 2008/09 (January to June 2009) to 2011/12; July first, January seventh
         assert_eq!(season_year_and_day(jan1[0], 182), (2008, 186));
         assert_eq!(season_year_and_day(jan1[0] + 181.0 * 86400.0, 182), (2009, 1));
-        let g = seasonal_grid(&times, &values, 12, 182);
+        let g = seasonal_grid(&times, &values, 12, 182, false);
         assert_eq!((g.year0, g.years), (2008, 4));
         assert_eq!(g.mean[12], 7.0); // 2009/10's first part: July 2009
         assert_eq!(g.mean[12 + 6], 101.0); // and its seventh: January 2010
@@ -333,7 +354,8 @@ mod tests {
     fn a_series() {
         let x = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
         let v = [1.0, 2.0, f32::NAN, 4.0, 3.0, 6.0];
-        let s = series_stats(&x, &v);
+        let s = series_stats(&x, &v, false);
+        assert_eq!(s.level, s.mean);
         assert_eq!(s.n, 5);
         assert!((s.mean - 3.2).abs() < 1e-12);
         // even count would be the mean of the two middle values; odd: 3
@@ -371,16 +393,44 @@ mod tests {
         assert_eq!(s[23], 0.0);
     }
 
+    /// -10 and -20 dB are 0.1 and 0.01 of power: their mean 0.055, -12.596 dB; the spread stays the decibels'.
+    #[test]
+    fn decibel_power_means() {
+        let want = 10.0 * 0.055f64.log10();
+        assert!((want + 12.596).abs() < 1e-3);
+        assert!((power_mean_db([-10.0, -20.0]) - want).abs() < 1e-12);
+        assert!(power_mean_db([]).is_nan());
+        let db = sample_stats(&mut vec![-10.0, f32::NAN, -20.0], true);
+        let plain = sample_stats(&mut vec![-10.0, f32::NAN, -20.0], false);
+        assert!((f64::from(db.mean) - want).abs() < 1e-5);
+        assert_eq!(plain.mean, -15.0);
+        assert_eq!((db.n, db.std, db.p50, db.q), (plain.n, plain.std, plain.p50, plain.q));
+        assert!((f64::from(db.std) - 50f64.sqrt()).abs() < 1e-5);
+
+        let x = [0.0, 1.0, 2.0];
+        let v = [-10.0, f32::NAN, -20.0];
+        let db = series_stats(&x, &v, true);
+        let plain = series_stats(&x, &v, false);
+        assert!((db.level - want).abs() < 1e-12);
+        assert_eq!((db.mean, plain.level), (-15.0, -15.0));
+        assert_eq!(SeriesStats { level: plain.level, ..db }, plain);
+        assert_eq!(series_stats(&x, &[f32::NAN; 3], true).n, 0);
+
+        // two dates of one January in a cell of the year by months
+        let g = seasonal_grid(&[0.0, 86400.0], &[-10.0, -20.0], 12, 1, true);
+        assert!((f64::from(g.mean[0]) - want).abs() < 1e-5 && g.n[0] == 2);
+    }
+
     #[test]
     fn a_sample() {
         let mut v: Vec<f32> = (0..=100).map(|i| i as f32).chain([f32::NAN]).collect();
-        let s = sample_stats(&mut v);
+        let s = sample_stats(&mut v, false);
         assert_eq!((s.n, s.p10, s.p50, s.p90), (101, 10.0, 50.0, 90.0));
         assert_eq!(s.mean, 50.0);
         assert_eq!((s.q[0], s.q[1], s.q[39], s.q[40]), (0.0, 2.0, 97.0, 100.0));
         // two groups (a cleared half): the quantiles crowd at each, a gap between them
         let mut v: Vec<f32> = (0..1000).map(|i| if i % 2 == 0 { 0.2 } else { 0.8 } + (i % 7) as f32 * 0.001).collect();
-        let s = sample_stats(&mut v);
+        let s = sample_stats(&mut v, false);
         assert!(s.q[19] < 0.21 && s.q[21] > 0.79);
     }
 }

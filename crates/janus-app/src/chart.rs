@@ -1903,7 +1903,7 @@ mod tests {
         }
         let v: Vec<f32> = (0..24).map(|t| (t % 12) as f32 + if t >= 12 { 10.0 } else { 0.0 }).collect();
         let years: Vec<f64> = (0..24).map(|t| 2009.0 + t as f64 / 12.0).collect();
-        let st = janus_cube::stats::series_stats(&years, &v);
+        let st = janus_cube::stats::series_stats(&years, &v, false);
         // the seasonal anomaly: the cycle gone, -5 then +5
         let a = AsShown::new(3, &st, &xs, &v, true).series(&xs, &v);
         assert!(a.iter().take(12).all(|&y| y == -5.0) && a.iter().skip(12).all(|&y| y == 5.0));

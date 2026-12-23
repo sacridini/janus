@@ -1,7 +1,7 @@
 //! What the map shows: the date, the display mode, its colormap and stretch, and the histogram of the shown
 //! values (src/app.cpp: collectSample, autoRange, updateRangeAndHistogram).
 
-use janus_gpu::{LayerParams, Mode, colormaps};
+use janus_gpu::{LayerParams, Mode, POWER_MEAN, colormaps};
 
 use crate::season::Season;
 use crate::session::Session;
@@ -80,6 +80,12 @@ pub const MODE_ORDER: [Mode; 16] = [
     Mode::Rgb,
 ];
 
+/// The temporal mean's `LayerParams::layers`: the date (not used, the statistics' mean is drawn), or for a power in
+/// decibels every date and POWER_MEAN, the shader's mean of the series on the linear power.
+pub fn mean_layers(info: &janus_cube::CubeInfo, t: i32) -> [i32; 3] {
+    if info.power_db() { [0, info.t() as i32 - 1, POWER_MEAN] } else { [t, 0, 0] }
+}
+
 /// A value of `mode` on a colour bar: dates for the drop's date.
 pub fn range_label(mode: Mode, v: f32, info: &janus_cube::CubeInfo) -> String {
     if mode == Mode::DropDate {
@@ -89,6 +95,34 @@ pub fn range_label(mode: Mode, v: f32, info: &janus_cube::CubeInfo) -> String {
 }
 
 pub const REDUCERS: [&str; 5] = ["Median", "Mean", "Maximum", "Minimum", "Observations"];
+
+/// Said where a mean of a power in decibels is shown.
+pub const POWER_DB_NOTE: &str = "Averaged on the linear power, then converted to dB";
+
+/// A composite's value of a pixel's valid values (`vals` in date order), as display.wgsl's composite computes it.
+pub fn reduce(vals: &[f32], reducer: i32) -> f32 {
+    let n = vals.len();
+    match reducer {
+        4 => n as f32,
+        _ if n == 0 => f32::NAN,
+        1 => vals.iter().sum::<f32>() / n as f32,
+        // the shader's operations and constants, in f32
+        #[allow(clippy::excessive_precision)]
+        POWER_MEAN => {
+            let s: f32 = vals.iter().map(|v| (v * 0.33219280948873623).exp2()).sum();
+            (s / n as f32).log2() * 3.0102999566398120
+        }
+        2 => vals.iter().copied().fold(f32::MIN, f32::max),
+        3 => vals.iter().copied().fold(f32::MAX, f32::min),
+        _ => {
+            let k = n.div_ceil(64);
+            let mut v: Vec<f32> = vals.iter().step_by(k).take(64).copied().collect();
+            v.sort_by(f32::total_cmp);
+            let m = v.len();
+            if m % 2 == 1 { v[m / 2] } else { 0.5 * (v[m / 2 - 1] + v[m / 2]) }
+        }
+    }
+}
 
 /// Modes whose values change with the date.
 pub fn time_dependent(m: Mode) -> bool {
@@ -473,8 +507,9 @@ impl Display {
             Mode::Rgb => self.rgb.map(|v| v as i32),
             Mode::Composite => {
                 let (a, b) = self.temporal_window(&s.info, self.t);
-                [a as i32, b as i32, self.reducer]
+                [a as i32, b as i32, self.reducer_code(&s.info)]
             }
+            Mode::Mean => mean_layers(&s.info, t),
             // the reference's key: the map drawn again when it changes
             Mode::Similarity => [i32::from(self.sim.shape), self.sim.key as i32, (self.sim.key >> 32) as i32],
             Mode::Phase => self.phase_layers(&s.info),
@@ -484,6 +519,17 @@ impl Display {
         let mut p = LayerParams::new(self.mode, layers, [r.lo, r.hi]);
         p.highlight = self.highlight.filter(|h| h.0 == self.mode).map(|h| [h.1, h.2]);
         p
+    }
+
+    /// The composite's reducer as the shader takes it: the mean of a power in decibels is taken on the linear power.
+    pub fn reducer_code(&self, info: &janus_cube::CubeInfo) -> i32 {
+        if self.reducer == 1 && info.power_db() { POWER_MEAN } else { self.reducer }
+    }
+
+    /// The temporal mean of an overview pixel of a power in decibels, over the dates in the season, as the shader
+    /// draws it (the statistics hold the mean of the decibels, the anomaly's centre).
+    pub fn power_mean_at(&self, s: &Session, p: usize) -> f32 {
+        reduce(&self.window_values(s, p, 0, s.info.t() - 1), POWER_MEAN)
     }
 
     /// Whether what the mode draws is on the GPU: its dates, its statistics, the composite's window (C++
@@ -534,27 +580,17 @@ impl Display {
 
     /// The composite of an overview pixel over dates t0..t1 (those in the season), as the shader computes it.
     pub fn composite_at(&self, s: &Session, p: usize, t0: usize, t1: usize) -> f32 {
+        reduce(&self.window_values(s, p, t0, t1), self.reducer_code(&s.info))
+    }
+
+    /// An overview pixel's valid values of the dates t0..t1 in the season.
+    fn window_values(&self, s: &Session, p: usize, t0: usize, t1: usize) -> Vec<f32> {
         let ov = &s.s.overview;
-        let vals: Vec<f32> = (t0..=t1)
+        (t0..=t1)
             .filter(|&t| self.season.contains(&s.info, t) && s.uploaded[t])
             .filter_map(|t| ov.layer(t).map(|l| l[p]))
             .filter(|v| !v.is_nan())
-            .collect();
-        let n = vals.len();
-        match self.reducer {
-            4 => n as f32,
-            _ if n == 0 => f32::NAN,
-            1 => vals.iter().sum::<f32>() / n as f32,
-            2 => vals.iter().copied().fold(f32::MIN, f32::max),
-            3 => vals.iter().copied().fold(f32::MAX, f32::min),
-            _ => {
-                let k = n.div_ceil(64);
-                let mut v: Vec<f32> = vals.iter().step_by(k).take(64).copied().collect();
-                v.sort_by(f32::total_cmp);
-                let m = v.len();
-                if m % 2 == 1 { v[m / 2] } else { 0.5 * (v[m / 2 - 1] + v[m / 2]) }
-            }
-        }
+            .collect()
     }
 
     /// A sample of the values the mode shows: of date `t`, or of every date loaded.
@@ -617,7 +653,14 @@ impl Display {
         match (mode, stats) {
             (Mode::Value | Mode::Rgb, _) => over_layers(&mut out, &layer),
             (Mode::Anomaly, Some(st)) => over_layers(&mut out, &|l, p| layer(l, p) - st.s0[p][0]),
-            (Mode::Mean, Some(st)) => over_pixels(&mut out, &|p| st.s0[p][0]),
+            (Mode::Mean, Some(st)) if !s.info.power_db() => over_pixels(&mut out, &|p| st.s0[p][0]),
+            (Mode::Mean, Some(_)) => {
+                // every date read again for each pixel, as a composite: no more pixels than of one
+                let step = (px / max_n.min(100_000)).max(1);
+                out.extend(
+                    (step / 2..px).step_by(step).map(|k| self.power_mean_at(s, pidx(k))).filter(|v| !v.is_nan()),
+                );
+            }
             (Mode::Std, Some(st)) => over_pixels(&mut out, &|p| st.s0[p][1]),
             (Mode::Slope, Some(st)) => over_pixels(&mut out, &|p| st.s0[p][2]),
             (Mode::Min, Some(st)) => over_pixels(&mut out, &|p| st.s1[p][0]),
@@ -820,6 +863,16 @@ mod stretch_tests {
 
     fn sample() -> Vec<f32> {
         (0..1000).map(|i| ((i * 37) % 1000) as f32 / 10.0 - 30.0).collect()
+    }
+
+    #[test]
+    fn composites_of_a_pixel() {
+        let v = [-10.0, -20.0];
+        assert_eq!(reduce(&v, 1), -15.0);
+        assert!((reduce(&v, POWER_MEAN) - 10.0 * 0.055f32.log10()).abs() < 1e-5);
+        assert_eq!((reduce(&v, 0), reduce(&v, 2), reduce(&v, 3), reduce(&v, 4)), (-15.0, -10.0, -20.0, 2.0));
+        assert!(reduce(&[], POWER_MEAN).is_nan());
+        assert_eq!(reduce(&[], 4), 0.0);
     }
 
     #[test]
