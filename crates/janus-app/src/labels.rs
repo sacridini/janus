@@ -152,6 +152,8 @@ pub struct Interpretation {
     pub active: usize,
     /// the year of the image painted last (the Validation card's table shows it)
     pub frac_year: Option<i32>,
+    /// Transient feedback banner shown when an interpretation shortcut cannot apply in the current mode.
+    pub feedback: Option<(String, Instant)>,
 }
 
 impl Default for Interpretation {
@@ -187,6 +189,7 @@ impl Default for Interpretation {
             fraction_n: janus_validation::DEFAULT_FRACTION_N,
             active: 0,
             frac_year: None,
+            feedback: None,
         }
     }
 }
@@ -500,82 +503,73 @@ impl State {
     /// Left / Right the previous / next feature, N / Shift+N (Page Down / Up) too, O the next without a label,
     /// 1-9 a label, 0 clears it, D / Shift+D the date, Q W E (or Shift+1-3) the confidence, Shift+E an event at the
     /// map's date; with one label per year Tab / Shift+Tab the next / previous year (D and Shift+E give way). The
-    /// date on the map goes by [ and ] (app.rs) meanwhile. Keys with Shift come first: egui
-    /// matches a chord whatever Shift is held when the chord does not name it.
+    /// date on the map goes by [ and ] (app.rs) meanwhile.
     pub(crate) fn interp_shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers};
+        use crate::keybindings::Action;
         if !self.labels.show || self.labels.vector.is_none() {
             return;
         }
-        let chord = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        const DIGITS: [Key; 10] = [
-            Key::Num0,
-            Key::Num1,
-            Key::Num2,
-            Key::Num3,
-            Key::Num4,
-            Key::Num5,
-            Key::Num6,
-            Key::Num7,
-            Key::Num8,
-            Key::Num9,
-        ];
-        if crate::contents::take_tab(ctx, Modifiers::SHIFT) {
+        if self.kb_consume(ctx, Action::InterpPrevYear) {
             self.interp_step_year(-1);
         }
-        if crate::contents::take_tab(ctx, Modifiers::NONE) {
+        if self.kb_consume(ctx, Action::InterpNextYear) {
             self.interp_step_year(1);
         }
-        for (c, &key) in DIGITS.iter().enumerate().take(4).skip(1) {
+        for level in 0..3 {
             // low, medium, high confidence
-            if chord(Modifiers::SHIFT, key) {
-                self.interp_set_confidence(c as i32);
+            if let Some(action) = Action::interp_confidence(level)
+                && self.kb_consume(ctx, action)
+            {
+                self.interp_set_confidence(level as i32 + 1);
             }
         }
-        if chord(Modifiers::SHIFT, Key::E)
-            && !self.labels.by_year()
-            && let Some(c) = self.labels.current.filter(|&c| c < self.labels.entries.len())
-        {
-            // the label chosen for events, else the feature's
-            let l = if self.labels.event_label.is_empty() {
-                self.labels.entries[c].label.clone()
+        if self.kb_consume(ctx, Action::InterpAddEvent) {
+            if !self.labels.by_year() {
+                if let Some(c) = self.labels.current.filter(|&c| c < self.labels.entries.len()) {
+                    // the label chosen for events, else the feature's
+                    let l = if self.labels.event_label.is_empty() {
+                        self.labels.entries[c].label.clone()
+                    } else {
+                        self.labels.event_label.clone()
+                    };
+                    self.interp_add_event(l);
+                }
             } else {
-                self.labels.event_label.clone()
-            };
-            self.interp_add_event(l);
+                self.labels.feedback =
+                    Some(("Add event only applies in event mode (not per-year)".to_string(), Instant::now()));
+            }
         }
-        if chord(Modifiers::SHIFT, Key::N)
-            || chord(Modifiers::NONE, Key::PageUp)
-            || chord(Modifiers::NONE, Key::ArrowLeft)
+        if self.kb_consume(ctx, Action::InterpZoomPoint)
+            && let Some(c) = self.labels.current
         {
+            self.interp_go(c);
+        }
+        if self.kb_consume(ctx, Action::InterpToggleChips) {
+            self.val.show_chips = !self.val.show_chips;
+        }
+        if self.kb_consume(ctx, Action::InterpPrevPoint) {
             self.interp_step(-1);
         }
-        if chord(Modifiers::NONE, Key::N)
-            || chord(Modifiers::NONE, Key::PageDown)
-            || chord(Modifiers::NONE, Key::ArrowRight)
-        {
+        if self.kb_consume(ctx, Action::InterpNextPoint) {
             self.interp_step(1);
         }
-        if chord(Modifiers::NONE, Key::O) {
+        if self.kb_consume(ctx, Action::InterpNextOpen) {
             self.interp_next_open();
         }
-        if chord(Modifiers::SHIFT, Key::D) {
+        if self.kb_consume(ctx, Action::InterpClearDate) {
             self.interp_set_date(true);
         }
-        if chord(Modifiers::NONE, Key::D) {
+        if self.kb_consume(ctx, Action::InterpSetDate) {
             self.interp_set_date(false);
         }
-        for (c, key) in [Key::Q, Key::W, Key::E].into_iter().enumerate() {
-            if chord(Modifiers::NONE, key) {
-                self.interp_set_confidence(c as i32 + 1);
+        for k in 0..9 {
+            if let Some(action) = Action::interp_class(k)
+                && self.kb_consume(ctx, action)
+            {
+                self.interp_label(Some(k));
             }
         }
-        for (k, &key) in DIGITS.iter().enumerate().skip(1) {
-            if chord(Modifiers::NONE, key) {
-                self.interp_label(Some(k - 1));
-            }
-        }
-        if chord(Modifiers::NONE, Key::Num0) {
+        if self.kb_consume(ctx, Action::InterpClearLabel) {
             self.interp_label(None);
         }
     }
@@ -820,10 +814,30 @@ impl State {
                 .small_button("Stop")
                 .on_hover_text("End this session (its labels stay saved: starting again resumes it)")
                 .clicked();
+            egui::Frame::new()
+                .fill(crate::theme::accent().gamma_multiply(0.16))
+                .stroke(egui::Stroke::new(1.0, crate::theme::accent()))
+                .corner_radius(3)
+                .inner_margin(egui::Margin::symmetric(5, 1))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Keys active").small().color(crate::theme::accent()));
+                })
+                .response
+                .on_hover_text(
+                    "Interpretation shortcuts are active while this panel is open (navigation, classes, confidence, dates)",
+                );
         });
         if stop {
             self.stop_interpretation();
             return;
+        }
+        if let Some((msg, at)) = &self.labels.feedback {
+            if at.elapsed().as_secs_f32() < 4.0 {
+                ui.colored_label(crate::theme::warning(), msg);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            } else {
+                self.labels.feedback = None;
+            }
         }
         // the navigation: previous, the point (a list of all), next, the next without a label
         let rows: Vec<usize> =
@@ -831,7 +845,11 @@ impl State {
         let current = self.labels.current.filter(|&c| c < n);
         let (mut go, mut step, mut open) = (None, 0, false);
         ui.horizontal(|ui| {
-            if ui.button("‹").on_hover_text("Previous point (Left, Shift+N, Page Up)").clicked() {
+            use crate::keybindings::Action;
+            let prev_k = self.kb_all(Action::InterpPrevPoint);
+            let prev_tip =
+                if prev_k.is_empty() { "Previous point".to_string() } else { format!("Previous point ({prev_k})") };
+            if ui.button("‹").on_hover_text(prev_tip).clicked() {
                 step = -1;
             }
             let text = match current {
@@ -857,13 +875,18 @@ impl State {
                     }
                 });
             });
-            if ui.button("›").on_hover_text("Next point (Right, N, Page Down)").clicked() {
+            let next_k = self.kb_all(Action::InterpNextPoint);
+            let next_tip = if next_k.is_empty() { "Next point".to_string() } else { format!("Next point ({next_k})") };
+            if ui.button("›").on_hover_text(next_tip).clicked() {
                 step = 1;
             }
-            open = ui
-                .button("next open »")
-                .on_hover_text("The next point without a label (every year labelled, by year), O, round the end")
-                .clicked();
+            let open_k = self.kb_all(Action::InterpNextOpen);
+            let open_tip = if open_k.is_empty() {
+                "The next point without a label (every year labelled, by year), round the end".to_string()
+            } else {
+                format!("The next point without a label (every year labelled, by year), {open_k}, round the end")
+            };
+            open = ui.button("next open »").on_hover_text(open_tip).clicked();
         });
         // the progress: thin and green, its words above
         ui.weak(format!("{labelled} / {n} validated"));
@@ -926,7 +949,7 @@ impl State {
         ui.add_space(4.0);
         card(ui, &look, |ui| {
             card_title(ui, &look, "Keys", "");
-            keys_card(ui, &look);
+            keys_card(ui, &look, &self.settings.s.keybindings);
         });
         ui.add_space(4.0);
         self.points_table_ui(ui, &d, &rows);
@@ -1061,7 +1084,8 @@ impl State {
                         let k = row.0 * 2 + j;
                         // fraction cover: the selected one is the class painted with
                         let on = if fraction { self.labels.active == k } else { current_label == *class };
-                        let key = if k < 9 { (k + 1).to_string() } else { String::new() };
+                        let key =
+                            crate::keybindings::Action::interp_class(k).map(|a| self.kb_label(a)).unwrap_or_default();
                         let swatch = self.labels.color32(k);
                         if key_button(ui, look, half, on, Some(swatch), class, &key).clicked() {
                             pick = Some(if on && !fraction { None } else { Some(k) });
@@ -1098,16 +1122,18 @@ impl State {
             );
             let third = ((ui.available_width() - 2.0 * sp) / 3.0).floor();
             ui.horizontal(|ui| {
-                for (k, (name, key)) in [("low", "Q"), ("medium", "W"), ("high", "E")].iter().enumerate() {
+                for (k, name) in ["low", "medium", "high"].iter().enumerate() {
                     let v = k as i32 + 1;
                     let on = match self.labels.year.filter(|_| by_year) {
                         Some(y) => self.labels.entries[c].years.get(&y).is_some_and(|x| x.confidence == v),
                         None => self.labels.entries[c].confidence == v,
                     };
-                    if key_button(ui, look, third, on, None, name, key)
-                        .on_hover_text(format!("{key} or Shift+{v}"))
-                        .clicked()
-                    {
+                    let action = crate::keybindings::Action::interp_confidence(k);
+                    let key = action.map(|a| self.kb_label(a)).unwrap_or_default();
+                    let tip = action.map(|a| self.kb_all(a)).unwrap_or_default();
+                    let btn = key_button(ui, look, third, on, None, name, &key);
+                    let btn = if tip.is_empty() { btn } else { btn.on_hover_text(tip) };
+                    if btn.clicked() {
                         self.interp_set_confidence(if on { 0 } else { v });
                     }
                 }
@@ -1248,10 +1274,15 @@ impl State {
     /// The bar of years of the Validation card ("Year to label · Tab next"): a button for each, a tick when labelled
     /// ("n/a" shown as such), the one being labelled in green. The year clicked, if any.
     fn year_bar(&mut self, ui: &mut Ui, look: &Look, c: usize) -> Option<i32> {
+        let next_yr_key = self.kb_label(crate::keybindings::Action::InterpNextYear);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Year to label ·").small().color(look.muted));
-            kbd(ui, look, "Tab");
-            ui.label(RichText::new("next").small().color(look.muted));
+            if next_yr_key.is_empty() {
+                ui.label(RichText::new("Year to label").small().color(look.muted));
+            } else {
+                ui.label(RichText::new("Year to label ·").small().color(look.muted));
+                kbd(ui, look, &next_yr_key);
+                ui.label(RichText::new("next").small().color(look.muted));
+            }
         });
         if self.labels.years.is_empty() {
             ui.colored_label(look.bad, "No years to label: set them under Response below.");
@@ -1286,14 +1317,22 @@ impl State {
             ui.horizontal(|ui| {
                 let date = &self.labels.entries[c].date;
                 ui.label(RichText::new(if date.is_empty() { "(none)" } else { date.as_str() }).monospace());
-                if ui
-                    .small_button("Map's date (D)")
-                    .on_hover_text("The date shown on the map: go to it with [ and ] or a click on the chart")
-                    .clicked()
-                {
+                use crate::keybindings::Action;
+                let set_k = self.kb_label(Action::InterpSetDate);
+                let set_lbl = if set_k.is_empty() { "Map's date".to_string() } else { format!("Map's date ({set_k})") };
+                let date_k = format!("{} / {}", self.kb_label(Action::PrevDate), self.kb_label(Action::NextDate));
+                let set_tip =
+                    if self.kb_label(Action::PrevDate).is_empty() && self.kb_label(Action::NextDate).is_empty() {
+                        "The date shown on the map: click the chart to change it".to_string()
+                    } else {
+                        format!("The date shown on the map: go to it with {date_k} or a click on the chart")
+                    };
+                if ui.small_button(set_lbl).on_hover_text(set_tip).clicked() {
                     self.interp_set_date(false);
                 }
-                if ui.small_button("Clear (Shift+D)").clicked() {
+                let clear_k = self.kb_label(Action::InterpClearDate);
+                let clear_lbl = if clear_k.is_empty() { "Clear".to_string() } else { format!("Clear ({clear_k})") };
+                if ui.small_button(clear_lbl).clicked() {
                     self.interp_set_date(true);
                 }
             });
@@ -1329,7 +1368,13 @@ impl State {
                                     ui.selectable_value(&mut l.event_label, class.clone(), class);
                                 }
                             });
-                        if ui.small_button("Add at the map's date (Shift+E)").clicked() {
+                        let add_k = self.kb_label(crate::keybindings::Action::InterpAddEvent);
+                        let add_lbl = if add_k.is_empty() {
+                            "Add at the map's date".to_string()
+                        } else {
+                            format!("Add at the map's date ({add_k})")
+                        };
+                        if ui.small_button(add_lbl).clicked() {
                             let l = if self.labels.event_label.is_empty() {
                                 self.labels.entries[c].label.clone()
                             } else {
@@ -1770,37 +1815,141 @@ fn key_button(
     resp
 }
 
-/// The Keys card: each line a run of chips (keys) and words.
-fn keys_card(ui: &mut Ui, look: &Look) {
-    // (true: a key chip, false: words)
-    let lines: [&[(bool, &str)]; 8] = [
-        &[
-            (true, "←"),
-            (true, "→"),
-            (false, "point"),
-            (true, "N"),
-            (false, "next"),
-            (true, "Shift+N"),
-            (false, "previous"),
-        ],
-        &[(true, "O"), (false, "next open"), (true, "1-9"), (false, "label"), (true, "0"), (false, "clears it")],
-        &[(true, "Q"), (true, "W"), (true, "E"), (false, "confidence (or"), (true, "Shift+1-3"), (false, ")")],
-        &[(true, "D"), (false, "date of the change"), (true, "Shift+D"), (false, "clears it")],
-        &[(true, "Tab"), (true, "Shift+Tab"), (false, "next / previous year (one label per year)")],
-        &[(true, "Shift+E"), (false, "other event at the map's date")],
-        &[(true, "["), (true, "]"), (false, "the map's date (or click the chart)")],
-        &[
-            (true, "drag"),
-            (false, "fraction mode: drag over cells = paint, right-drag = erase,"),
-            (true, "X"),
-            (false, "erases the cell under the cursor, Shift+drag pans"),
-        ],
-    ];
+/// The Keys card: each line a run of chips (active key bindings) and words.
+fn keys_card(ui: &mut Ui, look: &Look, kb: &crate::keybindings::KeyBindings) {
+    use crate::keybindings::Action;
+    let first = |a: Action| kb.primary_label(a);
+    let all = |a: Action| kb.all_labels(a, " / ");
+    let mut lines: Vec<Vec<(bool, String)>> = Vec::new();
+
+    let mut l1 = Vec::new();
+    let prev = all(Action::InterpPrevPoint);
+    let next = all(Action::InterpNextPoint);
+    if !next.is_empty() {
+        l1.push((true, next));
+        l1.push((false, "next".into()));
+    }
+    if !prev.is_empty() {
+        l1.push((true, prev));
+        l1.push((false, "previous".into()));
+    }
+    if !l1.is_empty() {
+        lines.push(l1);
+    }
+
+    let mut l2 = Vec::new();
+    let open = first(Action::InterpNextOpen);
+    if !open.is_empty() {
+        l2.push((true, open));
+        l2.push((false, "next open".into()));
+    }
+    let c1 = first(Action::InterpClass1);
+    let c9 = first(Action::InterpClass9);
+    if !c1.is_empty() && !c9.is_empty() {
+        l2.push((true, format!("{c1}-{c9}")));
+        l2.push((false, "label".into()));
+    }
+    let clear = first(Action::InterpClearLabel);
+    if !clear.is_empty() {
+        l2.push((true, clear));
+        l2.push((false, "clears it".into()));
+    }
+    if !l2.is_empty() {
+        lines.push(l2);
+    }
+
+    let mut l3 = Vec::new();
+    for a in [Action::InterpConfidenceLow, Action::InterpConfidenceMedium, Action::InterpConfidenceHigh] {
+        let k = all(a);
+        if !k.is_empty() {
+            l3.push((true, k));
+        }
+    }
+    if !l3.is_empty() {
+        l3.push((false, "confidence".into()));
+        lines.push(l3);
+    }
+
+    let mut l4 = Vec::new();
+    let set_d = first(Action::InterpSetDate);
+    if !set_d.is_empty() {
+        l4.push((true, set_d));
+        l4.push((false, "date of the change".into()));
+    }
+    let clr_d = first(Action::InterpClearDate);
+    if !clr_d.is_empty() {
+        l4.push((true, clr_d));
+        l4.push((false, "clears it".into()));
+    }
+    if !l4.is_empty() {
+        lines.push(l4);
+    }
+
+    let mut l5 = Vec::new();
+    let next_y = first(Action::InterpNextYear);
+    let prev_y = first(Action::InterpPrevYear);
+    if !next_y.is_empty() {
+        l5.push((true, next_y));
+    }
+    if !prev_y.is_empty() {
+        l5.push((true, prev_y));
+    }
+    if !l5.is_empty() {
+        l5.push((false, "next / previous year (one label per year)".into()));
+        lines.push(l5);
+    }
+
+    let add_ev = first(Action::InterpAddEvent);
+    if !add_ev.is_empty() {
+        lines.push(vec![(true, add_ev), (false, "other event at the map's date".into())]);
+    }
+
+    let mut l7 = Vec::new();
+    let pd = first(Action::PrevDate);
+    let nd = first(Action::NextDate);
+    if !pd.is_empty() {
+        l7.push((true, pd));
+    }
+    if !nd.is_empty() {
+        l7.push((true, nd));
+    }
+    if !l7.is_empty() {
+        l7.push((false, "the map's date (or click the chart)".into()));
+        lines.push(l7);
+    }
+
+    let mut l8 = Vec::new();
+    let zoom_pt = first(Action::InterpZoomPoint);
+    if !zoom_pt.is_empty() {
+        l8.push((true, zoom_pt));
+        l8.push((false, "center / zoom on point".into()));
+    }
+    let chips = first(Action::InterpToggleChips);
+    if !chips.is_empty() {
+        l8.push((true, chips));
+        l8.push((false, "Chips panel".into()));
+    }
+    let chips_grid = first(Action::InterpToggleChipsGrid);
+    if !chips_grid.is_empty() {
+        l8.push((true, chips_grid));
+        l8.push((false, "Chips 3x3 subgrid".into()));
+    }
+    if !l8.is_empty() {
+        lines.push(l8);
+    }
+
+    lines.push(vec![
+        (true, "drag".into()),
+        (false, "fraction mode: drag over cells = paint, right-drag = erase,".into()),
+        (true, "X".into()),
+        (false, "erases the cell under the cursor, Shift+drag pans".into()),
+    ]);
+
     for line in lines {
         ui.horizontal_wrapped(|ui| {
-            for &(chip, t) in line {
+            for (chip, t) in line {
                 if chip {
-                    kbd(ui, look, t);
+                    kbd(ui, look, &t);
                 } else {
                     ui.label(RichText::new(t).color(look.muted));
                 }

@@ -707,7 +707,11 @@ impl State {
     /// File's project items.
     pub(crate) fn project_menu(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if ui.button("New project").on_hover_text("Close every layer and start again").clicked() {
+        if ui
+            .add(egui::Button::new("New project").shortcut_text(self.kb_label(crate::keybindings::Action::NewProject)))
+            .on_hover_text("Close every layer and start again")
+            .clicked()
+        {
             self.new_project(&ctx);
             ui.close();
         }
@@ -715,11 +719,22 @@ impl State {
             ui.close();
             self.open_project_dialog(&ctx);
         }
-        if ui.add(egui::Button::new("Save project").shortcut_text("Ctrl+S")).clicked() {
+        if ui
+            .add(
+                egui::Button::new("Save project").shortcut_text(self.kb_label(crate::keybindings::Action::SaveProject)),
+            )
+            .clicked()
+        {
             ui.close();
             self.save_project();
         }
-        if ui.add(egui::Button::new("Save project as...")).clicked() {
+        if ui
+            .add(
+                egui::Button::new("Save project as...")
+                    .shortcut_text(self.kb_label(crate::keybindings::Action::SaveProjectAs)),
+            )
+            .clicked()
+        {
             ui.close();
             self.save_project_as();
         }
@@ -735,13 +750,6 @@ impl State {
                 }
             });
         });
-    }
-
-    /// Ctrl+S: Save project.
-    pub(crate) fn project_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-            self.save_project();
-        }
     }
 
     /// Each frame: a project being opened goes on; whether the project changed (once a second); the session kept

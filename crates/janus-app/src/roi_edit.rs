@@ -253,20 +253,19 @@ impl State {
     /// Enter end it.
     pub(crate) fn roi_edit_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Key;
-        let (toggle, del, end) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::R) && i.modifiers.shift && !i.modifiers.command && !i.modifiers.alt,
-                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
-                i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter),
-            )
-        });
-        if toggle {
+        if self.kb_consume(ctx, crate::keybindings::Action::EditRoi) {
             self.toggle_roi_edit();
             return;
         }
         if !self.roi_edit.on || self.roi_edit.drag.is_some() {
             return;
         }
+        let (del, end) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter),
+            )
+        });
         if del && let Some((_, Handle::Vertex(r, i))) = self.roi_edit.hover {
             self.remove_roi_vertex(r, i);
             self.roi_edit.hover = None;
@@ -321,11 +320,18 @@ impl State {
             && e.drag.is_none()
         {
             let hint = match hover {
-                Some(Handle::Vertex(..)) => "drag: move the vertex; right click / Delete: remove it",
-                Some(Handle::Middle(..)) => "drag: a new vertex here",
-                None => "Editing the ROI: drag a vertex or an edge's middle (Shift+R / Esc: done)",
+                Some(Handle::Vertex(..)) => "drag: move the vertex; right click / Delete: remove it".to_string(),
+                Some(Handle::Middle(..)) => "drag: a new vertex here".to_string(),
+                None => {
+                    let edit_key = self.kb_label(crate::keybindings::Action::EditRoi);
+                    if edit_key.is_empty() {
+                        "Editing the ROI: drag a vertex or an edge's middle (Esc: done)".to_string()
+                    } else {
+                        format!("Editing the ROI: drag a vertex or an edge's middle ({edit_key} / Esc: done)")
+                    }
+                }
             };
-            let galley = painter.layout_no_wrap(hint.into(), body_font(painter), roi);
+            let galley = painter.layout_no_wrap(hint, body_font(painter), roi);
             let p = h + vec2(16.0, 12.0);
             painter.rect_filled(
                 Rect::from_min_max(p - vec2(4.0, 2.0), p + galley.size() + vec2(4.0, 2.0)),

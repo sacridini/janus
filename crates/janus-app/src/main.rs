@@ -56,6 +56,7 @@ mod highres;
 mod histogram;
 mod history;
 mod inbox;
+mod keybindings;
 mod labels;
 mod labels_year;
 mod layers;

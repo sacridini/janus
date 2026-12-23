@@ -177,21 +177,20 @@ impl State {
             self.series.poly = PolygonDraft::default();
             return;
         }
-        let (r, enter, back, esc) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::R) && i.modifiers.is_none(),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete),
-                i.key_pressed(Key::Escape),
-            )
-        });
-        if r {
+        if self.kb_consume(ctx, crate::keybindings::Action::DrawRoi) {
             self.toggle_polygon();
         }
         self.roi_edit_shortcuts(ctx);
         if !self.series.poly.on {
             return;
         }
+        let (enter, back, esc) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::Enter),
+                i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete),
+                i.key_pressed(Key::Escape),
+            )
+        });
         if enter {
             self.finish_polygon();
         }

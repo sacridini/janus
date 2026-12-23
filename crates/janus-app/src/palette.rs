@@ -38,6 +38,7 @@ pub(crate) enum Cmd {
     Undo,
     Redo,
     Settings,
+    KeyBindings,
     Exit,
     Fit,
     NewMapView,
@@ -104,6 +105,19 @@ pub(crate) enum Cmd {
     PasteStyle,
     /// a vector layer's feature found by its label's text (the layer's id, the feature)
     Feature(u32, usize),
+    ToggleZenMode,
+    ZoomIn,
+    ZoomOut,
+    ZoomNative,
+    ZoomSelectedLayer,
+    ClearPins,
+    PrevDateBig,
+    NextDateBig,
+    FocusLayers,
+    SoloLayer,
+    MoveLayerUp,
+    MoveLayerDown,
+    FieldDelineation,
 }
 
 /// Features found by their labels, at most.
@@ -116,13 +130,15 @@ type Found = (String, Vec<(u32, usize)>, Vec<(u32, usize, String, i32)>);
 /// The Validation menu's name (and its commands' category).
 pub(crate) const VALIDATION: &str = "Validation & uncertainty";
 
-/// A command as listed: its name, category, keys, a longer description, and why it cannot run now (None: it can).
+/// A command as listed: its name, category, keys, a longer description, search keywords, and why it cannot run now
+/// (None: it can).
 pub(crate) struct Command {
     pub cmd: Cmd,
     pub label: String,
     pub category: String,
-    pub keys: &'static str,
+    pub keys: String,
     pub detail: String,
+    pub keywords: &'static str,
     pub disabled: Option<String>,
 }
 
@@ -138,6 +154,8 @@ impl Command {
 pub(crate) struct LayoutAsk {
     pub reset_layout: bool,
     pub toggle_performance: bool,
+    pub toggle_zen_mode: bool,
+    pub focus_layers: bool,
 }
 
 #[derive(Default)]
@@ -162,11 +180,12 @@ impl PaletteUi {
     }
 }
 
-/// How well `query` matches a command: each word of it in the name (best at a word's start), the category or the
-/// description; a short word may match the name's letters in order (`gtc`: Go to coordinate). None: a word
-/// matches nowhere.
-pub(crate) fn score(query: &str, label: &str, category: &str, detail: &str) -> Option<i32> {
-    let (label, category, detail) = (label.to_lowercase(), category.to_lowercase(), detail.to_lowercase());
+/// How well `query` matches a command: each word of it in the name (best at a word's start), the category, the
+/// description or the keywords; a short word may match the name's letters in order (`gtc`: Go to coordinate). None: a
+/// word matches nowhere.
+pub(crate) fn score(query: &str, label: &str, category: &str, detail: &str, keywords: &str) -> Option<i32> {
+    let (label, category, detail, keywords) =
+        (label.to_lowercase(), category.to_lowercase(), detail.to_lowercase(), keywords.to_lowercase());
     let mut total = 0;
     for w in query.to_lowercase().split_whitespace() {
         total += if let Some(at) = label.find(w) {
@@ -180,7 +199,7 @@ pub(crate) fn score(query: &str, label: &str, category: &str, detail: &str) -> O
             }
         } else if category.contains(w) {
             30
-        } else if detail.contains(w) {
+        } else if detail.contains(w) || keywords.contains(w) {
             20
         } else if w.chars().count() <= 6 && in_order(w, &label) {
             10
@@ -201,109 +220,243 @@ fn in_order(w: &str, text: &str) -> bool {
 impl State {
     /// Every command, as things stand: those that cannot run now with the reason.
     pub(crate) fn palette_commands(&self) -> Vec<Command> {
+        use crate::keybindings::Action;
         let mut out = Vec::new();
         let has = self.session.is_some();
         let no_series = || Some("open a series first".to_string());
         let need = |ok: bool, why: &str| (!ok).then(|| why.to_string());
-        let mut add = |cmd: Cmd, cat: &str, label: &str, keys: &'static str, disabled: Option<String>| {
-            out.push(Command { cmd, label: label.into(), category: cat.into(), keys, detail: String::new(), disabled });
-        };
+        macro_rules! add {
+            ($cmd:expr, $cat:expr, $label:expr, $keys:expr, $disabled:expr $(,)?) => {{
+                out.push(Command {
+                    cmd: $cmd,
+                    label: $label.into(),
+                    category: $cat.into(),
+                    keys: $keys,
+                    detail: String::new(),
+                    keywords: "",
+                    disabled: $disabled,
+                });
+                out.last_mut().unwrap()
+            }};
+        }
         let series = if has { None } else { no_series() };
         // what works on the series, off while the map is in a vector layer's CRS (the map's own commands stay)
         let blocked = self.series_blocked();
         let series_only = blocked.clone().or_else(|| series.clone());
         // File
-        add(Cmd::OpenFiles, "File", "Open file(s)...", "Ctrl+O", None);
-        add(Cmd::OpenFolder, "File", "Open folder...", "Ctrl+Shift+O", None);
-        add(Cmd::OpenUrl, "File", "Open URL (COG, S3, GCS)...", "Ctrl+U", None);
-        add(Cmd::Stac, "File", "Search STAC catalog...", "", None);
-        add(Cmd::Climate, "File", "Climate data...", "", None);
-        add(Cmd::WebLayer, "File", "Add web layer (WMS, WMTS, WFS, OGC API)...", "", None);
-        add(Cmd::OpenSeparate, "File", "Open files as separate layers...", "", None);
-        add(Cmd::OpenVector, "File", "Open vector file...", "", None);
+        add!(Cmd::OpenFiles, "File", "Open file(s)...", self.kb_label(Action::OpenFiles), None);
+        add!(Cmd::OpenFolder, "File", "Open folder...", self.kb_label(Action::OpenFolder), None);
+        add!(Cmd::OpenUrl, "File", "Open URL (COG, S3, GCS)...", self.kb_label(Action::OpenUrl), None);
+        add!(Cmd::Stac, "File", "Search STAC catalog...", self.kb_label(Action::OpenStac), None);
+        add!(Cmd::Climate, "File", "Climate data...", self.kb_label(Action::OpenClimate), None);
+        add!(
+            Cmd::WebLayer,
+            "File",
+            "Add web layer (WMS, WMTS, WFS, OGC API)...",
+            self.kb_label(Action::OpenWebLayer),
+            None,
+        );
+        add!(Cmd::OpenSeparate, "File", "Open files as separate layers...", String::new(), None);
+        add!(Cmd::OpenVector, "File", "Open vector file...", String::new(), None);
         // one command per recent file; the label is the key it is remembered by, so it names the folder too when
         // two files are called alike
         let recent = &self.settings.s.recent_files;
         for (e, label) in recent.iter().zip(crate::recent::recent_labels(recent)) {
             let gone = crate::recent::recent_missing(e).map(|p| format!("not found: {p}"));
-            add(Cmd::Recent(e.clone()), "File", &format!("Open recent: {label}"), "", gone);
+            add!(Cmd::Recent(e.clone()), "File", &format!("Open recent: {label}"), String::new(), gone);
         }
-        add(Cmd::ClearRecent, "File", "Clear recent files", "", need(!recent.is_empty(), "nothing opened yet"));
-        add(Cmd::Export(1), "File", "Export map as PNG...", "Ctrl+E", series.clone());
-        add(Cmd::Export(2), "File", "Export values as GeoTIFF...", "Ctrl+Shift+E", series_only.clone());
+        add!(
+            Cmd::ClearRecent,
+            "File",
+            "Clear recent files",
+            String::new(),
+            need(!recent.is_empty(), "nothing opened yet"),
+        );
+        add!(Cmd::Export(1), "File", "Export map as PNG...", self.kb_label(Action::ExportPng), series.clone());
+        add!(
+            Cmd::Export(2),
+            "File",
+            "Export values as GeoTIFF...",
+            self.kb_label(Action::ExportValues),
+            series_only.clone(),
+        );
         let geo = self.session.as_ref().is_some_and(|s| s.info.geo_transform.is_some());
-        add(
+        add!(
             Cmd::Export(3),
             "File",
             "Export rendered view as GeoTIFF...",
-            "Ctrl+Shift+V",
+            self.kb_label(Action::ExportRenderedView),
             need(geo, "a georeferenced series"),
         );
-        add(Cmd::Export(5), "File", "Export animation (GIF, MP4, WebM)...", "Ctrl+Shift+A", series_only.clone());
-        add(Cmd::NewProject, "File", "New project", "", None);
-        add(Cmd::OpenProject, "File", "Open project...", "", None);
-        add(Cmd::SaveProject, "File", "Save project", "Ctrl+S", None);
-        add(Cmd::SaveProjectAs, "File", "Save project as...", "", None);
+        add!(
+            Cmd::Export(5),
+            "File",
+            "Export animation (GIF, MP4, WebM)...",
+            self.kb_label(Action::ExportAnimation),
+            series_only.clone(),
+        );
+        add!(Cmd::NewProject, "File", "New project", self.kb_label(Action::NewProject), None);
+        add!(Cmd::OpenProject, "File", "Open project...", String::new(), None);
+        add!(Cmd::SaveProject, "File", "Save project", self.kb_label(Action::SaveProject), None);
+        add!(Cmd::SaveProjectAs, "File", "Save project as...", self.kb_label(Action::SaveProjectAs), None);
         let undo = self.can_undo().map(|w| format!("Undo {w}"));
         let redo = self.can_redo().map(|w| format!("Redo {w}"));
-        add(Cmd::Undo, "Edit", undo.as_deref().unwrap_or("Undo"), "Ctrl+Z", need(undo.is_some(), "nothing to undo"));
-        add(
+        add!(
+            Cmd::Undo,
+            "Edit",
+            undo.as_deref().unwrap_or("Undo"),
+            self.kb_label(Action::Undo),
+            need(undo.is_some(), "nothing to undo"),
+        );
+        add!(
             Cmd::Redo,
             "Edit",
             redo.as_deref().unwrap_or("Redo"),
-            "Ctrl+Shift+Z",
+            self.kb_label(Action::Redo),
             need(redo.is_some(), "nothing to redo"),
         );
-        add(Cmd::CloseActive, "File", "Close active layer", "", series.clone());
-        add(Cmd::CloseAll, "File", "Close all", "", need(!self.layers.is_empty(), "nothing is open"));
-        add(Cmd::Settings, "File", "Settings...", "Ctrl+,", None);
-        add(Cmd::Exit, "File", "Exit", "Alt+F4", None);
+        add!(Cmd::CloseActive, "File", "Close active layer", String::new(), series.clone());
+        add!(Cmd::CloseAll, "File", "Close all", String::new(), need(!self.layers.is_empty(), "nothing is open"));
+        add!(Cmd::Settings, "File", "Settings...", self.kb_label(Action::OpenSettings), None);
+        add!(Cmd::KeyBindings, "File", "Key bindings...", String::new(), None);
+        add!(Cmd::Exit, "File", "Exit", "Alt+F4".into(), None);
         // View
-        add(Cmd::Fit, "View", "Fit map to window", "F", series.clone());
-        add(Cmd::NewMapView, "View", "New map view", "Ctrl+T", series.clone());
-        add(Cmd::CloseMapView, "View", "Close map view", "Ctrl+W", need(!self.views.is_empty(), "no map view is open"));
-        add(Cmd::Swipe, "View", "Swipe on / off", "C", series.clone());
-        add(Cmd::Lens, "View", "Lens on / off", "L", series.clone());
-        add(Cmd::Minimap, "View", "Minimap on / off", "M", series.clone());
-        add(Cmd::GoTo, "View", "Go to coordinate...", "Ctrl+G", series.clone());
+        let has_any_layer = !self.layers.is_empty() || !self.vectors.is_empty();
+        let no_layer = need(has_any_layer, "no layer is open");
+        add!(Cmd::Fit, "View", "Fit map to window", self.kb_label(Action::FitMap), series.clone());
+        add!(Cmd::ZoomIn, "View", "Zoom in", self.kb_label(Action::ZoomIn), series.clone());
+        add!(Cmd::ZoomOut, "View", "Zoom out", self.kb_label(Action::ZoomOut), series.clone());
+        add!(
+            Cmd::ZoomNative,
+            "View",
+            "Zoom to 1:1 native resolution",
+            self.kb_label(Action::ZoomNative),
+            series.clone(),
+        )
+        .keywords = "100% pixel native";
+        add!(
+            Cmd::ZoomSelectedLayer,
+            "View",
+            "Zoom to selected / active layer",
+            self.kb_label(Action::ZoomToActiveLayer),
+            no_layer.clone(),
+        );
+        add!(
+            Cmd::ToggleZenMode,
+            "View",
+            "Toggle Zen mode (maximize map)",
+            self.kb_label(Action::ToggleZenMode),
+            None
+        )
+        .keywords = "zen focus hide panels maximize";
+        add!(
+            Cmd::ClearPins,
+            "View",
+            "Clear all pins",
+            self.kb_label(Action::ClearPins),
+            need(!self.series.pins.is_empty(), "there are no pins"),
+        );
+        add!(Cmd::NewMapView, "View", "New map view", self.kb_label(Action::NewMapView), series.clone());
+        add!(
+            Cmd::CloseMapView,
+            "View",
+            "Close map view",
+            self.kb_label(Action::CloseMapView),
+            need(!self.views.is_empty(), "no map view is open"),
+        );
+        add!(Cmd::Swipe, "View", "Swipe on / off", self.kb_label(Action::ToggleSwipe), series.clone());
+        add!(Cmd::Lens, "View", "Lens on / off", self.kb_label(Action::ToggleLens), series.clone());
+        add!(Cmd::Minimap, "View", "Minimap on / off", self.kb_label(Action::ToggleMinimap), series.clone());
+        add!(Cmd::GoTo, "View", "Go to coordinate...", self.kb_label(Action::GoToCoordinate), series.clone());
         for v in self.saved_views() {
-            add(Cmd::SavedView(v.name.clone()), "View", &format!("Saved view: {}", v.name), "", series.clone());
+            add!(
+                Cmd::SavedView(v.name.clone()),
+                "View",
+                &format!("Saved view: {}", v.name),
+                String::new(),
+                series.clone(),
+            );
         }
-        add(Cmd::Transect, "View", "Draw transect", "T", series_only.clone());
-        add(Cmd::Measure, "View", "Measure distance and area", "U", series.clone());
-        add(Cmd::LayerProperties, "Layers", "Layer properties", "", self.properties_blocked());
-        add(Cmd::ClearTransect, "View", "Clear transect", "", need(self.transect.on, "there is no transect"));
-        add(Cmd::RoiPolygon, "View", "Draw ROI polygon", "R", series_only.clone());
+        add!(Cmd::Transect, "View", "Draw transect", self.kb_label(Action::DrawTransect), series_only.clone());
+        add!(Cmd::Measure, "View", "Measure distance and area", self.kb_label(Action::MeasureTool), series.clone());
+        add!(Cmd::FocusLayers, "Layers", "Focus Layers panel", self.kb_label(Action::FocusLayers), None);
+        add!(
+            Cmd::SoloLayer,
+            "Layers",
+            "Solo selected / active layer",
+            self.kb_label(Action::SoloLayer),
+            no_layer.clone(),
+        )
+        .keywords = "isolate";
+        add!(Cmd::MoveLayerUp, "Layers", "Move layer up", self.kb_label(Action::MoveLayerUp), no_layer.clone())
+            .keywords = "reorder";
+        add!(Cmd::MoveLayerDown, "Layers", "Move layer down", self.kb_label(Action::MoveLayerDown), no_layer)
+            .keywords = "reorder";
+        add!(
+            Cmd::LayerProperties,
+            "Layers",
+            "Layer properties",
+            self.kb_label(Action::LayerProperties),
+            self.properties_blocked(),
+        );
+        add!(
+            Cmd::ClearTransect,
+            "View",
+            "Clear transect",
+            String::new(),
+            need(self.transect.on, "there is no transect"),
+        );
+        add!(Cmd::RoiPolygon, "View", "Draw ROI polygon", self.kb_label(Action::DrawRoi), series_only.clone());
         let roi = need(self.series.roi_rect.is_some(), "there is no ROI");
-        add(Cmd::EditRoi, "View", "Edit ROI vertices", "Shift+R", roi.clone());
-        add(Cmd::SaveRoi, "View", "Save ROI as vector...", "GeoPackage GeoJSON", roi.clone());
-        add(Cmd::ClearRoi, "View", "Clear ROI", "", roi);
-        add(Cmd::Analysis, "View", "Analysis panel", "", series_only.clone());
-        add(Cmd::Embeddings, "View", "Embeddings panel", "", None);
-        add(Cmd::Interpretation, "View", "Interpretation panel", "", None);
-        add(
+        add!(Cmd::EditRoi, "View", "Edit ROI vertices", self.kb_label(Action::EditRoi), roi.clone());
+        add!(Cmd::SaveRoi, "View", "Save ROI as vector...", String::new(), roi.clone()).keywords = "GeoPackage GeoJSON";
+        add!(Cmd::ClearRoi, "View", "Clear ROI", String::new(), roi);
+        add!(Cmd::Analysis, "View", "Analysis panel", String::new(), series_only.clone());
+        add!(Cmd::Embeddings, "View", "Embeddings panel", String::new(), None);
+        add!(Cmd::Interpretation, "View", "Interpretation panel", String::new(), None);
+        add!(
             Cmd::AttributeTable,
             "View",
             "Attribute table",
-            "",
+            String::new(),
             need(!self.vectors.is_empty(), "no vector layer is open"),
         );
-        add(
+        add!(
             Cmd::SelectByExpression,
             "View",
             "Select by expression...",
-            "",
+            String::new(),
             need(!self.vectors.is_empty(), "open a vector layer first"),
         );
-        add(Cmd::Exports, "View", "Exports", "Ctrl+J", None);
-        add(Cmd::Performance, "View", "Performance panel", "", None);
-        add(Cmd::ResetLayout, "View", "Reset layout", "Ctrl+Shift+R", None);
-        add(Cmd::Satellite, "View", "Satellite basemap on / off", "S", series.clone());
+        add!(Cmd::Exports, "View", "Exports", self.kb_label(Action::ToggleExports), None);
+        add!(Cmd::Performance, "View", "Performance panel", String::new(), None);
+        add!(Cmd::ResetLayout, "View", "Reset layout", self.kb_label(Action::ResetLayout), None);
+        add!(
+            Cmd::Satellite,
+            "View",
+            "Satellite basemap on / off",
+            self.kb_label(Action::ToggleSatellite),
+            series.clone(),
+        );
         let dates = self.session.as_ref().is_some_and(|s| s.info.t() > 1);
         let no_dates = need(dates, "the active layer has a single date");
-        add(Cmd::Play, "Time", "Play / pause", "P", no_dates.clone());
-        add(Cmd::FirstDate, "Time", "First date", "Home", no_dates.clone());
-        add(Cmd::LastDate, "Time", "Last date", "End", no_dates);
+        add!(Cmd::Play, "Time", "Play / pause", self.kb_label(Action::PlayPause), no_dates.clone());
+        add!(
+            Cmd::PrevDateBig,
+            "Time",
+            "Jump back ~1 year / 10 dates",
+            self.kb_label(Action::PrevDateBig),
+            no_dates.clone(),
+        );
+        add!(
+            Cmd::NextDateBig,
+            "Time",
+            "Jump forward ~1 year / 10 dates",
+            self.kb_label(Action::NextDateBig),
+            no_dates.clone(),
+        );
+        add!(Cmd::FirstDate, "Time", "First date", self.kb_label(Action::FirstDate), no_dates.clone());
+        add!(Cmd::LastDate, "Time", "Last date", self.kb_label(Action::LastDate), no_dates);
         // Tools
         let info = self.session.as_ref().filter(|_| blocked.is_none()).map(|s| s.info.clone());
         for t in &janus_zeit::manifest().tools {
@@ -316,8 +469,9 @@ impl State {
                 cmd: Cmd::Tool(t.id.clone()),
                 label: format!("{}...", t.name),
                 category: format!("Tools > {}", t.category),
-                keys: "",
+                keys: String::new(),
                 detail: t.description.clone(),
+                keywords: "",
                 disabled: None,
             };
             // its window opens anyway: the reason shows there
@@ -327,22 +481,53 @@ impl State {
             };
             out.push(c);
         }
-        let mut add = |cmd: Cmd, cat: &str, label: &str, keys: &'static str, disabled: Option<String>| {
-            out.push(Command { cmd, label: label.into(), category: cat.into(), keys, detail: String::new(), disabled });
-        };
-        add(Cmd::Calculator, "Tools", "Raster calculator...", "", blocked.clone());
+        let mut add =
+            |cmd: Cmd, cat: &str, label: &str, keys: String, keywords: &'static str, disabled: Option<String>| {
+                out.push(Command {
+                    cmd,
+                    label: label.into(),
+                    category: cat.into(),
+                    keys,
+                    detail: String::new(),
+                    keywords,
+                    disabled,
+                });
+            };
+        add(
+            Cmd::Calculator,
+            "Tools",
+            "Raster calculator...",
+            self.kb_label(Action::OpenCalculator),
+            "",
+            blocked.clone(),
+        );
         // Janus' own preparations, in Tools > Data preparation as Zeit's
         let prep = format!("Tools > {}", janus_zeit::DATA_PREPARATION);
-        add(Cmd::Regularize, &prep, "Regularize series...", "", blocked.clone());
-        add(Cmd::Speckle, &prep, "Speckle filter...", "radar Sentinel-1 Lee Quegan", blocked.clone());
-        add(Cmd::Harmonize, &prep, "Harmonize sensors...", "Landsat Sentinel-2 HLS bandpass", blocked.clone());
-        add(Cmd::Warp, &prep, "Reproject, resample, clip...", "", blocked.clone());
-        add(Cmd::BuildSeries, "File", "Build series...", "", None);
-        add(Cmd::BuildVrt, "File", "Build VRT...", "mosaic stack gdalbuildvrt", None);
+        add(Cmd::Regularize, &prep, "Regularize series...", self.kb_label(Action::Regularize), "", blocked.clone());
+        add(
+            Cmd::Speckle,
+            &prep,
+            "Speckle filter...",
+            self.kb_label(Action::Speckle),
+            "radar Sentinel-1 Lee Quegan",
+            blocked.clone(),
+        );
+        add(
+            Cmd::Harmonize,
+            &prep,
+            "Harmonize sensors...",
+            self.kb_label(Action::Harmonize),
+            "Landsat Sentinel-2 HLS bandpass",
+            blocked.clone(),
+        );
+        add(Cmd::Warp, &prep, "Reproject, resample, clip...", self.kb_label(Action::Warp), "", blocked.clone());
+        add(Cmd::BuildSeries, "File", "Build series...", self.kb_label(Action::BuildSeries), "", None);
+        add(Cmd::BuildVrt, "File", "Build VRT...", self.kb_label(Action::BuildVrt), "mosaic stack gdalbuildvrt", None);
         add(
             Cmd::SaveSeries,
             "File",
             "Save series as...",
+            String::new(),
             "",
             blocked.clone().or_else(|| need(self.session.is_some(), "no series open")),
         );
@@ -350,13 +535,23 @@ impl State {
             Cmd::DeepLearning,
             &format!("Tools > {}", janus_zeit::CLASSIFICATION),
             "Classification (Random Forest, TempCNN, L-TAE, Presto, U-TAE)...",
+            self.kb_label(Action::DeepLearning),
             "",
             blocked.clone(),
+        );
+        add(
+            Cmd::FieldDelineation,
+            "Tools",
+            "Field delineation (parcels)...",
+            self.kb_label(Action::FieldDelineation),
+            "parcels boundaries SAM",
+            None,
         );
         add(
             Cmd::TimeSeriesAnalysis,
             "Tools",
             "Time series analysis (FORCE)...",
+            self.kb_label(Action::ForceTsa),
             "TSA chain interpolate standardize temporal metrics fold trend CAT polar phenology clear-sky",
             blocked.clone(),
         );
@@ -364,35 +559,36 @@ impl State {
             Cmd::AnalysisReadyData,
             "Tools",
             "Analysis-ready data (FORCE)...",
+            self.kb_label(Action::ForceArd),
             "ARD level 2 chain NBAR BRDF spectral adjustment harmonize Sentinel-2A tasseled cap ImproPhe",
             None,
         );
-        add(Cmd::Tasks, "Tools", "Tasks", "", None);
-        add(Cmd::History, "Tools", "Python history...", "", None);
-        add(Cmd::Log, "Tools", "Log", "", need(!self.zeit.jobs.is_empty(), "no task has run yet"));
+        add(Cmd::Tasks, "Tools", "Tasks", String::new(), "", None);
+        add(Cmd::History, "Tools", "Python history...", String::new(), "", None);
+        add(Cmd::Log, "Tools", "Log", String::new(), "", need(!self.zeit.jobs.is_empty(), "no task has run yet"));
         // Validation
         let project = self.validation_project_open();
         let no_project = need(project, "no validation project is open");
-        add(Cmd::NewDesign, VALIDATION, "New sampling design...", "", None);
-        add(Cmd::OpenValidation, VALIDATION, "Open validation project...", "", None);
-        add(Cmd::CloseValidation, VALIDATION, "Close validation project", "", no_project.clone());
-        add(Cmd::ValidationPanel, VALIDATION, "Validation panel", "", None);
-        add(Cmd::InterpretSample, VALIDATION, "Interpret the sample", "", no_project.clone());
-        add(Cmd::Chips, VALIDATION, "Chips", "", None);
-        add(Cmd::InterpretationLayout, VALIDATION, "Interpretation layout", "", None);
-        add(Cmd::Accuracy, VALIDATION, "Accuracy and areas", "", no_project);
-        add(Cmd::Applicability, VALIDATION, "Area of applicability (AOA)...", "", None);
+        add(Cmd::NewDesign, VALIDATION, "New sampling design...", self.kb_label(Action::SamplingDesign), "", None);
+        add(Cmd::OpenValidation, VALIDATION, "Open validation project...", String::new(), "", None);
+        add(Cmd::CloseValidation, VALIDATION, "Close validation project", String::new(), "", no_project.clone());
+        add(Cmd::ValidationPanel, VALIDATION, "Validation panel", String::new(), "", None);
+        add(Cmd::InterpretSample, VALIDATION, "Interpret the sample", String::new(), "", no_project.clone());
+        add(Cmd::Chips, VALIDATION, "Chips", self.kb_label(Action::InterpToggleChips), "", None);
+        add(Cmd::InterpretationLayout, VALIDATION, "Interpretation layout", String::new(), "", None);
+        add(Cmd::Accuracy, VALIDATION, "Accuracy and areas", String::new(), "", no_project);
+        add(Cmd::Applicability, VALIDATION, "Area of applicability (AOA)...", String::new(), "", None);
         // Help
-        add(Cmd::Help, "Help", "Shortcuts and usage", "", None);
-        add(Cmd::Updates, "Help", "Check for updates...", "", None);
-        add(Cmd::About, "Help", "About Janus", "", None);
+        add(Cmd::Help, "Help", "Shortcuts and usage", self.kb_label(Action::ShowHelp), "", None);
+        add(Cmd::Updates, "Help", "Check for updates...", self.kb_label(Action::CheckUpdates), "", None);
+        add(Cmd::About, "Help", "About Janus", self.kb_label(Action::ShowAbout), "", None);
         // the Layers panel: the active layer's blend mode, its style, the selection grouped
         if let Some(l) = self.layers.get(self.active).filter(|l| has && !l.canvas) {
             for b in janus_gpu::Blend::ALL {
                 let why = (l.blend == b).then(|| "it is the active layer's".to_string());
-                add(Cmd::Blend(b), "Layers", &format!("Blend: {}", b.name()), "", why);
+                add(Cmd::Blend(b), "Layers", &format!("Blend: {}", b.name()), String::new(), "", why);
             }
-            add(Cmd::CopyStyle, "Layers", "Copy style of the active layer", "", None);
+            add(Cmd::CopyStyle, "Layers", "Copy style of the active layer", self.kb_label(Action::CopyStyle), "", None);
         }
         let n = self.contents.selected.len();
         let clip = self.contents.style_clip.is_some();
@@ -400,6 +596,7 @@ impl State {
             Cmd::PasteStyle,
             "Layers",
             "Paste style on the selected layers",
+            self.kb_label(Action::PasteStyle),
             "",
             need(clip && n > 0, if clip { "select layers on the Layers panel" } else { "copy a layer's style first" }),
         );
@@ -407,15 +604,23 @@ impl State {
             Cmd::GroupSelected,
             "Layers",
             "Group the selected layers",
+            String::new(),
             "",
             need(n > 0, "select layers on the Layers panel"),
         );
         // the active layer's display
-        add(Cmd::StretchVisible, "Display", "Stretch to visible area", "", series_only.clone());
+        add(
+            Cmd::StretchVisible,
+            "Display",
+            "Stretch to visible area",
+            self.kb_label(Action::StretchVisible),
+            "",
+            series_only.clone(),
+        );
         if let Some(info) = &info {
             for m in MODE_ORDER {
                 let why = need(self.mode_available(m), "not for this layer (classes, a stack or one date)");
-                add(Cmd::Mode(m), "Display", mode_name_of(m, info), "", why);
+                add(Cmd::Mode(m), "Display", mode_name_of(m, info), String::new(), "", why);
             }
             // the indices it has the bands for
             if info.bands_per_date > 1 || info.spectral {
@@ -425,8 +630,9 @@ impl State {
                         cmd: Cmd::Index(ix.name.clone()),
                         label: ix.title(),
                         category: "Index".into(),
-                        keys: "",
+                        keys: String::new(),
                         detail: format!("{} {}", ix.formula, ix.domain),
+                        keywords: "",
                         disabled: None,
                     });
                 }
@@ -438,16 +644,18 @@ impl State {
                 cmd: Cmd::Layer(i),
                 label: format!("Make active: {}", l.name),
                 category: "Layers".into(),
-                keys: "",
+                keys: String::new(),
                 detail: String::new(),
+                keywords: "",
                 disabled: (i == self.active).then(|| "it is the active layer".to_string()),
             });
             out.push(Command {
                 cmd: Cmd::ZoomLayer(i),
                 label: format!("Zoom to: {}", l.name),
                 category: "Layers".into(),
-                keys: "",
+                keys: String::new(),
                 detail: String::new(),
+                keywords: "",
                 disabled: None,
             });
         }
@@ -507,7 +715,11 @@ impl State {
             .into_iter()
             .enumerate()
             .filter_map(|(i, c)| {
-                let s = if query.trim().is_empty() { 0 } else { score(query, &c.label, &c.category, &c.detail)? };
+                let s = if query.trim().is_empty() {
+                    0
+                } else {
+                    score(query, &c.label, &c.category, &c.detail, c.keywords)?
+                };
                 Some((s, rank(&c), i, c))
             })
             .collect();
@@ -529,8 +741,9 @@ impl State {
                     cmd: Cmd::Feature(id, i),
                     label: format!("Go to feature: {label}"),
                     category: layer,
-                    keys: "",
+                    keys: String::new(),
                     detail: "a feature found by its label's text".into(),
+                    keywords: "",
                     disabled: None,
                 },
             ));
@@ -624,7 +837,7 @@ impl State {
                                             let keys = if c.keys.is_empty() {
                                                 0.0
                                             } else {
-                                                crate::fit::text_width(ui, c.keys, egui::TextStyle::Monospace) + gap
+                                                crate::fit::text_width(ui, &c.keys, egui::TextStyle::Monospace) + gap
                                             };
                                             let right = crate::fit::text_width(ui, &c.category, egui::TextStyle::Small)
                                                 + keys
@@ -643,7 +856,7 @@ impl State {
                                             );
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                 if !c.keys.is_empty() {
-                                                    ui.label(RichText::new(c.keys).monospace().weak());
+                                                    ui.label(RichText::new(&c.keys).monospace().weak());
                                                 }
                                                 ui.label(RichText::new(&c.category).small().weak());
                                             });
@@ -741,8 +954,25 @@ impl State {
             Cmd::Undo => self.undo(ctx),
             Cmd::Redo => self.redo(ctx),
             Cmd::Settings => self.settings.show = true,
+            Cmd::KeyBindings => self.settings.open_keybindings(),
             Cmd::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Cmd::Fit => self.map.fit(),
+            Cmd::ZoomIn => self.zoom_map_by(1.4, ctx),
+            Cmd::ZoomOut => self.zoom_map_by(1.0 / 1.4, ctx),
+            Cmd::ZoomNative => self.zoom_map_native(ctx),
+            Cmd::ZoomSelectedLayer => self.zoom_to_selected_layer(ctx),
+            Cmd::ToggleZenMode => ask.toggle_zen_mode = true,
+            Cmd::ClearPins => self.clear_pins(),
+            Cmd::PrevDateBig => self.step_date_big(-1),
+            Cmd::NextDateBig => self.step_date_big(1),
+            Cmd::FocusLayers => {
+                self.contents.focused = true;
+                ask.focus_layers = true;
+            }
+            Cmd::SoloLayer => self.solo_layer(),
+            Cmd::MoveLayerUp => self.move_selected_layer(-1),
+            Cmd::MoveLayerDown => self.move_selected_layer(1),
+            Cmd::FieldDelineation => self.fields.show = true,
             Cmd::NewMapView => self.new_map_view(),
             Cmd::CloseMapView => {
                 if let Some(v) = self.views.last() {
@@ -758,7 +988,7 @@ impl State {
             Cmd::StretchVisible => {
                 self.stretch_to_visible();
             }
-            Cmd::LayerProperties => self.open_properties_active(ctx),
+            Cmd::LayerProperties => self.open_selected_properties(ctx),
             Cmd::ClearTransect => self.clear_transect(),
             Cmd::RoiPolygon => {
                 if !self.series.poly.on {
@@ -911,16 +1141,27 @@ mod tests {
 
     #[test]
     fn matches_rank_names_first() {
-        let png = score("export png", "Export map as PNG...", "File", "").unwrap();
-        let tif = score("export", "Export values as GeoTIFF...", "File", "");
+        let png = score("export png", "Export map as PNG...", "File", "", "").unwrap();
+        let tif = score("export", "Export values as GeoTIFF...", "File", "", "");
         assert!(png > 0 && tif.is_some());
-        assert!(score("export png", "Export values as GeoTIFF...", "File", "").is_none());
+        assert!(score("export png", "Export values as GeoTIFF...", "File", "", "").is_none());
         // a word's start beats its middle; the name beats the category and the description
-        assert!(score("map", "Map as PNG", "", "").unwrap() > score("map", "Fit map", "", "").unwrap());
-        assert!(score("map", "Fit map", "", "").unwrap() > score("map", "Swipe", "", "a map").unwrap());
-        assert!(score("tools", "BFAST...", "Tools > Temporal dynamics", "").is_some());
+        assert!(score("map", "Map as PNG", "", "", "").unwrap() > score("map", "Fit map", "", "", "").unwrap());
+        assert!(score("map", "Fit map", "", "", "").unwrap() > score("map", "Swipe", "", "a map", "").unwrap());
+        assert!(score("tools", "BFAST...", "Tools > Temporal dynamics", "", "").is_some());
         // letters in order for a short word
-        assert!(score("bfm", "BFAST Monitor...", "", "").is_some());
-        assert!(score("xyz", "BFAST Monitor...", "", "").is_none());
+        assert!(score("bfm", "BFAST Monitor...", "", "", "").is_some());
+        assert!(score("xyz", "BFAST Monitor...", "", "", "").is_none());
+    }
+
+    #[test]
+    fn matches_keywords() {
+        assert!(score("GeoPackage", "Save ROI as vector...", "View", "", "GeoPackage GeoJSON").is_some());
+        assert!(
+            score("Lee", "Speckle filter...", "Tools > Data preparation", "", "radar Sentinel-1 Lee Quegan").is_some()
+        );
+        assert!(score("TSA", "Time series analysis (FORCE)...", "Tools", "", "TSA chain interpolate").is_some());
+        assert!(score("NBAR", "Analysis-ready data (FORCE)...", "Tools", "", "ARD level 2 chain NBAR BRDF").is_some());
+        assert!(score("unmatched", "Save ROI as vector...", "View", "", "GeoPackage GeoJSON").is_none());
     }
 }

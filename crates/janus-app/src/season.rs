@@ -171,6 +171,27 @@ impl Display {
     }
 }
 
+/// Computes the target date index for a big step (~1 year for sub-annual date series, else ±10 scenes).
+fn big_step_target(times: &[f64], time_is_date: bool, spectral: bool, cur: usize, dir: i64) -> usize {
+    let n = times.len();
+    if n <= 1 || dir == 0 {
+        return cur.min(n.saturating_sub(1));
+    }
+    if time_is_date && !spectral {
+        let span_days = (times[n - 1] - times[0]).abs() / 86_400.0;
+        let avg_step_days = span_days / (n - 1) as f64;
+        if span_days > 365.0 && avg_step_days < 180.0 {
+            let target = times[cur] + (dir.signum() as f64) * 365.25 * 86_400.0;
+            let range: Box<dyn Iterator<Item = usize>> =
+                if dir > 0 { Box::new((cur + 1)..n) } else { Box::new(0..cur) };
+            return range
+                .min_by(|&a, &b| (times[a] - target).abs().total_cmp(&(times[b] - target).abs()))
+                .unwrap_or(cur);
+        }
+    }
+    if dir < 0 { cur.saturating_sub(10) } else { (cur + 10).min(n - 1) }
+}
+
 impl State {
     /// The date before or after the shown one (the arrows, playback): in the season, wrapping around the series.
     pub fn step_date(&mut self, dir: i64) {
@@ -178,6 +199,14 @@ impl State {
         let n = s.info.t() as i64;
         let t = self.display.step_date(&s.info, self.display.t, dir);
         self.set_date(((t % n + n) % n) as usize);
+    }
+
+    /// Jumps ~1 year forward/back for multi-year sub-annual series, or ±10 dates otherwise (clamped at ends).
+    pub(crate) fn step_date_big(&mut self, dir: i64) {
+        let Some(s) = &self.session else { return };
+        let times: Vec<f64> = s.info.layers.iter().map(|l| l.time).collect();
+        let target = big_step_target(&times, s.info.time_is_date, s.info.spectral, self.display.t, dir);
+        self.set_date(target);
     }
 
     /// The season's dates on the GPU: the others' times NaN, the statistics computed again with them.
@@ -426,5 +455,27 @@ mod tests {
         d.window = 2;
         assert_eq!(d.temporal_window(&info, 13), (0, 35));
         assert_eq!(d.step_date(&info, 35, 1), 36); // unwrapped without a season
+    }
+
+    #[test]
+    fn big_step_target_monthly_and_fallback() {
+        let info = monthly();
+        let times: Vec<f64> = info.layers.iter().map(|l| l.time).collect();
+        // Multi-year monthly series jumps ~12 months (~1 year), clamped at ends.
+        assert_eq!(big_step_target(&times, true, false, 0, 1), 12);
+        assert_eq!(big_step_target(&times, true, false, 12, 1), 24);
+        assert_eq!(big_step_target(&times, true, false, 28, 1), 35);
+        assert_eq!(big_step_target(&times, true, false, 35, 1), 35);
+        assert_eq!(big_step_target(&times, true, false, 24, -1), 12);
+        assert_eq!(big_step_target(&times, true, false, 5, -1), 0);
+        assert_eq!(big_step_target(&times, true, false, 0, -1), 0);
+        // Non-date / spectral / stack series falls back to ±10 dates, clamped at ends.
+        let stack: Vec<f64> = (0..25).map(|i| i as f64).collect();
+        assert_eq!(big_step_target(&stack, false, false, 2, 1), 12);
+        assert_eq!(big_step_target(&stack, false, false, 20, 1), 24);
+        assert_eq!(big_step_target(&stack, false, false, 12, -1), 2);
+        assert_eq!(big_step_target(&stack, false, false, 4, -1), 0);
+        assert_eq!(big_step_target(&times, true, true, 0, 1), 10);
+        assert_eq!(big_step_target(&times, true, true, 20, -1), 10);
     }
 }

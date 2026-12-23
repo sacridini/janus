@@ -189,15 +189,15 @@ impl State {
         if self.measure.on && (self.transect_draft.mode || self.series.poly.on || self.roi_edit.on) {
             self.set_measure(false);
         }
-        let (u, enter, back, esc) = ctx.input(|i| {
+        let toggle = self.kb_consume(ctx, crate::keybindings::Action::MeasureTool);
+        let (enter, back, esc) = ctx.input(|i| {
             (
-                i.key_pressed(Key::U) && i.modifiers.is_none(),
                 i.key_pressed(Key::Enter),
                 i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete),
                 i.key_pressed(Key::Escape),
             )
         });
-        if u {
+        if toggle {
             let on = !self.measure.on;
             self.set_measure(on);
         } else if esc && self.measure.on {
@@ -316,15 +316,20 @@ impl State {
         if d.on
             && let Some(h) = hover
         {
-            let hint = if d.vertices.is_empty() || d.done {
-                "click: first point (drag pans); Esc or U: leave"
+            let hint: String = if d.vertices.is_empty() || d.done {
+                let m_key = self.kb_label(crate::keybindings::Action::MeasureTool);
+                if m_key.is_empty() {
+                    "click: first point (drag pans); Esc: leave".to_string()
+                } else {
+                    format!("click: first point (drag pans); Esc or {m_key}: leave")
+                }
             } else {
-                "click: next point; double click / Enter: done; Backspace: undo; Esc: leave"
+                "click: next point; double click / Enter: done; Backspace: undo; Esc: leave".to_string()
             };
             let p = h + vec2(16.0, 14.0);
             let font = body_font(painter);
-            painter.text(p + vec2(1.0, 1.0), Align2::LEFT_TOP, hint, font.clone(), dark);
-            painter.text(p, Align2::LEFT_TOP, hint, font, COLOR);
+            painter.text(p + vec2(1.0, 1.0), Align2::LEFT_TOP, &hint, font.clone(), dark);
+            painter.text(p, Align2::LEFT_TOP, &hint, font, COLOR);
         }
     }
 

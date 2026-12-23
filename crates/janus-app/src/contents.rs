@@ -22,6 +22,13 @@ pub(crate) enum Sel {
     Result(u32),
 }
 
+/// Saved visibility snapshot used to restore layers after exiting solo mode.
+pub(crate) struct SoloSnapshot {
+    series: Vec<(u64, bool)>,
+    vectors: Vec<(u32, bool)>,
+    results: Vec<(u32, bool)>,
+}
+
 /// The panel's own state: the filter, the rows unfolded, the rows selected.
 #[derive(Default)]
 pub struct ContentsUi {
@@ -53,6 +60,8 @@ pub struct ContentsUi {
     scroll_step: bool,
     /// the row the up and down keys moved to: scrolled to when drawn
     scroll_to: Option<Sel>,
+    /// Previous layer visibility state saved before soloing.
+    pub(crate) solo_restore: Option<SoloSnapshot>,
 }
 
 /// The row next to `cur` in the list (`dir` 1: below, -1: above), none past an end; with `cur` not on the list, the
@@ -74,16 +83,6 @@ fn unfolded_at_first(info: &janus_cube::CubeInfo) -> bool {
 /// The id of the last active row drawn in Layers (the self-test gives it the focus).
 pub(crate) fn active_row_id(ctx: &egui::Context) -> Option<egui::Id> {
     ctx.data(|d| d.get_temp(egui::Id::new("active row id")))
-}
-
-/// Whether Tab (with `m`) was pressed, taken from egui too: it would give the focus to a button, and the window's keys
-/// would stop there.
-pub(crate) fn take_tab(ctx: &egui::Context, m: egui::Modifiers) -> bool {
-    let pressed = ctx.input_mut(|i| i.consume_key(m, egui::Key::Tab));
-    if pressed {
-        ctx.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
-    }
-    pressed
 }
 
 impl ContentsUi {
@@ -523,6 +522,208 @@ const EXPORTS: [(&str, usize); 4] = [
 ];
 
 impl State {
+    /// Returns the single selected layer, or the active series when nothing is selected.
+    fn single_or_active_sel(&self) -> Option<Sel> {
+        if self.contents.selected.len() == 1 {
+            return self.contents.selected.iter().copied().next();
+        }
+        if !self.contents.selected.is_empty() {
+            return None;
+        }
+        let l = self.layers.get(self.active)?;
+        if l.canvas {
+            return None;
+        }
+        self.layer_session(self.active).map(|s| Sel::Series(s.info.id))
+    }
+
+    /// Toggles solo visibility on the selected layer(s) (or the active series), restoring previous visibility on repeat.
+    pub(crate) fn solo_layer(&mut self) {
+        let targets: HashSet<Sel> = if !self.contents.selected.is_empty() {
+            self.contents.selected.iter().copied().collect()
+        } else if let Some(l) = self.layers.get(self.active)
+            && !l.canvas
+            && let Some(s) = self.layer_session(self.active)
+        {
+            HashSet::from([Sel::Series(s.info.id)])
+        } else {
+            return;
+        };
+        let mut all_targets_vis = true;
+        let mut all_others_hid = true;
+        for (i, l) in self.layers.iter().enumerate() {
+            if l.canvas {
+                continue;
+            }
+            let Some(s) = self.layer_session(i) else { continue };
+            if targets.contains(&Sel::Series(s.info.id)) {
+                all_targets_vis &= l.visible;
+            } else {
+                all_others_hid &= !l.visible;
+            }
+        }
+        for v in &self.vectors {
+            if targets.contains(&Sel::Vector(v.id)) {
+                all_targets_vis &= v.visible;
+            } else {
+                all_others_hid &= !v.visible;
+            }
+        }
+        for r in &self.zeit.results {
+            if targets.contains(&Sel::Result(r.id)) {
+                all_targets_vis &= r.visible;
+            } else {
+                all_others_hid &= !r.visible;
+            }
+        }
+        if all_targets_vis && all_others_hid {
+            if let Some(snap) = self.contents.solo_restore.take() {
+                for i in 0..self.layers.len() {
+                    if self.layers[i].canvas {
+                        continue;
+                    }
+                    let Some(id) = self.layer_session(i).map(|s| s.info.id) else { continue };
+                    if let Some(&(_, vis)) = snap.series.iter().find(|&&(sid, _)| sid == id) {
+                        self.layers[i].visible = vis;
+                    }
+                }
+                for v in &mut self.vectors {
+                    if let Some(&(_, vis)) = snap.vectors.iter().find(|&&(vid, _)| vid == v.id) {
+                        v.visible = vis;
+                    }
+                }
+                for r in &mut self.zeit.results {
+                    if let Some(&(_, vis)) = snap.results.iter().find(|&&(rid, _)| rid == r.id) {
+                        r.visible = vis;
+                    }
+                }
+            } else {
+                for l in &mut self.layers {
+                    if !l.canvas {
+                        l.visible = true;
+                    }
+                }
+                for v in &mut self.vectors {
+                    v.visible = true;
+                }
+                for r in &mut self.zeit.results {
+                    r.visible = true;
+                }
+            }
+        } else {
+            let mut series = Vec::new();
+            for i in 0..self.layers.len() {
+                if self.layers[i].canvas {
+                    continue;
+                }
+                let Some(id) = self.layer_session(i).map(|s| s.info.id) else { continue };
+                series.push((id, self.layers[i].visible));
+                self.layers[i].visible = targets.contains(&Sel::Series(id));
+            }
+            let mut vectors = Vec::new();
+            for v in &mut self.vectors {
+                vectors.push((v.id, v.visible));
+                v.visible = targets.contains(&Sel::Vector(v.id));
+            }
+            let mut results = Vec::new();
+            for r in &mut self.zeit.results {
+                results.push((r.id, r.visible));
+                r.visible = targets.contains(&Sel::Result(r.id));
+            }
+            self.contents.solo_restore = Some(SoloSnapshot { series, vectors, results });
+        }
+        self.map.dirty = true;
+    }
+
+    /// Moves the single selected layer (or active series) visually up (`dir < 0`) or down (`dir > 0`) in the stack.
+    pub(crate) fn move_selected_layer(&mut self, dir: i64) {
+        let Some(target) = self.single_or_active_sel() else { return };
+        let o = self.draw_order();
+        let Some(from) = o.iter().position(|&it| self.sel_of(it) == Some(target)) else { return };
+        // `draw_order()` is bottom-to-top, so visually UP (`dir < 0`) moves toward higher indices.
+        let to = if dir < 0 {
+            if from + 1 >= o.len() {
+                return;
+            }
+            from + 1
+        } else if dir > 0 {
+            let Some(prev) = from.checked_sub(1) else { return };
+            prev
+        } else {
+            return;
+        };
+        if matches!(o[to], Item::Series(i) if self.layers[i].canvas) {
+            return;
+        }
+        self.move_in_order(from, to);
+        self.map.dirty = true;
+    }
+
+    /// Opens the Properties dialog for the single selected layer, or the active series as a fallback.
+    pub(crate) fn open_selected_properties(&mut self, ctx: &egui::Context) {
+        match self.single_or_active_sel() {
+            Some(Sel::Series(id)) => {
+                if let Some(i) =
+                    (0..self.layers.len()).find(|&i| self.layer_session(i).is_some_and(|s| s.info.id == id))
+                {
+                    self.open_properties_series(i, ctx);
+                }
+            }
+            Some(Sel::Vector(id)) => {
+                if let Some(i) = self.vectors.iter().position(|v| v.id == id) {
+                    self.open_properties_vector(i, ctx);
+                }
+            }
+            Some(Sel::Result(id)) => {
+                if let Some(k) = self.zeit.results.iter().position(|r| r.id == id) {
+                    self.open_properties_result(k, ctx);
+                }
+            }
+            None if self.session.is_some() => self.open_properties_active(ctx),
+            None => {}
+        }
+    }
+
+    /// Zooms the map to the selected vector or series layer, or fits the active map.
+    pub(crate) fn zoom_to_selected_layer(&mut self, ctx: &egui::Context) {
+        let sel = self.contents.selected.iter().copied().next().or_else(|| self.single_or_active_sel());
+        match sel {
+            Some(Sel::Vector(id)) => {
+                if let Some(i) = self.vectors.iter().position(|v| v.id == id) {
+                    self.zoom_to_vector(i);
+                }
+            }
+            Some(Sel::Series(id)) => {
+                if let Some(i) =
+                    (0..self.layers.len()).find(|&i| self.layer_session(i).is_some_and(|s| s.info.id == id))
+                {
+                    if i != self.active {
+                        self.set_active(i, ctx);
+                    }
+                    self.map.fit();
+                }
+            }
+            _ if self.session.is_some() => self.map.fit(),
+            _ => {}
+        }
+    }
+
+    /// Copies the style of the single selected layer (or active series) to the style clipboard.
+    pub(crate) fn copy_selected_style(&mut self) {
+        if let Some(sel) = self.single_or_active_sel() {
+            self.contents.style_clip = self.style_of(sel);
+        }
+    }
+
+    /// Pastes the copied style onto the selected layer(s), or onto the active series when nothing is selected.
+    pub(crate) fn paste_selected_style(&mut self) {
+        let Some(st) = self.contents.style_clip.clone() else { return };
+        let target = self.contents.selected.iter().copied().next().or_else(|| self.single_or_active_sel());
+        if let Some(sel) = target {
+            self.paste_style(sel, &st);
+        }
+    }
+
     /// The Layers tab.
     pub(crate) fn contents_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -533,13 +734,53 @@ impl State {
             + self.vectors.len()
             + self.zeit.results.len()
             + self.web.maps.len();
+        let remove_all = self.kb_all(crate::keybindings::Action::RemoveLayer);
+        let remove_hint =
+            if remove_all.is_empty() { String::new() } else { format!(" {remove_all} closes the ones selected.") };
         // the list: series and vector layers in one drawing order, the basemap under them all
-        list_header(ui, "Layers", &total.to_string()).on_hover_text(
-            "Top of the list = drawn on top, series and vector layers alike: drag a row onto another to \
-             reorder.\nClick a series to make it active; the eye shows or hides a layer. Ctrl + click, Shift + \
-             click: select several; Delete or Ctrl+D closes the ones selected.\nAlt + click a polygon on the map: it \
-             becomes the ROI; a line: the transect.",
-        );
+        ui.horizontal(|ui| {
+            let hdr = list_header(ui, "Layers", &total.to_string()).on_hover_text(format!(
+                "Top of the list = drawn on top, series and vector layers alike: drag a row onto another to \
+                 reorder.\nClick a series to make it active; the eye shows or hides a layer. Ctrl + click, Shift + \
+                 click: select several;{remove_hint}\nAlt + click a polygon on the map: it \
+                 becomes the ROI; a line: the transect."
+            ));
+            let _ = hdr;
+            if self.contents.focused {
+                let rm = self.kb_label(crate::keybindings::Action::RemoveLayer);
+                let up = self.kb_label(crate::keybindings::Action::MoveLayerUp);
+                let dn = self.kb_label(crate::keybindings::Action::MoveLayerDown);
+                let mut parts = Vec::new();
+                if !rm.is_empty() {
+                    parts.push(format!("{rm} removes selected layer(s)"));
+                }
+                if !up.is_empty() && !dn.is_empty() {
+                    parts.push(format!("{up}/{dn} reorders"));
+                } else {
+                    if !up.is_empty() {
+                        parts.push(format!("{up} moves up"));
+                    }
+                    if !dn.is_empty() {
+                        parts.push(format!("{dn} moves down"));
+                    }
+                }
+                let tip = if parts.is_empty() {
+                    "Layers list focused".to_string()
+                } else {
+                    format!("Layers list focused: {}", parts.join(", "))
+                };
+                egui::Frame::new()
+                    .fill(theme::accent().gamma_multiply(0.16))
+                    .stroke(Stroke::new(1.0, theme::accent()))
+                    .corner_radius(3)
+                    .inner_margin(egui::Margin::symmetric(5, 1))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Focused").small().color(theme::accent()));
+                    })
+                    .response
+                    .on_hover_text(tip);
+            }
+        });
         if self.map_view_mode() {
             ui.horizontal(|ui| {
                 ui.weak("The map is in a vector layer's CRS.");
@@ -966,6 +1207,8 @@ impl State {
         let legend = self.vectors[li].vstyle.spec.on() && self.vectors[li].colors.is_empty();
         let key = format!("v{}", self.vectors[li].id);
         let open = self.contents.is_open(&key, true);
+        let remove_all = self.kb_all(crate::keybindings::Action::RemoveLayer);
+        let remove_key = self.kb_label(crate::keybindings::Action::RemoveLayer);
         let mut fold_clicked = false;
         let v = &mut self.vectors[li];
         let d = v.data.clone();
@@ -1018,7 +1261,11 @@ impl State {
                 if d.truncated {
                     ui.colored_label(theme::warning(), "Read up to the vertex limit: the rest is left out.");
                 }
-                ui.weak("Click: select it (Ctrl, Shift: several). Delete or Ctrl+D: close the ones selected.");
+                if remove_all.is_empty() {
+                    ui.weak("Click: select it (Ctrl, Shift: several).");
+                } else {
+                    ui.weak(format!("Click: select it (Ctrl, Shift: several). {remove_all}: close the ones selected."));
+                }
             };
             let out_row = out.row.on_hover_ui(tip);
             contents.scroll_if_moved_to(me, &out_row);
@@ -1149,7 +1396,7 @@ impl State {
                     ui.close();
                 }
                 ui.separator();
-                close_item(ui, "Remove", closes, Act::RemoveVector(li), acts);
+                close_item(ui, "Remove", &remove_key, closes, Act::RemoveVector(li), acts);
             };
             out_row.context_menu(&mut menu);
             egui::Popup::menu(&out.more).show(&mut menu);
@@ -1210,6 +1457,8 @@ impl State {
                 format!("{} x {} px", info.width, info.height)
             }
         });
+        let remove_all = self.kb_all(crate::keybindings::Action::RemoveLayer);
+        let remove_key = self.kb_label(crate::keybindings::Action::RemoveLayer);
         let me = Sel::Series(info.id);
         self.contents.drawing.push(me);
         let selected = self.contents.selected.contains(&me);
@@ -1266,7 +1515,10 @@ impl State {
                 );
             }
             tip += "\n\nClick: make it active. Double click: zoom to it. Drag: reorder.\nCtrl + click, Shift + click: \
-                    select several. Delete or Ctrl+D: close the ones selected.";
+                    select several.";
+            if !remove_all.is_empty() {
+                tip += &format!(" {remove_all}: close the ones selected.");
+            }
             let out_row = out.row.on_hover_text(tip);
             self.contents.scroll_if_moved_to(me, &out_row);
             select_on_click(ui, &out_row, &out.more, me, &mut self.contents);
@@ -1339,7 +1591,7 @@ impl State {
                     provenance_items(ui, &dir.to_string_lossy(), acts);
                 }
                 ui.separator();
-                close_item(ui, "Close", closes, Act::Remove(i), acts);
+                close_item(ui, "Close", &remove_key, closes, Act::Remove(i), acts);
             };
             out_row.context_menu(&mut menu);
             egui::Popup::menu(&out.more).show(&mut menu);
@@ -1462,21 +1714,19 @@ impl State {
     /// Tab unfolds and folds the active series' dates (a stack's bands) in Layers; up and down walk the list as it is
     /// drawn (see `step_list`).
     pub(crate) fn step_shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::Key;
+        use crate::keybindings::Action;
         if let Some(info) = self.session.as_ref().map(|s| s.info.clone())
             && info.t() >= 2
             && self.layers.get(self.active).is_some_and(|l| !l.canvas)
-            && take_tab(ctx, egui::Modifiers::NONE)
+            && self.kb_consume(ctx, Action::ToggleSeriesFold)
         {
             self.contents.toggle(&format!("s{}", info.id), unfolded_at_first(&info));
         }
         if self.palette.open {
             return;
         }
-        let (up, down) = ctx.input(|i| {
-            let pressed = |k| i.modifiers.is_none() && i.key_pressed(k);
-            (pressed(Key::ArrowUp), pressed(Key::ArrowDown))
-        });
+        let up = self.kb_consume(ctx, Action::PrevLayer);
+        let down = self.kb_consume(ctx, Action::NextLayer);
         if up != down {
             self.step_list(if down { 1 } else { -1 }, ctx);
         }
@@ -1607,6 +1857,8 @@ impl State {
         let open = self.contents.is_open(&key, false);
         let indent = self.contents.indent;
         let many = self.zeit.results.len() > 1;
+        let remove_all = self.kb_all(crate::keybindings::Action::RemoveLayer);
+        let remove_key = self.kb_label(crate::keybindings::Action::RemoveLayer);
         let r = &mut self.zeit.results[k];
         let mut fold_clicked = false;
         ui.push_id(("result", r.id), |ui| {
@@ -1631,13 +1883,22 @@ impl State {
                 self.map.dirty = true;
             }
             fold_clicked = out.fold_clicked;
-            let out_row = out.row.on_hover_text(format!(
-                "{}\nComputed on {}: a layer of its own (hiding or closing that series leaves it).\nClick: select it \
-                 (its values and histogram in Pixel values). Drag: reorder. Delete or Ctrl+D: remove the ones \
-                 selected (the files stay on disk).",
-                r.path,
-                if r.source.is_empty() { "a series" } else { &r.source }
-            ));
+            let out_row = out.row.on_hover_text(if remove_all.is_empty() {
+                format!(
+                    "{}\nComputed on {}: a layer of its own (hiding or closing that series leaves it).\nClick: select it \
+                     (its values and histogram in Pixel values). Drag: reorder.",
+                    r.path,
+                    if r.source.is_empty() { "a series" } else { &r.source }
+                )
+            } else {
+                format!(
+                    "{}\nComputed on {}: a layer of its own (hiding or closing that series leaves it).\nClick: select it \
+                     (its values and histogram in Pixel values). Drag: reorder. {remove_all}: remove the ones \
+                     selected (the files stay on disk).",
+                    r.path,
+                    if r.source.is_empty() { "a series" } else { &r.source }
+                )
+            });
             self.contents.scroll_if_moved_to(me, &out_row);
             select_on_click(ui, &out_row, &out.more, me, &mut self.contents);
             drag_to_reorder(ui, &out_row, pos, acts);
@@ -1690,7 +1951,7 @@ impl State {
                 ui.separator();
                 provenance_items(ui, &r.run, acts);
                 ui.separator();
-                close_item(ui, "Remove from the map", closes, Act::RemoveResult(k), acts);
+                close_item(ui, "Remove from the map", &remove_key, closes, Act::RemoveResult(k), acts);
             };
             out_row.context_menu(&mut menu);
             egui::Popup::menu(&out.more).show(&mut menu);
@@ -1787,10 +2048,10 @@ fn select_on_click(ui: &Ui, row: &Response, more: &Response, me: Sel, contents: 
     }
 }
 
-/// A row's Close (Remove) item, Delete its key: the selection when the row is in it with others.
-fn close_item(ui: &mut Ui, label: &str, closes: Option<usize>, alone: Act, acts: &mut Vec<Act>) {
+/// A row's Close (Remove) item with its active keybinding: the selection when the row is in it with others.
+fn close_item(ui: &mut Ui, label: &str, key: &str, closes: Option<usize>, alone: Act, acts: &mut Vec<Act>) {
     let text = closes.map_or(label.to_string(), |n| format!("{label} the {n} selected"));
-    if ui.add(egui::Button::new(text).shortcut_text("Del")).clicked() {
+    if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
         acts.push(if closes.is_some() { Act::RemoveSelected } else { alone });
         ui.close();
     }

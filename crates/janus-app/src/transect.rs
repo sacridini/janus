@@ -443,16 +443,16 @@ impl State {
             self.transect_draft.mode = false;
             return;
         }
-        let (t, enter, back, esc) = ctx.input(|i| {
+        let toggle = self.kb_consume(ctx, crate::keybindings::Action::DrawTransect);
+        let (enter, back, esc) = ctx.input(|i| {
             (
-                i.key_pressed(Key::T) && i.modifiers.is_none(),
                 i.key_pressed(Key::Enter),
                 i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete),
                 i.key_pressed(Key::Escape),
             )
         });
         let d = &mut self.transect_draft;
-        if t {
+        if toggle {
             d.mode = !d.mode;
         }
         if esc {

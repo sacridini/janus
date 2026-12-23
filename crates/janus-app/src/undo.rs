@@ -357,30 +357,30 @@ impl State {
 
     /// Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y (not while a text field has the keyboard, nor while a polygon is drawn).
     pub(crate) fn undo_shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers};
+        use crate::keybindings::Action;
         if ctx.egui_wants_keyboard_input() || self.series.poly.on {
             return;
         }
-        let chord = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        // with Shift first: a chord without it matches with it too
-        if chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || chord(Modifiers::COMMAND, Key::Y) {
+        // Check Redo first so Shift+Z is matched before plain Z.
+        if self.kb_consume(ctx, Action::Redo) {
             self.redo(ctx);
-        } else if chord(Modifiers::COMMAND, Key::Z) {
+        } else if self.kb_consume(ctx, Action::Undo) {
             self.undo(ctx);
         }
     }
 
     /// The Edit menu.
     pub(crate) fn edit_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::keybindings::Action;
         let ctx = ui.ctx().clone();
         let undo = self.can_undo().map(|w| format!("Undo {w}"));
         let redo = self.can_redo().map(|w| format!("Redo {w}"));
-        let b = egui::Button::new(undo.clone().unwrap_or("Undo".into())).shortcut_text("Ctrl+Z");
+        let b = egui::Button::new(undo.clone().unwrap_or("Undo".into())).shortcut_text(self.kb_label(Action::Undo));
         if ui.add_enabled(undo.is_some(), b).clicked() {
             ui.close();
             self.undo(&ctx);
         }
-        let b = egui::Button::new(redo.clone().unwrap_or("Redo".into())).shortcut_text("Ctrl+Shift+Z");
+        let b = egui::Button::new(redo.clone().unwrap_or("Redo".into())).shortcut_text(self.kb_label(Action::Redo));
         if ui.add_enabled(redo.is_some(), b).clicked() {
             ui.close();
             self.redo(&ctx);

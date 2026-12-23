@@ -381,15 +381,14 @@ impl State {
                 }
                 79 => {
                     // the export shortcuts, as typed: each dialog opens, with a file name in the export folder
-                    let keys: [(egui::Key, egui::Modifiers, usize, &str); 3] = [
+                    let keys: [(egui::Key, egui::Modifiers, usize, &str); 2] = [
                         (egui::Key::E, egui::Modifiers::COMMAND, 1, ".png"),
                         (egui::Key::E, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, 2, ".tif"),
-                        (egui::Key::V, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, 3, "_view.tif"),
                     ];
                     let k = st.frames / 2;
                     if k >= keys.len() {
                         st.frames = 0;
-                        next(st, "export shortcuts: Ctrl+E, Ctrl+Shift+E, Ctrl+Shift+V open their dialogs");
+                        next(st, "export shortcuts: Ctrl+E and Ctrl+Shift+E open their dialogs");
                         st.stage = 80;
                         return None;
                     }
@@ -430,7 +429,7 @@ impl State {
                     st.frames += 1;
                 }
                 80 => {
-                    // a Zeit run of two outputs: Ctrl+Shift+S opens "Save all outputs", which copies both
+                    // a Zeit run of two outputs: Ctrl+Alt+S opens "Save all outputs", which copies both
                     let info = self.session.as_ref()?.info.clone();
                     if st.frames == 0 {
                         let stamp = std::time::SystemTime::now()
@@ -476,7 +475,7 @@ impl State {
                             });
                         }
                         at.swipe = self.swipe.is_some();
-                        let m = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+                        let m = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
                         ctx.input_mut(|i| {
                             i.events.push(egui::Event::Key {
                                 key: egui::Key::S,
@@ -494,17 +493,17 @@ impl State {
                         let open = self.export.save_run.is_some();
                         let n = self.run_outputs(k).len();
                         println!(
-                            "    Ctrl+Shift+S: Save all outputs {}, {n} outputs in the run",
+                            "    Ctrl+Alt+S: Save all outputs {}, {n} outputs in the run",
                             if open { "open" } else { "NOT open" }
                         );
                         if !open {
-                            return fail("Ctrl+Shift+S should open the Save all outputs dialog");
+                            return fail("Ctrl+Alt+S should open the Save all outputs dialog");
                         }
                         if n != 2 {
                             return fail("the run should have both outputs");
                         }
                         if self.swipe.is_some() != at.swipe {
-                            return fail("Ctrl+Shift+S should not toggle the swipe");
+                            return fail("Ctrl+Alt+S should not toggle the swipe");
                         }
                         self.export.save_run = None;
                         st.jobs = self.export_run(k, &at.run.join("saved").to_string_lossy(), ctx); // what Save all does

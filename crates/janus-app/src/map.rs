@@ -210,6 +210,48 @@ impl State {
         Some(Grid { ow, oh, w, h, fx: w / ow, fy: h / oh })
     }
 
+    /// Multiplies the map target zoom scale by `factor`, clamped to the active zoom bounds.
+    pub(crate) fn zoom_map_by(&mut self, factor: f64, ctx: &egui::Context) {
+        let Some(g) = self.grid() else { return };
+        let [cw, ch] = self.map.canvas;
+        if cw <= 0.0 || ch <= 0.0 {
+            return;
+        }
+        let ext = self.map_extent(&g);
+        let finest = self.finest_layer(self.map.center[0] * g.fx, self.map.center[1] * g.fy) * self.zoom_factor();
+        let fit = 0.98 * (f64::from(cw) / g.ow).min(f64::from(ch) / g.oh);
+        let max_scale = MAX_ZOOM * g.ow / g.w * finest;
+        let (ew, eh) = ((ext[2] - ext[0]).max(1e-9), (ext[3] - ext[1]).max(1e-9));
+        let min_scale = (0.98 * (f64::from(cw) / ew).min(f64::from(ch) / eh)).min(fit);
+        let top = max_scale.max(fit).max(if factor > 1.0 { self.map.target_scale } else { 0.0 });
+        self.map.target_scale = (self.map.target_scale * factor).clamp(min_scale.min(max_scale), top);
+        self.map.anchor = None;
+        self.map.touched = true;
+        self.map.dirty = true;
+        ctx.request_repaint();
+    }
+
+    /// Sets the map zoom so one source pixel maps to one physical screen pixel (1:1 native resolution).
+    pub(crate) fn zoom_map_native(&mut self, ctx: &egui::Context) {
+        let Some(g) = self.grid() else { return };
+        let [cw, ch] = self.map.canvas;
+        if cw <= 0.0 || ch <= 0.0 {
+            return;
+        }
+        let ext = self.map_extent(&g);
+        let finest = self.finest_layer(self.map.center[0] * g.fx, self.map.center[1] * g.fy) * self.zoom_factor();
+        let fit = 0.98 * (f64::from(cw) / g.ow).min(f64::from(ch) / g.oh);
+        let max_scale = MAX_ZOOM * g.ow / g.w * finest;
+        let (ew, eh) = ((ext[2] - ext[0]).max(1e-9), (ext[3] - ext[1]).max(1e-9));
+        let min_scale = (0.98 * (f64::from(cw) / ew).min(f64::from(ch) / eh)).min(fit);
+        let native = g.fx / f64::from(ctx.pixels_per_point()).max(1.0);
+        self.map.target_scale = native.clamp(min_scale.min(max_scale), max_scale.max(fit));
+        self.map.anchor = None;
+        self.map.touched = true;
+        self.map.dirty = true;
+        ctx.request_repaint();
+    }
+
     /// The pointer over a map canvas (the main map's or a panel's: they share the view, centred alike): the wheel
     /// zooms about the cursor, a drag pans, Shift + drag draws an ROI, a click drops a pin, the right button
     /// removes the one under the cursor, Delete the last one. Returns the source pixel under the cursor.

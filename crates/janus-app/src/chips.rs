@@ -743,12 +743,13 @@ impl State {
             }
             c.pixel_m.and_then(|p| p.1)
         });
-        let c = &mut self.val.chips;
-        // G toggles the grid (Ctrl+G is the app's own, and a text field in focus keeps its keys)
-        if !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::G))
+        // Toggle the 3x3 subgrid with the configured keybinding (default G) when no text input has focus.
+        if !ui.ctx().egui_wants_keyboard_input()
+            && self.kb_consume(ui.ctx(), crate::keybindings::Action::InterpToggleChipsGrid)
         {
-            c.grid = !c.grid;
+            self.val.chips.grid = !self.val.chips.grid;
         }
+        let c = &mut self.val.chips;
         let zw = (2 * c.radius + 1) as usize;
         let zmax = zoom_max(zw);
         let mut view = c.view.clamped(zmax);

@@ -705,57 +705,14 @@ pub struct State {
 struct MenuAction {
     reset_layout: bool,
     toggle_performance: bool,
+    toggle_zen_mode: bool,
+    focus_layers: bool,
 }
 
-/// Help > Shortcuts and usage (app.cpp, uiPopups), for what the Rust version has so far.
-const HELP: &str = "Open (each opens as a new layer of the map): Ctrl+O (files), Ctrl+Shift+O (folder),
-      Ctrl+U (URL: COGs on the web, S3, GCS) or drop onto the window (with Shift,
-      each dropped file a layer of its own); NetCDF / Zarr: a variable is picked if
-      there are several; File > Close all starts again
-Command line: jn <folder | file.tif | pattern_*.tif | https://.../cog.tif ... | work.janus>
-Project: Ctrl+S saves it (File > New / Open / Save project as: a .janus file with the
-      layers, styles, order, groups, pins, ROI and view); the last session reopens at start
-Undo: Ctrl+Z, redo: Ctrl+Shift+Z or Ctrl+Y (Edit menu: layers closed, styles, order,
-      groups, visibility, pins, ROI, transect)
-Settings: Ctrl+, (theme, font size, processing threads, memory and caches)
-Command palette: Ctrl+K or Ctrl+Shift+P (every command by name: menus, tools,
-      indices, layers, panels; arrows and Enter)
-Go to: Ctrl+G (latitude and longitude, in degrees or ° ' \"; UTM: 23S 333000 7394000;
-      EPSG:code x y; x y in the layer's CRS; px column row)
-Saved views: View > Saved views (the area, the date, the layers shown)
-Minimap: M; lens: L (the swipe as a circle at the cursor; Ctrl + wheel: its date, Alt + wheel: its
-  size; L again: off)
-Reset layout: Ctrl+Shift+R
-Updates: Help > Check for updates (the version you use: Help > About Janus)
-
-Layers
-  click ............... make a series active (and select it)
-  Ctrl / Shift + click  select several (Shift: a run of rows)
-  Delete or Ctrl+D .... close the layers selected
-  Tab ................. unfold / fold the active series' dates (a stack's bands)
-  up/down arrows ...... show the date (band) above / below on the map
-
-Map
-  drag ................ pan
-  mouse wheel ......... zoom
-  hover ............... pixel series (exact once the mouse rests)
-  click ............... drop a pin (compare pixels)
-  right click on pin .. remove it (Delete removes the last one)
-  Shift + drag ........ rectangular ROI (mean and p10-p90 per date; on every
-                        visible layer with 'All visible layers' on the chart)
-  S ................... satellite basemap on / off (Esri World Imagery, or the
-                        imagery source picked in the Layers panel)
-  space ............... show / hide the active layer
-  F ................... fit to window
-  U ................... measure: click vertices (a drag still pans); distance along
-                        them and, from three, area and perimeter; double click or
-                        Enter ends it, Backspace takes a vertex back, Esc leaves
-
-Time
-  left/right arrows ... previous / next date (in the season)
-  Home / End .......... first / last date
-  P ................... play / pause
-  click on the chart .. go to that date";
+/// Formats a menu label with an optional active keybinding.
+fn label_with_key(name: &str, key: &str) -> String {
+    if key.is_empty() { name.to_string() } else { format!("{name} ({key})") }
+}
 
 /// A screenshot of a window, written as a PNG.
 fn save_png(img: &egui::ColorImage, path: &std::path::Path) {
@@ -787,6 +744,8 @@ pub struct JanusApp {
     pub(crate) dock: DockState<Tab>,
     /// the layout with the series panels, kept while they are out (no raster series open)
     series_layout: Option<DockState<Tab>>,
+    /// Layout saved before entering Zen mode (map maximized).
+    zen_layout: Option<DockState<Tab>>,
     /// the layout as kept, and when it was last compared with the dock
     layout_saved: String,
     layout_checked: Instant,
@@ -1009,6 +968,7 @@ impl JanusApp {
             // the tests and screenshots in the C++'s default layout
             dock: if scripted { default_layout() } else { load_layout().unwrap_or_else(default_layout) },
             series_layout: None,
+            zen_layout: None,
             layout_saved: String::new(),
             layout_checked: Instant::now(),
             windows: Vec::new(),
@@ -2062,41 +2022,260 @@ impl State {
         }
     }
 
+    pub(crate) fn kb_consume(&self, ctx: &egui::Context, action: crate::keybindings::Action) -> bool {
+        self.settings.s.keybindings.consume(ctx, action)
+    }
+
+    pub(crate) fn kb_consume_global(&self, ctx: &egui::Context, action: crate::keybindings::Action) -> bool {
+        self.settings.s.keybindings.consume_global(ctx, action)
+    }
+
+    pub(crate) fn kb_label(&self, action: crate::keybindings::Action) -> String {
+        self.settings.s.keybindings.primary_label(action)
+    }
+
+    pub(crate) fn kb_all(&self, action: crate::keybindings::Action) -> String {
+        self.settings.s.keybindings.all_labels(action, " / ")
+    }
+
+    /// Help > Shortcuts and usage (app.cpp, uiPopups), rendered from active key bindings.
+    fn help_text(&self) -> String {
+        use crate::keybindings::Action;
+        let k = |a: Action| {
+            let s = self.kb_label(a);
+            if s.is_empty() { "unbound".to_string() } else { s }
+        };
+        let ka = |a: Action| {
+            let s = self.kb_all(a);
+            if s.is_empty() { "unbound".to_string() } else { s }
+        };
+        let row = |key: String, desc: &str| format!("  {key:.<24} {desc}\n");
+        let mut out = format!(
+            "Open (each opens as a new layer of the map): {} (files), {} (folder),\n\
+             \x20     {} (URL: COGs on the web, S3, GCS), {} (STAC catalog) or drop onto the\n\
+             \x20     window (with Shift, each dropped file a layer of its own); NetCDF / Zarr:\n\
+             \x20     a variable is picked if there are several; File > Close all starts again\n\
+             Command line: jn <folder | file.tif | pattern_*.tif | https://.../cog.tif ... | work.janus>\n\
+             Project: {} (new), {} (save), {} (save as); File > Open project opens a .janus file\n\
+             \x20     with the layers, styles, order, groups, pins, ROI and view; the last session reopens at start\n\
+             Undo: {}, redo: {} (Edit menu: layers closed, styles, order,\n\
+             \x20     groups, visibility, pins, ROI, transect)\n\
+             Calculator: {} (raster calculator)\n\
+             Exports: {} (PNG), {} (GeoTIFF values), {} (save run outputs), {} (exports panel)\n\
+             Settings: {} (theme, font size, processing threads, memory, caches, key bindings)\n\
+             Command palette: {} (every command by name: menus, tools,\n\
+             \x20     indices, layers, panels; arrows and Enter)\n\
+             Go to: {} (latitude and longitude, in degrees or ° ' \"; UTM: 23S 333000 7394000;\n\
+             \x20     EPSG:code x y; x y in the layer's CRS; px column row)\n\
+             Saved views: View > Saved views (the area, the date, the layers shown)\n\
+             Minimap: {}; lens: {} (the swipe as a circle at the cursor; Ctrl + wheel: its date, Alt + wheel: its\n\
+             \x20 size; {} again: off)\n\
+             Zen mode: {} (maximize map); Focus Layers: {}; Reset layout: {}\n\
+             Help: {} (shortcuts and usage); Updates: Help > Check for updates (version: Help > About Janus)\n\n\
+             Layers\n",
+            k(Action::OpenFiles),
+            k(Action::OpenFolder),
+            k(Action::OpenUrl),
+            k(Action::OpenStac),
+            k(Action::NewProject),
+            k(Action::SaveProject),
+            k(Action::SaveProjectAs),
+            k(Action::Undo),
+            ka(Action::Redo),
+            k(Action::OpenCalculator),
+            k(Action::ExportPng),
+            k(Action::ExportValues),
+            k(Action::SaveRunOutputs),
+            k(Action::ToggleExports),
+            k(Action::OpenSettings),
+            ka(Action::CommandPalette),
+            k(Action::GoToCoordinate),
+            k(Action::ToggleMinimap),
+            k(Action::ToggleLens),
+            k(Action::ToggleLens),
+            k(Action::ToggleZenMode),
+            k(Action::FocusLayers),
+            k(Action::ResetLayout),
+            ka(Action::ShowHelp),
+        );
+        out += "  click .................. make a series active (and select it)\n";
+        out += "  Ctrl / Shift + click ... select several (Shift: a run of rows)\n";
+        out += &row(k(Action::FocusLayers), "focus the Layers panel");
+        out += &row(k(Action::ToggleVisibility), "show / hide the selected / active layer");
+        out += &row(k(Action::SoloLayer), "solo (isolate) the selected / active layer");
+        out += &row(ka(Action::RemoveLayer), "close the layers selected");
+        out += &row(
+            format!("{} / {}", k(Action::MoveLayerUp), k(Action::MoveLayerDown)),
+            "move the selected layer up / down",
+        );
+        out += &row(k(Action::LayerProperties), "layer properties");
+        out += &row(format!("{} / {}", k(Action::CopyStyle), k(Action::PasteStyle)), "copy / paste style");
+        out += &row(k(Action::ToggleSeriesFold), "unfold / fold the active series' dates (a stack's bands)");
+        out += &row(
+            format!("{} / {}", k(Action::PrevLayer), k(Action::NextLayer)),
+            "show the date (band) above / below on the map",
+        );
+        out += "\nMap\n";
+        out += "  drag ................... pan\n";
+        out += "  mouse wheel ............ zoom\n";
+        out += "  hover .................. pixel series (exact once the mouse rests)\n";
+        out += "  click .................. drop a pin (compare pixels)\n";
+        out += "  right click on pin ..... remove it (Delete removes the last one)\n";
+        out += "  Shift + drag ........... rectangular ROI (mean and p10-p90 per date; on every\n";
+        out += "                            visible layer with 'All visible layers' on the chart)\n";
+        out += &row(k(Action::ToggleSatellite), "satellite basemap on / off");
+        out += &row(k(Action::FitMap), "fit map to window");
+        out += &row(k(Action::ZoomToActiveLayer), "zoom to selected / active layer");
+        out += &row(format!("{} / {}", ka(Action::ZoomIn), ka(Action::ZoomOut)), "zoom in / out");
+        out += &row(k(Action::ZoomNative), "zoom to 1:1 native resolution");
+        out += &row(k(Action::StretchVisible), "stretch to visible area");
+        out += &row(k(Action::ClearPins), "clear all pins");
+        out += &row(k(Action::DrawRoi), "draw ROI polygon");
+        out += &row(k(Action::EditRoi), "edit ROI vertices");
+        out += &row(k(Action::DrawTransect), "draw transect (or Ctrl+drag)");
+        out += &row(k(Action::MeasureTool), "measure: click vertices; double click/Enter ends; Esc leaves");
+        out += &row(k(Action::ToggleSwipe), "swipe on / off");
+        out += &row(k(Action::ToggleMinimap), "minimap on / off");
+        out += &row(k(Action::ToggleLens), "lens on / off");
+        out += "\nTime\n";
+        out += &row(
+            format!("{} / {}", ka(Action::PrevDate), ka(Action::NextDate)),
+            "previous / next date (in the season)",
+        );
+        out += &row(
+            format!("{} / {}", k(Action::PrevDateBig), k(Action::NextDateBig)),
+            "jump back / forward ~1 year / 10 dates",
+        );
+        out += &row(format!("{} / {}", k(Action::FirstDate), k(Action::LastDate)), "first / last date");
+        out += &row(k(Action::PlayPause), "play / pause (layer visibility uses Space)");
+        out += "  click on the chart ..... go to that date\n";
+        out += "\nInterpretation\n";
+        out += &row(k(Action::InterpZoomPoint), "center / zoom on current point");
+        out += &row(k(Action::InterpToggleChips), "show / hide Chips panel");
+        out += &row(k(Action::InterpToggleChipsGrid), "toggle Chips 3x3 subgrid");
+        out
+    }
+
     /// The keys of the whole window (app.cpp, handleShortcuts); the map's own (left, right, P, space, F, S) only
     /// when no text field has them.
     fn shortcuts(&mut self, ctx: &egui::Context) -> MenuAction {
-        use egui::{Key, Modifiers};
+        use crate::keybindings::Action;
         let mut act = MenuAction::default();
-        let chord = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        let shift_cmd = Modifiers::COMMAND | Modifiers::SHIFT;
+        if self.settings.is_capturing_key() {
+            return act;
+        }
         // what is opened joins the map as a layer, as in a GIS (File > Close all starts again)
-        if chord(shift_cmd, Key::O) {
+        if self.kb_consume_global(ctx, Action::NewProject) {
+            self.new_project(ctx);
+        }
+        if self.kb_consume_global(ctx, Action::SaveProject) {
+            self.save_project();
+        }
+        if self.kb_consume_global(ctx, Action::SaveProjectAs) {
+            self.save_project_as();
+        }
+        if self.kb_consume_global(ctx, Action::OpenFolder) {
             self.open_folder_dialog(true, ctx);
-        } else if chord(Modifiers::COMMAND, Key::O) || chord(Modifiers::COMMAND, Key::L) {
+        } else if self.kb_consume_global(ctx, Action::OpenFiles) {
             self.open_files_dialog(true, ctx);
         }
-        if chord(Modifiers::COMMAND, Key::U) {
+        if self.kb_consume_global(ctx, Action::OpenUrl) {
             self.open_url_dialog(true);
         }
-        if chord(Modifiers::COMMAND, Key::Comma) {
+        if self.kb_consume_global(ctx, Action::OpenStac) {
+            self.stac.show = !self.stac.show;
+        }
+        if self.kb_consume_global(ctx, Action::OpenClimate) {
+            self.open_climate();
+        }
+        if self.kb_consume_global(ctx, Action::OpenWebLayer) {
+            self.open_web_dialog();
+        }
+        if self.kb_consume_global(ctx, Action::BuildSeries) {
+            self.build.show = !self.build.show;
+        }
+        if self.kb_consume_global(ctx, Action::BuildVrt) {
+            self.vrt.show = !self.vrt.show;
+        }
+        if self.kb_consume_global(ctx, Action::OpenSettings) {
             self.settings.show = true;
         }
-        if self.session.is_some() && chord(Modifiers::COMMAND, Key::T) {
+        if self.kb_consume_global(ctx, Action::ToggleExports) {
+            self.show_exports = !self.show_exports;
+        }
+        if self.kb_consume_global(ctx, Action::ShowHelp) {
+            self.help_popup = !self.help_popup;
+        }
+        if self.kb_consume_global(ctx, Action::CheckUpdates) {
+            self.update.open = true;
+            self.update.check(ctx);
+        }
+        if self.kb_consume_global(ctx, Action::ShowAbout) {
+            self.about_open = !self.about_open;
+        }
+        if self.kb_consume_global(ctx, Action::ToggleZenMode) {
+            act.toggle_zen_mode = true;
+        }
+        if self.kb_consume_global(ctx, Action::FocusLayers) {
+            self.contents.focused = true;
+            act.focus_layers = true;
+        }
+        if self.kb_consume_global(ctx, Action::ZoomNative) && self.session.is_some() {
+            self.zoom_map_native(ctx);
+        }
+        if self.kb_consume_global(ctx, Action::CopyStyle) {
+            self.copy_selected_style();
+        }
+        if self.kb_consume_global(ctx, Action::PasteStyle) {
+            self.paste_selected_style();
+        }
+        if self.kb_consume_global(ctx, Action::OpenCalculator) {
+            self.calc.show = !self.calc.show;
+        }
+        if self.kb_consume_global(ctx, Action::Regularize) {
+            self.reg.show = !self.reg.show;
+        }
+        if self.kb_consume_global(ctx, Action::Speckle) {
+            self.speckle.show = !self.speckle.show;
+        }
+        if self.kb_consume_global(ctx, Action::Harmonize) {
+            self.harmonize.show = !self.harmonize.show;
+        }
+        if self.kb_consume_global(ctx, Action::Warp) {
+            self.warp.show = !self.warp.show;
+        }
+        if self.kb_consume_global(ctx, Action::ForceArd) {
+            self.ard.open = !self.ard.open;
+        }
+        if self.kb_consume_global(ctx, Action::ForceTsa) {
+            self.tsa.open = !self.tsa.open;
+        }
+        if self.kb_consume_global(ctx, Action::DeepLearning) {
+            self.ml.open = !self.ml.open;
+        }
+        if self.kb_consume_global(ctx, Action::FieldDelineation) {
+            self.fields.show = !self.fields.show;
+        }
+        if self.kb_consume_global(ctx, Action::SamplingDesign) {
+            self.val.show = true;
+            self.val.select_tab = Some(0);
+        }
+        if self.session.is_some() && self.kb_consume_global(ctx, Action::NewMapView) {
             self.new_map_view();
         }
         // closes the panel under the pointer, else the last one opened (the main map stays)
-        if !self.views.is_empty() && chord(Modifiers::COMMAND, Key::W) {
+        if !self.views.is_empty() && self.kb_consume_global(ctx, Action::CloseMapView) {
             let id = self.map.prev_pointer_panel.filter(|&p| p >= 2).unwrap_or(self.views.last().unwrap().id);
             self.views_closed.push(id);
         }
-        if chord(shift_cmd, Key::R) {
+        if self.kb_consume_global(ctx, Action::ResetLayout) {
             act.reset_layout = true;
         }
         // the command palette, also over a text field (its own field has the keyboard while it is open)
-        if chord(Modifiers::COMMAND, Key::K) || chord(shift_cmd, Key::P) {
+        if self.kb_consume_global(ctx, Action::CommandPalette) {
             self.toggle_palette();
         }
-        if chord(Modifiers::COMMAND, Key::G) {
+        if self.kb_consume_global(ctx, Action::GoToCoordinate) {
             self.toggle_goto();
         }
         // only a text field being edited keeps the keys. Any other widget with the focus (a Layers row or a button
@@ -2112,15 +2291,27 @@ impl State {
         }
         // the Layers list clicked last: Delete or Ctrl+D closes the layers selected on it (taken from the map's pins
         // and the ROI's vertices)
-        if self.contents.focused
-            && !ctx.egui_wants_keyboard_input()
-            && (chord(Modifiers::NONE, Key::Delete) || chord(Modifiers::COMMAND, Key::D))
-        {
+        if self.contents.focused && !ctx.egui_wants_keyboard_input() && self.kb_consume(ctx, Action::RemoveLayer) {
             self.remove_selected(ctx);
         }
         self.undo_shortcuts(ctx);
         if ctx.egui_wants_keyboard_input() {
             return act;
+        }
+        if self.kb_consume(ctx, Action::SoloLayer) {
+            self.solo_layer();
+        }
+        if self.kb_consume(ctx, Action::ZoomToActiveLayer) {
+            self.zoom_to_selected_layer(ctx);
+        }
+        if self.kb_consume(ctx, Action::LayerProperties) {
+            self.open_selected_properties(ctx);
+        }
+        if self.contents.focused && self.kb_consume(ctx, Action::MoveLayerUp) {
+            self.move_selected_layer(-1);
+        }
+        if self.contents.focused && self.kb_consume(ctx, Action::MoveLayerDown) {
+            self.move_selected_layer(1);
         }
         if self.session.is_none() {
             // no series: up and down still walk the layers on the list (vector layers, maps of runs)
@@ -2131,53 +2322,56 @@ impl State {
         self.export_shortcuts(ctx);
         self.step_shortcuts(ctx);
         let n = self.session.as_ref().map_or(0, |s| s.info.t());
-        let (left, right, home, end, fit, play, satellite, space, esc) = ctx.input(|i| {
-            (
-                // [ and ] too: with an interpretation going, the arrows are its previous / next point
-                // (interp_shortcuts, which has taken them by now)
-                i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::OpenBracket),
-                i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::CloseBracket),
-                i.key_pressed(Key::Home),
-                i.key_pressed(Key::End),
-                i.key_pressed(Key::F) && i.modifiers.is_none(),
-                i.key_pressed(Key::P) && i.modifiers.is_none(),
-                i.key_pressed(Key::S) && i.modifiers.is_none(),
-                i.key_pressed(Key::Space),
-                i.key_pressed(Key::Escape),
-            )
-        });
-        if satellite {
+        if self.kb_consume(ctx, Action::StretchVisible) {
+            self.stretch_to_visible();
+        }
+        if self.kb_consume(ctx, Action::ZoomIn) {
+            self.zoom_map_by(1.4, ctx);
+        }
+        if self.kb_consume(ctx, Action::ZoomOut) {
+            self.zoom_map_by(1.0 / 1.4, ctx);
+        }
+        if self.kb_consume(ctx, Action::ClearPins) && !self.series.pins.is_empty() {
+            self.clear_pins();
+        }
+        if self.kb_consume(ctx, Action::PrevDateBig) {
+            self.step_date_big(-1);
+        }
+        if self.kb_consume(ctx, Action::NextDateBig) {
+            self.step_date_big(1);
+        }
+        if self.kb_consume(ctx, Action::ToggleSatellite) {
             self.toggle_satellite();
         }
-        if left {
+        if self.kb_consume(ctx, Action::PrevDate) {
             self.step_date(-1);
         }
-        if right {
+        if self.kb_consume(ctx, Action::NextDate) {
             self.step_date(1);
         }
-        if home {
+        if self.kb_consume(ctx, Action::FirstDate) {
             self.set_date(0);
         }
-        if end {
+        if self.kb_consume(ctx, Action::LastDate) {
             self.set_date(n - 1);
         }
-        if fit {
+        if self.kb_consume(ctx, Action::FitMap) {
             self.map.fit();
         }
         // a stack's bands are not a sequence to play
-        if play && !self.session.as_ref().is_some_and(|s| s.info.stack) {
+        if self.kb_consume(ctx, Action::PlayPause) && !self.session.as_ref().is_some_and(|s| s.info.stack) {
             self.display.playing = !self.display.playing;
         }
-        if ctx.input(|i| i.key_pressed(Key::C) && i.modifiers.is_none()) {
+        if self.kb_consume(ctx, Action::ToggleSwipe) {
             self.toggle_swipe();
         }
-        if ctx.input(|i| i.key_pressed(Key::L) && i.modifiers.is_none()) {
+        if self.kb_consume(ctx, Action::ToggleLens) {
             self.toggle_lens();
         }
-        if ctx.input(|i| i.key_pressed(Key::M) && i.modifiers.is_none()) {
+        if self.kb_consume(ctx, Action::ToggleMinimap) {
             self.toggle_minimap();
         }
-        if space {
+        if self.kb_consume(ctx, Action::ToggleVisibility) {
             // shows / hides the layers selected on the Layers list (a run's map, a vector layer: a click selects
             // them without making them active), all hidden if any is shown, or the basemap when its row was
             // clicked last; none selected, the active layer
@@ -2195,7 +2389,7 @@ impl State {
                 self.map.dirty = true;
             }
         }
-        if esc {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.series.roi_drag = None;
         }
         self.roi_shortcuts(ctx);
@@ -2232,18 +2426,21 @@ impl State {
             ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(keys)).clicked()
         };
         egui::MenuBar::new().ui(ui, |ui| {
+            use crate::keybindings::Action;
             bar_menu(ui, "File", |ui| {
                 self.project_menu(ui);
                 ui.separator();
                 // each opens a series (an image, or files of dates) as a new layer of the map
-                if item(ui, "Open file(s)...", "Ctrl+O", true) {
+                if item(ui, "Open file(s)...", &self.kb_label(Action::OpenFiles), true) {
                     self.open_files_dialog(true, &ctx);
                 }
-                if item(ui, "Open folder...", "Ctrl+Shift+O", true) {
+                if item(ui, "Open folder...", &self.kb_label(Action::OpenFolder), true) {
                     self.open_folder_dialog(true, &ctx);
                 }
                 self.recent_menu(ui);
-                let r = ui.add(egui::Button::new("Open URL...").shortcut_text("Ctrl+U")).on_hover_text(
+                let r = ui
+                    .add(egui::Button::new("Open URL...").shortcut_text(self.kb_label(Action::OpenUrl)))
+                    .on_hover_text(
                     "Cloud-optimized GeoTIFFs (and other rasters) straight from the web:\nhttps://, s3://, gs://, \
                      az://. Only the blocks and overview levels\nshown are downloaded; one URL per line makes a series.",
                 );
@@ -2251,7 +2448,7 @@ impl State {
                     self.open_url_dialog(true);
                 }
                 if ui
-                    .button("Search STAC catalog...")
+                    .add(egui::Button::new("Search STAC catalog...").shortcut_text(self.kb_label(Action::OpenStac)))
                     .on_hover_text(
                         "Satellite series from a catalog (Earth Search, Planetary Computer, Brazil\n\
                          Data Cube or another STAC API): scenes over the area and dates, opened\n\
@@ -2262,7 +2459,7 @@ impl State {
                     self.stac.show = true;
                 }
                 if ui
-                    .button("Climate data...")
+                    .add(egui::Button::new("Climate data...").shortcut_text(self.kb_label(Action::OpenClimate)))
                     .on_hover_text(
                         "Rainfall of CHIRPS v3 (monthly, pentads, daily; from 1981) for the area on the map,
                          read from the Climate Hazards Center and opened as a series beside the one studied",
@@ -2272,7 +2469,7 @@ impl State {
                     self.open_climate();
                 }
                 if ui
-                    .button("Add web layer...")
+                    .add(egui::Button::new("Add web layer...").shortcut_text(self.kb_label(Action::OpenWebLayer)))
                     .on_hover_text(
                         "A map (WMS, WMTS) or features (WFS, OGC API) from a server: TerraBrasilis'
                          DETER and PRODES, IBGE's maps...",
@@ -2295,7 +2492,7 @@ impl State {
                     self.add_vector_files_recent(files.iter().map(|f| f.to_string_lossy().into_owned()).collect(), &ctx);
                 }
                 if ui
-                    .button("Build series...")
+                    .add(egui::Button::new("Build series...").shortcut_text(self.kb_label(Action::BuildSeries)))
                     .on_hover_text(
                         "Loose files grouped by the date in their names: a date's bands stacked,\n\
                          its tiles mosaicked, as VRTs or COGs",
@@ -2305,7 +2502,7 @@ impl State {
                     self.build.show = true;
                 }
                 if ui
-                    .button("Build VRT...")
+                    .add(egui::Button::new("Build VRT...").shortcut_text(self.kb_label(Action::BuildVrt)))
                     .on_hover_text(
                         "A folder of rasters, or some picked, joined into ONE .vrt: a mosaic\n\
                          (one image) or a stack (a band a file); nothing is copied",
@@ -2330,7 +2527,7 @@ impl State {
                     self.close_all(&ctx);
                 }
                 ui.separator();
-                if item(ui, "Settings...", "Ctrl+,", true) {
+                if item(ui, "Settings...", &self.kb_label(Action::OpenSettings), true) {
                     self.settings.show = true;
                 }
                 ui.separator();
@@ -2341,39 +2538,58 @@ impl State {
             bar_menu(ui, "Edit", |ui| self.edit_menu(ui));
             bar_menu(ui, "View", |ui| {
                 if ui
-                    .add(egui::Button::new("Command palette...").shortcut_text("Ctrl+K"))
+                    .add(egui::Button::new("Command palette...").shortcut_text(self.kb_label(Action::CommandPalette)))
                     .on_hover_text("Search every command: menus, tools, indices, layers, panels")
                     .clicked()
                 {
                     self.toggle_palette();
                 }
                 ui.separator();
-                if item(ui, "Fit map to window", "F", has) {
+                if item(ui, "Fit map to window", &self.kb_label(Action::FitMap), has) {
                     self.map.fit();
                 }
-                if item(ui, "Go to coordinate...", "Ctrl+G", has) {
+                if item(ui, "Zoom in", &self.kb_label(Action::ZoomIn), has) {
+                    self.zoom_map_by(1.4, &ctx);
+                }
+                if item(ui, "Zoom out", &self.kb_label(Action::ZoomOut), has) {
+                    self.zoom_map_by(1.0 / 1.4, &ctx);
+                }
+                if item(ui, "Zoom to 1:1 native", &self.kb_label(Action::ZoomNative), has) {
+                    self.zoom_map_native(&ctx);
+                }
+                let has_any_layer = !self.layers.is_empty() || !self.vectors.is_empty();
+                if item(ui, "Zoom to selected layer", &self.kb_label(Action::ZoomToActiveLayer), has_any_layer) {
+                    self.zoom_to_selected_layer(&ctx);
+                }
+                if item(ui, "Zen mode (maximize map)", &self.kb_label(Action::ToggleZenMode), true) {
+                    act.toggle_zen_mode = true;
+                }
+                if item(ui, "Go to coordinate...", &self.kb_label(Action::GoToCoordinate), has) {
                     self.toggle_goto();
                 }
                 ui.menu_button("Saved views", |ui| self.saved_views_menu(ui));
                 let mut minimap = self.settings.s.minimap;
-                if ui.add_enabled(has, egui::Checkbox::new(&mut minimap, "Minimap (M)")).clicked() {
+                let minimap_lbl = label_with_key("Minimap", &self.kb_label(Action::ToggleMinimap));
+                if ui.add_enabled(has, egui::Checkbox::new(&mut minimap, minimap_lbl)).clicked() {
                     self.toggle_minimap();
                 }
-                if item(ui, "New map view", "Ctrl+T", has) {
+                if item(ui, "New map view", &self.kb_label(Action::NewMapView), has) {
                     self.new_map_view();
                 }
-                if item(ui, "Close map view", "Ctrl+W", !self.views.is_empty()) {
+                if item(ui, "Close map view", &self.kb_label(Action::CloseMapView), !self.views.is_empty()) {
                     let id = self.views.last().unwrap().id;
                     self.views_closed.push(id);
                 }
                 ui.separator();
                 let mut swipe = self.swipe.is_some();
-                if ui.add_enabled(has, egui::Checkbox::new(&mut swipe, "Swipe (C)")).clicked() {
+                let swipe_lbl = label_with_key("Swipe", &self.kb_label(Action::ToggleSwipe));
+                if ui.add_enabled(has, egui::Checkbox::new(&mut swipe, swipe_lbl)).clicked() {
                     self.toggle_swipe();
                 }
                 let mut lens = self.swipe.as_ref().is_some_and(|s| s.lens);
+                let lens_lbl = label_with_key("Lens", &self.kb_label(Action::ToggleLens));
                 if ui
-                    .add_enabled(has, egui::Checkbox::new(&mut lens, "Lens (L)"))
+                    .add_enabled(has, egui::Checkbox::new(&mut lens, lens_lbl))
                     .on_hover_text(
                         "The swipe as a circle that follows the cursor; Ctrl + wheel: the date it shows; Alt + wheel: \
                          its size",
@@ -2383,7 +2599,13 @@ impl State {
                     self.toggle_lens();
                 }
                 let mut transect = self.transect_draft.mode;
-                if why(ui.add_enabled(has_s, egui::Checkbox::new(&mut transect, "Draw transect (T or Ctrl+drag)")))
+                let transect_k = self.kb_label(Action::DrawTransect);
+                let transect_lbl = if transect_k.is_empty() {
+                    "Draw transect (Ctrl+drag)".to_string()
+                } else {
+                    format!("Draw transect ({transect_k} or Ctrl+drag)")
+                };
+                if why(ui.add_enabled(has_s, egui::Checkbox::new(&mut transect, transect_lbl)))
                     .on_hover_text(
                         "Then drag: a straight line; or click its vertices: a polyline (double click\n\
                          or Enter ends it).",
@@ -2396,15 +2618,24 @@ impl State {
                     self.clear_transect();
                 }
                 let mut poly = self.series.poly.on;
-                if why(ui.add_enabled(has_s, egui::Checkbox::new(&mut poly, "Draw ROI polygon (R)"))).clicked() {
+                let roi_lbl = label_with_key("Draw ROI polygon", &self.kb_label(Action::DrawRoi));
+                if why(ui.add_enabled(has_s, egui::Checkbox::new(&mut poly, roi_lbl))).clicked() {
                     self.toggle_polygon();
                 }
                 let mut edit = self.roi_edit.on;
-                if ui
-                    .add_enabled(self.series.roi_rect.is_some(), egui::Checkbox::new(&mut edit, "Edit ROI vertices (Shift+R)"))
-                    .on_hover_text(
-                        "Drag a vertex; drag an edge's middle: a new vertex; right click or Delete on a vertex: remove                          it. Each change can be undone (Ctrl+Z).",
+                let edit_roi_lbl = label_with_key("Edit ROI vertices", &self.kb_label(Action::EditRoi));
+                let undo_k = self.kb_label(Action::Undo);
+                let edit_roi_tip = if undo_k.is_empty() {
+                    "Drag a vertex; drag an edge's middle: a new vertex; right click or Delete on a vertex: remove it."
+                        .to_string()
+                } else {
+                    format!(
+                        "Drag a vertex; drag an edge's middle: a new vertex; right click or Delete on a vertex: remove it. Each change can be undone ({undo_k})."
                     )
+                };
+                if ui
+                    .add_enabled(self.series.roi_rect.is_some(), egui::Checkbox::new(&mut edit, edit_roi_lbl))
+                    .on_hover_text(edit_roi_tip)
                     .clicked()
                 {
                     self.set_roi_edit(edit);
@@ -2416,8 +2647,9 @@ impl State {
                     self.clear_roi();
                 }
                 let mut measure = self.measure.on;
+                let measure_lbl = label_with_key("Measure distance and area", &self.kb_label(Action::MeasureTool));
                 if ui
-                    .add_enabled(has, egui::Checkbox::new(&mut measure, "Measure distance and area (U)"))
+                    .add_enabled(has, egui::Checkbox::new(&mut measure, measure_lbl))
                     .on_hover_text(
                         "Click the vertices on the map: the distance along them and, from three, the area and\n\
                          perimeter of the polygon (geodesic where the layer is georeferenced). Double click or\n\
@@ -2461,7 +2693,7 @@ impl State {
                 }
                 ui.separator();
                 if ui
-                    .add(egui::Button::new("Reset layout").shortcut_text("Ctrl+Shift+R"))
+                    .add(egui::Button::new("Reset layout").shortcut_text(self.kb_label(Action::ResetLayout)))
                     .on_hover_text("Every panel back where it was at the first start")
                     .clicked()
                 {
@@ -2482,15 +2714,24 @@ impl State {
                 if ui.button("Welcome").on_hover_text("Sample data, the guides and the recent projects").clicked() {
                     self.open_welcome();
                 }
-                if ui.button("Shortcuts and usage").clicked() {
+                if ui
+                    .add(egui::Button::new("Shortcuts and usage").shortcut_text(self.kb_all(Action::ShowHelp)))
+                    .clicked()
+                {
                     self.help_popup = true;
                 }
+                if ui.button("Key bindings...").clicked() {
+                    self.settings.open_keybindings();
+                }
                 ui.separator();
-                if ui.button("Check for updates...").clicked() {
+                if ui
+                    .add(egui::Button::new("Check for updates...").shortcut_text(self.kb_label(Action::CheckUpdates)))
+                    .clicked()
+                {
                     self.update.open = true;
                     self.update.check(ui.ctx());
                 }
-                if ui.button("About Janus").clicked() {
+                if ui.add(egui::Button::new("About Janus").shortcut_text(self.kb_label(Action::ShowAbout))).clicked() {
                     self.about_open = true;
                 }
                 ui.weak(format!("Janus {}", crate::update::VERSION));
@@ -2547,6 +2788,8 @@ impl State {
         self.about_window(ctx);
         self.crash_window(ctx);
         if self.help_popup {
+            let text = self.help_text();
+            let mut open_kb = false;
             let m = egui::Modal::new(egui::Id::new("help")).show(ctx, |ui| {
                 ui.heading("Shortcuts and usage");
                 // its columns kept (no wrapping), scrolled both ways when larger than the screen (a large font)
@@ -2555,10 +2798,19 @@ impl State {
                 egui::ScrollArea::both()
                     .max_width(max_w)
                     .max_height(max_h)
-                    .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(HELP).monospace()).extend()));
-                ui.button("Close").clicked()
+                    .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).extend()));
+                ui.horizontal(|ui| {
+                    if ui.button("Customize key bindings...").clicked() {
+                        open_kb = true;
+                    }
+                    ui.button("Close").clicked()
+                })
+                .inner
             });
-            if m.inner || m.should_close() {
+            if open_kb {
+                self.help_popup = false;
+                self.settings.open_keybindings();
+            } else if m.inner || m.should_close() {
                 self.help_popup = false;
             }
         }
@@ -2876,6 +3128,24 @@ impl eframe::App for JanusApp {
         let asked = self.state.palette_ui(&ctx);
         act.reset_layout |= asked.reset_layout;
         act.toggle_performance |= asked.toggle_performance;
+        act.toggle_zen_mode |= asked.toggle_zen_mode || keys.toggle_zen_mode;
+        act.focus_layers |= asked.focus_layers || keys.focus_layers;
+        if act.toggle_zen_mode {
+            if let Some(prev) = self.zen_layout.take() {
+                self.dock = prev;
+            } else {
+                self.zen_layout = Some(self.dock.clone());
+                self.dock = DockState::new(vec![Tab::Map]);
+            }
+        }
+        if act.focus_layers {
+            if let Some(prev) = self.zen_layout.take() {
+                self.dock = prev;
+            }
+            if let Some(loc) = self.dock.find_tab(&Tab::Layers) {
+                let _ = self.dock.set_active_tab(loc);
+            }
+        }
         if act.toggle_performance {
             // the Performance panel, off by default, as a tab next to Display
             match self.dock.find_tab(&Tab::Performance) {
@@ -2908,6 +3178,7 @@ impl eframe::App for JanusApp {
         if act.reset_layout || keys.reset_layout || from_window || cmd == Some(LayoutCmd::Reset) {
             self.dock = default_layout();
             self.series_layout = None;
+            self.zen_layout = None;
             self.state.chips_in_dock = false;
             for w in self.windows.drain(..) {
                 drop(w);
@@ -3064,6 +3335,8 @@ impl eframe::App for JanusApp {
         let mut back = Vec::new();
         let state = &mut self.state;
         let mut reset = false;
+        let mut zen = false;
+        let mut focus_layers = false;
         self.windows.retain_mut(|w| {
             let title = w.dock.iter_all_tabs().map(|(_, t)| t.title()).collect::<Vec<_>>().join(", ");
             let mut builder =
@@ -3075,7 +3348,10 @@ impl eframe::App for JanusApp {
             let mut asked = Vec::new();
             let closed = ctx.show_viewport_immediate(w.id, builder, |ui, _class| {
                 // the window's keys: each window has its own keyboard (the map's shortcuts work where the map is)
-                reset |= state.shortcuts(ui.ctx()).reset_layout;
+                let k = state.shortcuts(ui.ctx());
+                reset |= k.reset_layout;
+                zen |= k.toggle_zen_mode;
+                focus_layers |= k.focus_layers;
                 let mut all = false;
                 egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
                     let mut tabs = Tabs { s: state, back: Some(Vec::new()) };
@@ -3127,6 +3403,22 @@ impl eframe::App for JanusApp {
             dock_back(&mut self.dock, t, home);
         }
         self.reset_from_window |= reset;
+        if zen {
+            if let Some(prev) = self.zen_layout.take() {
+                self.dock = prev;
+            } else {
+                self.zen_layout = Some(self.dock.clone());
+                self.dock = DockState::new(vec![Tab::Map]);
+            }
+        }
+        if focus_layers {
+            if let Some(prev) = self.zen_layout.take() {
+                self.dock = prev;
+            }
+            if let Some(loc) = self.dock.find_tab(&Tab::Layers) {
+                let _ = self.dock.set_active_tab(loc);
+            }
+        }
         // every map drawn: the pointer off them all with pins made, the chart shows the pins alone
         self.state.end_frame_hover();
 

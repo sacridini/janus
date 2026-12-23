@@ -171,6 +171,8 @@ pub struct Settings {
     pub bdc_access_key: String,
     pub cdse_access_key: String,
     pub cdse_secret_key: String,
+    /// customizable keyboard shortcuts (only non-default overrides are kept and persisted)
+    pub keybindings: crate::keybindings::KeyBindings,
 }
 
 impl Settings {
@@ -231,6 +233,7 @@ impl Default for Settings {
             bdc_access_key: String::new(),
             cdse_access_key: String::new(),
             cdse_secret_key: String::new(),
+            keybindings: crate::keybindings::KeyBindings::default(),
         }
     }
 }
@@ -341,6 +344,7 @@ pub fn parse(text: &str) -> (Settings, BasemapSetting) {
             ("janus", "BdcAccessKey") => s.bdc_access_key = v.trim().to_string(),
             ("janus", "CdseAccessKey") => s.cdse_access_key = v.trim().to_string(),
             ("janus", "CdseSecretKey") => s.cdse_secret_key = v.trim().to_string(),
+            ("janus", "KeyBinding") => s.keybindings.apply_ini_entry(v),
             ("janus", "Style") => {
                 if let Some((name, style)) = v.split_once('\t') {
                     s.styles.push((name.to_string(), style.to_string()));
@@ -457,6 +461,9 @@ pub fn to_ini(s: &Settings, b: &crate::basemap::BasemapUi) -> String {
     for (name, style) in &s.styles {
         out += &format!("Style={name}\t{style}\n");
     }
+    for entry in s.keybindings.to_ini_entries() {
+        out += &format!("KeyBinding={entry}\n");
+    }
     out += &format!(
         "\n[JanusBasemap][Settings]\nSource={}\nOpacity={:.2}\nUrl={}\nMaxZoom={}\nTileSize={}\nAttribution={}\n\n",
         b.source, b.opacity, b.url, b.max_zoom, b.tile_size, b.attribution
@@ -488,10 +495,20 @@ fn logical_cores() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
+/// Active tab in the Settings window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    KeyBindings,
+}
+
 /// The settings' state in the interface.
 pub struct SettingsState {
     pub s: Settings,
     pub show: bool,
+    pub tab: SettingsTab,
+    pub key_filter: String,
     /// the overview memory being set (applied with its button)
     budget_ui: i32,
     /// what the ini holds, and when a change was made (saved a second later)
@@ -505,6 +522,8 @@ pub struct SettingsState {
     checked_at: Option<Instant>,
     /// --settings-dir: kept elsewhere (tests); None: the user's
     pub no_save: bool,
+    /// Active key-binding capture target in Settings; suppresses normal shortcuts while set.
+    pub capturing_key: Option<crate::keybindings::CaptureTarget>,
 }
 
 impl SettingsState {
@@ -515,6 +534,8 @@ impl SettingsState {
         SettingsState {
             s,
             show: false,
+            tab: SettingsTab::default(),
+            key_filter: String::new(),
             budget_ui,
             saved,
             changed_at: None,
@@ -533,7 +554,18 @@ impl SettingsState {
             next_disk_check: None,
             checked_at: None,
             no_save,
+            capturing_key: None,
         }
+    }
+
+    pub fn is_capturing_key(&self) -> bool {
+        self.capturing_key.is_some()
+    }
+
+    pub fn open_keybindings(&mut self) {
+        self.show = true;
+        self.tab = SettingsTab::KeyBindings;
+        self.capturing_key = None;
     }
 
     pub fn changed(&mut self) {
@@ -645,6 +677,9 @@ impl State {
             .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| crate::panels::fitted_body(ui, |ui| self.settings_contents(ui)));
         self.settings.show = open;
+        if !open {
+            self.settings.capturing_key = None;
+        }
     }
 
     fn settings_contents(&mut self, ui: &mut Ui) {
@@ -652,6 +687,29 @@ impl State {
         // grow, and the next frame's room with it, up to the screen's width
         let w = ui.available_width();
         ui.set_max_width(w);
+        ui.horizontal(|ui| {
+            let half = egui::vec2((w - ui.spacing().item_spacing.x) / 2.0, ui.spacing().interact_size.y);
+            for (tab, name) in [(SettingsTab::General, "General"), (SettingsTab::KeyBindings, "Key bindings")] {
+                let on = self.settings.tab == tab;
+                if ui.add_sized(half, egui::Button::new(name).selected(on)).clicked() && !on {
+                    self.settings.tab = tab;
+                    self.settings.capturing_key = None;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        if self.settings.tab == SettingsTab::KeyBindings {
+            if crate::keybindings::settings_ui(
+                ui,
+                w,
+                &mut self.settings.s.keybindings,
+                &mut self.settings.key_filter,
+                &mut self.settings.capturing_key,
+            ) {
+                self.settings.changed();
+            }
+            return;
+        }
         section(ui, "Interface");
         let st = &mut self.settings;
         let mut changed = false;
@@ -1351,5 +1409,34 @@ mod tests {
         assert_eq!(back.bdc_access_key, "bdc-tok");
         assert_eq!(back.cdse_access_key, "cdse-key");
         assert_eq!(back.cdse_secret_key, "cdse-sec");
+    }
+
+    #[test]
+    fn keybindings_round_trip() {
+        use crate::keybindings::{Action, KeyBindings, KeyChord};
+        use egui::Key;
+
+        let bm = crate::basemap::BasemapUi::default();
+        let empty = to_ini(&Settings::default(), &bm);
+        assert!(!empty.contains("KeyBinding="));
+
+        let mut kb = KeyBindings::default();
+        kb.set(Action::OpenSettings, vec![KeyChord::cmd(Key::Comma), KeyChord::cmd(Key::Plus)]);
+        kb.set(Action::PrevDate, vec![KeyChord::plain(Key::OpenBracket), KeyChord::plain(Key::J)]);
+        kb.set(Action::FitMap, Vec::new());
+        let set = Settings { keybindings: kb.clone(), ..Settings::default() };
+        let text = to_ini(&set, &bm);
+        assert!(text.contains("KeyBinding=open_settings=Ctrl+Comma Ctrl+Plus\n"));
+        assert!(text.contains("KeyBinding=prev_date=OpenBracket J\n"));
+        assert!(text.contains("KeyBinding=fit_map=\n"));
+
+        let (back, _) = parse(&text);
+        assert_eq!(back.keybindings, kb);
+        assert!(back.keybindings.chords(Action::FitMap).is_empty());
+
+        // Unknown action IDs and malformed tokens are ignored gracefully.
+        let (noisy, _) =
+            parse("[Janus][Settings]\nKeyBinding=nonexistent=Ctrl+A\nKeyBinding=undo=Bogus+Z\nKeyBinding=badline\n");
+        assert!(noisy.keybindings.is_all_default());
     }
 }

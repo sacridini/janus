@@ -1066,6 +1066,7 @@ impl State {
 
     /// The File menu's exports.
     pub(crate) fn export_menu(&mut self, ui: &mut Ui) {
+        use crate::keybindings::Action;
         let has = self.session.is_some();
         // the map in a vector layer's CRS: the series' values and dates cannot be exported (the map's picture can)
         let blocked = self.series_blocked();
@@ -1078,27 +1079,27 @@ impl State {
             Some(b) => r.on_disabled_hover_text(b.clone()),
             None => r,
         };
-        if item(ui, "Export map as PNG...", "Ctrl+E", has).clicked() {
+        if item(ui, "Export map as PNG...", &self.kb_label(Action::ExportPng), has).clicked() {
             self.open_export(1);
             ui.close();
         }
-        if why(item(ui, "Export values as GeoTIFF...", "Ctrl+Shift+E", has_s)).clicked() {
+        if why(item(ui, "Export values as GeoTIFF...", &self.kb_label(Action::ExportValues), has_s)).clicked() {
             self.open_export(2);
             ui.close();
         }
-        if item(ui, "Export rendered view as GeoTIFF...", "Ctrl+Shift+V", geo).clicked() {
+        if item(ui, "Export rendered view as GeoTIFF...", &self.kb_label(Action::ExportRenderedView), geo).clicked() {
             self.open_export(3);
             ui.close();
         }
         let emb = self.embedding_export_spec(true).is_ok();
-        if item(ui, "Export embeddings as GeoTIFF...", "Ctrl+Shift+M", emb)
+        if item(ui, "Export embeddings as GeoTIFF...", &self.kb_label(Action::ExportEmbeddings), emb)
             .on_hover_text("The embedding view shown (principal components, similarity or change)\nat full resolution, read again from the files")
             .clicked()
         {
             self.open_export(4);
             ui.close();
         }
-        if why(item(ui, "Export animation (GIF, MP4, WebM)...", "Ctrl+Shift+A", has_s))
+        if why(item(ui, "Export animation (GIF, MP4, WebM)...", &self.kb_label(Action::ExportAnimation), has_s))
             .on_hover_text(
                 "The map over a range of dates as a timelapse, with the date stamp,\nlegend, scale bar and basemap",
             )
@@ -1116,7 +1117,10 @@ impl State {
                         self.save_result(top, ui.ctx());
                     }
                     if ui
-                        .add(egui::Button::new("Save all outputs of its run...").shortcut_text("Ctrl+Shift+S"))
+                        .add(
+                            egui::Button::new("Save all outputs of its run...")
+                                .shortcut_text(self.kb_label(Action::SaveRunOutputs)),
+                        )
                         .on_hover_text("Every output of the run of the result on top (e.g. all of LandTrendr's)\ninto a folder at once")
                         .clicked()
                     {
@@ -1134,7 +1138,13 @@ impl State {
                 }
             });
         });
-        if ui.add(egui::Button::selectable(self.show_exports, "Exports").shortcut_text("Ctrl+J")).clicked() {
+        if ui
+            .add(
+                egui::Button::selectable(self.show_exports, "Exports")
+                    .shortcut_text(self.kb_label(Action::ToggleExports)),
+            )
+            .clicked()
+        {
             self.show_exports = !self.show_exports;
             ui.close();
         }
@@ -1147,38 +1157,34 @@ impl State {
 
     /// Ctrl+E, Ctrl+Shift+E / V / M / A, Ctrl+Shift+S, Ctrl+J; Ctrl+S saves the project.
     pub(crate) fn export_shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers};
+        use crate::keybindings::Action;
         if self.export.shown || self.export.save_run.is_some() {
             return; // a dialog is open: one at a time
         }
-        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
-        let chord = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         let has = self.session.is_some();
         let has_s = has && self.series_blocked().is_none();
-        if has_s && chord(cs, Key::E) {
+        if has_s && self.kb_consume(ctx, Action::ExportValues) {
             self.open_export(2);
         }
-        if has && chord(Modifiers::COMMAND, Key::E) {
+        if has && self.kb_consume(ctx, Action::ExportPng) {
             self.open_export(1);
         }
-        if has && self.session.as_ref().is_some_and(|s| s.info.geo_transform.is_some()) && chord(cs, Key::V) {
+        if has
+            && self.session.as_ref().is_some_and(|s| s.info.geo_transform.is_some())
+            && self.kb_consume(ctx, Action::ExportRenderedView)
+        {
             self.open_export(3);
         }
-        if self.embedding_export_spec(true).is_ok() && chord(cs, Key::M) {
+        if self.embedding_export_spec(true).is_ok() && self.kb_consume(ctx, Action::ExportEmbeddings) {
             self.open_export(4);
         }
-        if has_s && chord(cs, Key::A) {
+        if has_s && self.kb_consume(ctx, Action::ExportAnimation) {
             self.open_export(5);
         }
         if let Some(top) = self.top_result()
-            && chord(cs, Key::S)
+            && self.kb_consume(ctx, Action::SaveRunOutputs)
         {
             self.open_save_run(top);
-        }
-        // Ctrl+S: Save project (project.rs)
-        self.project_shortcuts(ctx);
-        if chord(Modifiers::COMMAND, Key::J) {
-            self.show_exports = !self.show_exports;
         }
     }
 
