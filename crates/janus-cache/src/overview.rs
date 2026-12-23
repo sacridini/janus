@@ -95,6 +95,14 @@ pub fn cube_cache_key(info: &CubeInfo, salt: &[u8]) -> u64 {
             }
         }
     }
+    // an expression over the date's bands: its text and the bands its names stand for (the layers hold its first
+    // band only, the same for VV and 10 * log10(VV))
+    if let Some(e) = &info.expr {
+        k = fnv1a(k, e.text.as_bytes());
+        for b in &e.bands {
+            k = fnv1a(k, &b.to_le_bytes());
+        }
+    }
     k
 }
 
