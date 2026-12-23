@@ -193,7 +193,7 @@
     "label": "Reflectance, clouds, dates, grid",
     "summary": "The sixteen tools of the Data preparation menu in the order one prepares a series: Level 1C to surface reflectance, Tmask and clear-sky observations, NBAR, the spectral adjustment, harmonizing sensors, the topographic correction, the radiometric normalization, the co-registration of dates, reprojection, interpolation, regularizing, smoothing, standardizing, the radar speckle filter and ImproPhe, each with its method, parameters, outputs and Python.",
     "track": "data",
-    "minutes": 86,
+    "minutes": 87,
     "data": null,
     "learn": [
       "From Level 1 to surface reflectance",

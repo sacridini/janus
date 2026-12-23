@@ -142,6 +142,11 @@
             <tr><td><code>multiple_scattering</code></td><td>on</td><td>Include the multiple scattering of the atmosphere in the radiative transfer (<code>MULTI_SCATTERING</code>).</td></tr>
             <tr><td><code>erase_cloud</code></td><td>off</td><td>Write no data where the Fmask finds opaque cloud (<code>ERASE_CLOUDS</code>).</td></tr>
             <tr><td><code>fmask</code></td><td>on</td><td>Run Zeit's Fmask for the cloud, shadow, snow and water flags. Off: no cloud detection, and the QAI has no such flags.</td></tr>
+            <tr><td><code>cloud_buffer</code></td><td>300</td><td>Width of the less confident cloud ring around the confident cloud, in metres (<code>CLOUD_BUFFER</code>; 0: none). Like the four below, used only when the Fmask runs.</td></tr>
+            <tr><td><code>shadow_buffer</code></td><td>90</td><td>Dilation of the cloud shadow, in metres (<code>SHADOW_BUFFER</code>; 0: none).</td></tr>
+            <tr><td><code>snow_buffer</code></td><td>30</td><td>Dilation of the snow, in metres (<code>SNOW_BUFFER</code>; 0: none).</td></tr>
+            <tr><td><code>cirrus</code></td><td>on</td><td>Flag cirrus (cloud state 3 of the QAI) from the top-of-atmosphere reflectance of B10, by FORCE's rule. Without a DEM the elevation is taken as 0, and high dry terrain is flagged as cirrus too.</td></tr>
+            <tr><td><code>cirrus_buffer</code></td><td>0</td><td>Dilation of the detected cirrus, in metres (<code>CIRRUS_BUFFER</code>; 0: none).</td></tr>
             <tr><td><code>fmask_compat</code></td><td>off</td><td>Zeit's compatibility switch of the Fmask: on, it reproduces three oddities of the original Fmask 4.7 code; off, it corrects them.</td></tr>
             <tr><td><code>gswo</code></td><td>none</td><td>A raster of the water occurrence (JRC's Global Surface Water Occurrence, in percent), used by the Fmask for the water flags. None: the Fmask's own.</td></tr>
           </tbody>
@@ -174,11 +179,11 @@
           </tbody>
         </table>
       </div>
-      <p>The cloud buffer of the QAI is 300 m, as in FORCE, and Zeit's Fmask never marks cirrus. The Display panel has no rule for these bits, so a mask is made in Python (below). Then open <code>attrs.json</code>: a very high aerosol optical depth, few dark targets (<code>n_targets</code>) or a scene mostly under cloud are the cases where the correction is worth a second look. <code>dst.tif</code> is 32767 in the whole image when the scene has no cloud target at all. Compare a bright, stable surface on a clear scene and a hazy one: after the correction their values should be close.</p>
+      <p>By default the QAI has a buffer of 300 m around the clouds, 90 m around the shadows and 30 m around the snow, and marks cirrus from B10. The Display panel has no rule for these bits, so a mask is made in Python (below). Then open <code>attrs.json</code>: a very high aerosol optical depth, few dark targets (<code>n_targets</code>) or a scene mostly under cloud are the cases where the correction is worth a second look. <code>dst.tif</code> is 32767 in the whole image when the scene has no cloud target at all. Compare a bright, stable surface on a clear scene and a hazy one: after the correction their values should be close.</p>
       <!-- figure: dp-03-level2-result | the surface reflectance of a scene in true colour with the QAI of the same scene beside it (cloud, shadow, water), a scene with scattered cumulus; data: one Sentinel-2 L1C scene with 10 to 30 % cloud over a mixed forest and field area -->
 
       <p><strong>In Python</strong></p>
-      <p>Copy Python writes one call for each scene, with only the parameters that are not Zeit's defaults, and the <code>save</code> that writes the products as the tool does. It needs <code>pip install "zeit-cdts&gt;=3.6.0"</code>. A scene in Python takes about 22 GiB of memory (29 GiB with the merge) with Zeit's own accounting, more than in the app, and the scenes run one at a time.</p>
+      <p>Copy Python writes one call for each scene, with only the parameters that are not Zeit's defaults, and the <code>save</code> that writes the products as the tool does. It needs <code>pip install "zeit-cdts&gt;=3.15"</code>. A scene in Python takes about 22 GiB of memory (29 GiB with the merge) with Zeit's own accounting, more than in the app, and the scenes run one at a time.</p>
       <div class="pycode"><pre class="code py" tabindex="0"><code>import zeit
 
 l2 = zeit.level2(

@@ -50,14 +50,19 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.31.0; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.32.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.32.0">
+      <h2><a href="#v1.32.0">1.32.0</a><time datetime="2026-12-23">2026-12-23</time> <span class="rel-new">Latest</span></h2>
+      <p>level2 as in Zeit 3.15.0 (the cirrus flag and the cloud, shadow and snow buffers) and, in the STAC search, only the latest processing of each Sentinel-2 scene; CI: the UI self-test's stages of coregistration and topographic correction expect the Zeit 3.13 their scripts ask for (stage 373 failed the Linux build of 1.31.0), and stac.rs formatted</p>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.32.0">Release page on GitHub</a></p>
+    </section>
     <section id="v1.31.0">
-      <h2><a href="#v1.31.0">1.31.0</a><time datetime="2026-12-18">2026-12-18</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.31.0">1.31.0</a><time datetime="2026-12-18">2026-12-18</time></h2>
       <ul>
         <li>One quality mask, the convention of Zeit 3.13, on by default wherever a quality band masks observations (series and map, charts, the calculator's qa(), machine-learning sampling, STAC series and composites, coregistration, topographic correction and ImproPhe inputs): cloud, shadow, cirrus and snow, not water</li>
         <li>the classes are chosen in the Display panel, the STAC composite, the MCP (qa_mask, composite.mask) and the CLI (--stac-composite ...;mask=), and "none" masks only the fill</li>
@@ -156,13 +161,14 @@
       <p>File &gt; Build VRT... joins a folder of rasters, or some picked, into one .vrt, as a mosaic or with a band per file, and opens it on the map; also in the Files panel's menus. The satellite basemap no longer keeps blurred or empty parts after a while of zooming and dragging: tiles in view are kept, and the ones that failed are asked for again by themselves</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.25.0">Release page on GitHub</a></p>
     </section>
-    <section id="v1.24.0">
-      <h2><a href="#v1.24.0">1.24.0</a><time datetime="2026-12-04">2026-12-04</time></h2>
-      <p>Tab unfolds and folds the active series' dates (a stack's bands) in Layers, and the up and down arrows show the date (band) above or below on the map. A file of bands without names that are different variables no longer disappears from the map: the first band read, of a few whole values, made the whole series one of classes and the other bands were drawn transparent. A colour range typed counts at Enter (it was taken at each key and the text written over while typing), in the Display panel and the RGB composite</p>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.24.0">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.24.0"><summary><span class="rv">1.24.0</span><time datetime="2026-12-04">2026-12-04</time><span class="rs">Tab unfolds and folds the active series' dates (a stack's bands) in Layers, and the up and down arrows show…</span></summary>
+        <div class="rel-body">
+          <p>Tab unfolds and folds the active series' dates (a stack's bands) in Layers, and the up and down arrows show the date (band) above or below on the map. A file of bands without names that are different variables no longer disappears from the map: the first band read, of a few whole values, made the whole series one of classes and the other bands were drawn transparent. A colour range typed counts at Enter (it was taken at each key and the text written over while typing), in the Display panel and the RGB composite</p>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.24.0">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.23.1"><summary><span class="rv">1.23.1</span><time datetime="2026-11-22">2026-11-22</time><span class="rs">links open the browser again (in the Rust build they never did: eframe without its "links" feature…</span></summary>
         <div class="rel-body">
           <p>links open the browser again (in the Rust build they never did: eframe without its "links" feature, ctx.open_url only logged "Cannot open url"): the Download of Help &gt; Check for updates on macOS and Linux (and on Windows outside the installer), the Releases page, the release's page, the tools' "?" guides, About's links and the crash notice's issue; versions before this one cannot open the new package from the updates' window, download it once from the releases page. Two runs of a tool on the same input within the same second no longer share a results folder (the second gets -2, -3...): on the Linux runner the UI self-test's local co-registration (stage 378) started in the global run's second and read its shifts.csv</p>
