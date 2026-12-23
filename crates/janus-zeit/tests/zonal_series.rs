@@ -182,13 +182,14 @@ fn backscatter_in_decibels_averaged_on_the_linear_power() {
     let info = info_of(&maps);
     assert!(info.expr.is_some() && info.power_db(), "{}", info.selection_text());
     let t = run(&dir, &maps, ZonalOptions { power_db: info.power_db(), threads: 2, ..Default::default() });
-    for d in 0..2 {
+    assert_eq!(t.stats.len(), 2);
+    for (d, stats) in t.stats.iter().enumerate() {
         let v = vv(d);
         let want: Vec<f64> = zone_pixels().map(|i| f64::from(v[i])).collect();
         let want = 10.0 * mean(&want).log10();
-        assert!((t.stats[d][0][1] - want).abs() < 1e-5, "{} {want}", t.stats[d][0][1]);
+        assert!((stats[0][1] - want).abs() < 1e-5, "{} {want}", stats[0][1]);
         // the median is of the decibels
-        assert!(t.stats[d][0][6] < -10.0);
+        assert!(stats[0][6] < -10.0);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
