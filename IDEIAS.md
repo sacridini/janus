@@ -2592,6 +2592,12 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   aplicou não é descontado de novo. A 1.31.0 não chegou a ser publicada: no Linux, a etapa 373 do
   `--selftest-ui` ainda procurava `zeit-cdts>=3.9` num script que pede 3.13. Conferido na cena 23LKC
   (28/07/2023, fusão ImproPhe): os 7 produtos iguais aos do Zeit em todos os pixels.
+- 1.33.0: radar. Uma série de VV e VH em valores lineares abre em dB, e toda média de decibéis (ROI, anual,
+  sazonal, por classe, MCP) é tirada na potência linear e convertida de volta; a estatística zonal mede a
+  grandeza mostrada (o índice, a expressão, a máscara de qualidade), não a banda do arquivo. Corrigido: o
+  cache do overview e o de resolução plena não levavam em conta a expressão mostrada, e duas expressões
+  que começassem pela mesma banda (VV e VV em dB) podiam receber os valores uma da outra; os caches de
+  séries com expressão são refeitos uma vez.
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
