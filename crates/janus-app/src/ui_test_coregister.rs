@@ -475,7 +475,7 @@ impl State {
                 let code = std::fs::read_to_string(run.join("rerun.py")).unwrap_or_default();
                 if !code.contains("zeit.coregister(")
                     || !code.contains("window_size=96")
-                    || !code.contains("zeit-cdts>=3.2")
+                    || !code.contains("zeit-cdts>=3.13")
                 {
                     return fail(&format!("rerun.py should call zeit.coregister:\n{code}"));
                 }

@@ -1251,10 +1251,8 @@ mod tests {
         let plain = no_datastrip.id.as_str();
         assert_eq!(ids(&kept), [plain, "other-tile", "b-newer-baseline", "other-half", plain]);
         // the same baseline: the last generated, whatever the order
-        let pair = vec![
-            processing("a", "MGRS-20LMP", s1, "05.09", new),
-            processing("b", "MGRS-20LMP", s1, "05.09", old),
-        ];
+        let pair =
+            vec![processing("a", "MGRS-20LMP", s1, "05.09", new), processing("b", "MGRS-20LMP", s1, "05.09", old)];
         assert_eq!(ids(&latest_processing(pair.clone())), ["a"]);
         assert_eq!(ids(&latest_processing(pair.into_iter().rev().collect())), ["a"]);
     }

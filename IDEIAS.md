@@ -2586,6 +2586,12 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   qualidade mascara observações: nuvem, sombra, cirro e neve (não água); as classes se escolhem no
   painel Display, na composição STAC, no MCP (`qa_mask`, `composite.mask`) e na CLI, e `none` mascara
   só os pixels sem dado (ver a seção abaixo).
+- 1.32.0: o `level2` na versão do Zeit 3.15.0 (`e3b4742`): cirro pela B10 e os buffers de nuvem (300 m),
+  sombra (90 m) e neve (30 m), com os padrões do `zeit.level2`; muda o QAI e o que depende dele. Na busca
+  STAC, só o processamento mais recente de cada cena Sentinel-2 entra, e o offset que o Earth Search já
+  aplicou não é descontado de novo. A 1.31.0 não chegou a ser publicada: no Linux, a etapa 373 do
+  `--selftest-ui` ainda procurava `zeit-cdts>=3.9` num script que pede 3.13. Conferido na cena 23LKC
+  (28/07/2023, fusão ImproPhe): os 7 produtos iguais aos do Zeit em todos os pixels.
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 

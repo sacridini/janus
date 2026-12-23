@@ -404,7 +404,7 @@ impl State {
                 let code = std::fs::read_to_string(run.join("rerun.py")).unwrap_or_default();
                 if !code.contains("zeit.topographic_correction(")
                     || !code.contains("method='scs+c'")
-                    || !code.contains("zeit-cdts>=3.9")
+                    || !code.contains("zeit-cdts>=3.13")
                 {
                     return fail(&format!("rerun.py should call zeit.topographic_correction with SCS+C:\n{code}"));
                 }
