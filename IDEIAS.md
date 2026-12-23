@@ -3203,6 +3203,99 @@ independentes para a maior: 58, 59, 60, 61, 62.
   a 10, 13, 16, 20, 24 e 28 px, nas duas interfaces: de 585 achados para ~40,
   quase todos textos cortados de propósito (com hover).
 
+### Atalhos de teclado (revisão e ideias)
+
+Revisão completa do sistema de keybindings atual e propostas de correções e
+novos atalhos para uso diário, sem sobrecarregar combinações globais.
+
+#### 1. Pré-requisito estrutural (`keybindings.rs`)
+- `crates/janus-app/src/keybindings.rs` já modela 59 ações, escopos (`Global`,
+  `Workspace`, `Interpretation`), detecção de conflitos, serialização em INI e
+  exibição `Cmd+` no macOS, mas ainda não está conectado ao despacho real de
+  eventos nem à UI de Settings / modal Help (`app.rs:713-760`), que hoje omite
+  mais de uma dúzia de atalhos e usa `"Ctrl+"` hardcoded. Conectar essa camada
+  primeiro resolve várias inconsistências de uma vez.
+
+#### 2. Melhorias e correções nos keybindings existentes
+- **Corrigir bug de escopo em `Ctrl+S` (Save project) e `Ctrl+J` (Toggle
+  Exports)**: hoje estão dentro de `export_shortcuts()`
+  (`export_map.rs:1179-1182`), que só executa quando `self.session.is_some()`
+  (`app.rs:2134`) e nenhum diálogo de export está aberto. Precisam ser
+  verdadeiramente globais.
+- **Liberar `Ctrl+Shift+S` para Save Project As**: hoje `Ctrl+Shift+S` é
+  `SaveRunOutputs` (`export_map.rs:1173-1177`), quebrando a convenção universal
+  de *Save As*. Mover `SaveRunOutputs` para `Ctrl+Alt+S` ou apenas Command
+  Palette.
+- **Enxugar os 6 atalhos globais de Export (`Ctrl+E`,
+  `Ctrl+Shift+E/V/M/A/S`)**: manter `Ctrl+E` (PNG) e `Ctrl+Shift+E` (GeoTIFF
+  values); reavaliar `Ctrl+Shift+V/M/A/S` para não desperdiçar combinações
+  globais nobres (podem ficar na Command Palette ou sem default, customizáveis
+  pelo usuário).
+- **Remover ou reaproveitar `Ctrl+L` como alias duplicado de `OpenFiles`**:
+  `Ctrl+O` já cobre abrir arquivos (`app.rs:2084-2086`); `Ctrl+L` fica livre
+  para algo mais útil (ex.: URL/location, STAC ou foco em Layers).
+- **Adicionar guarda `modifiers.is_none()` nos atalhos de tecla simples em
+  `app.rs:2147-2155`**: `Left`, `Right`, `Home`, `End`, `[`, `]`, `Space` hoje
+  não checam ausência de modificadores, podendo disparar indevidamente com
+  `Shift+Space`, `Alt+Left`, `Ctrl+Home`, etc.
+- **Revisar/esclarecer `Del`/`Ctrl+D` (Remove layer) vs `Del` (Remove pin)**:
+  `Ctrl+D` segue convenção do QGIS (ok se intencional, mas em outros apps é
+  *Duplicate/Deselect*), e `Del` contextual (camada quando `Layers` está focado
+  vs último pin quando o ponteiro está no mapa) precisa de indicação visual
+  clara de foco.
+- **Manter `Space` (toggle visibilidade) e `P` (play/pause)**: manter `Space`
+  para *blink* de camadas (padrão QGIS, ótima ergonomia com `Up/Down` e `Tab`),
+  deixando bem claro na ajuda que Play/Pause é `P`.
+- **Interpretação (`labels.rs`)**: manter o conjunto atual (`1..9`, `0`,
+  `Q/W/E`, `N/Shift+N`, `O`, `D/Shift+D`, `Tab/Shift+Tab`), apenas dar feedback
+  claro quando `Shift+E` (add event) não se aplica no modo `by_year`
+  (`labels.rs:536`) e sinalizar visualmente quando o escopo de Interpretação
+  está capturando o teclado.
+- **Separar `shortcut` de `keywords` em `palette.rs`**: hoje alguns itens
+  colocam palavras-chave de busca (ex.: `"GeoPackage GeoJSON"` em
+  `palette.rs:279`) no mesmo campo usado para exibir atalhos.
+
+#### 3. Novos keybindings recomendados (que fazem sentido hoje)
+- **Alto impacto diário (essenciais)**:
+  - **Ajuda / Cheatsheet de atalhos**: `?` (fora de campos de texto) e `F1`
+    (`Help → Shortcuts and usage`, `app.rs:2490-2506`).
+  - **Stretch to visible area**: `A` (Auto-stretch) ou `V` (Visible stretch) no
+    `Workspace` (`panels.rs:646`, `display.rs:826`, `palette.rs:414`).
+  - **Zoom no mapa por teclado**: `+`/`=` e `-` para zoom in/out; `Shift+F`
+    para *Zoom to active layer* (`contents.rs:670`, par natural de `F` = Fit
+    map); opcionalmente `1` ou `Ctrl+0` para *Zoom 1:1* (resolução nativa do
+    pixel) caso implementado.
+  - **Projeto**: `Ctrl+N` (*New Project*) e `Ctrl+Shift+S` (*Save Project As*,
+    `project.rs:717-735`).
+  - **Solo Layer (isolar camada)**: `Shift+Space` (`contents.rs:471`, par
+    natural de `Space`).
+  - **Limpar todos os Pins**: `Shift+Backspace` / `Shift+Del` sobre o mapa
+    (`chart.rs:1416`, `values.rs:414`, par de `Del`/`Backspace` que remove o
+    último pin).
+- **Bons ganhos para workflows frequentes do Janus**:
+  - **Salto temporal maior (±1 ano ou ±10 cenas)**: `Shift+Left` / `Shift+Right`
+    e `Shift+[` / `Shift+]`.
+  - **Toggle de painéis laterais / Modo Foco (Zen)**: `Ctrl+B` (ou `Ctrl+\`)
+    para maximizar o mapa rapidamente.
+  - **Reordenar camadas no teclado**: `Alt+Up` / `Alt+Down` quando `Layers`
+    está focado (`contents.rs:1476-1482`).
+  - **Propriedades da camada (`Alt+Enter`) e Copiar/Colar Estilo (`Ctrl+Alt+C`
+    / `Ctrl+Alt+V`)**: (`contents.rs:45, 481-484`, `palette.rs:395`).
+  - **Ferramentas frequentes**: Raster Calculator (`Ctrl+Shift+C` ou `Alt+C`) e
+    STAC Catalog Search (`Ctrl+Shift+F`).
+  - **Na Interpretação (`Scope::Interpretation`)**: centralizar/dar zoom no
+    ponto atual (`Z` ou `F`) e alternar painel de Chips (`H` ou `C`,
+    complementando `G` do subgrid 3×3 em `chips.rs:756-759`).
+
+#### 4. O que NÃO colocar como atalho padrão (deixar na Command Palette `Ctrl+K` / customizável)
+- Ferramentas de processamento menos frequentes ou setup pontual (*Build
+  Series*, *Build VRT*, *Regularize*, *Speckle*, *Harmonize*, *Warp*, *FORCE
+  ARD/TSA*, *Classification/ML*, *Field Delineation*, *CHIRPS*, *Web Layer*,
+  *Sampling Design*, *Check for Updates*, *About*).
+- Deixar como ações sem default (`[]`) disponíveis para customização nas
+  Configurações quando `keybindings.rs` for conectado, evitando conflitos e
+  sobrecarga cognitiva.
+
 ## Histórico
 
 ### 0.39.0 — Cache em disco com budget automático
