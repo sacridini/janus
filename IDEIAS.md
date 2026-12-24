@@ -2598,6 +2598,12 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   cache do overview e o de resolução plena não levavam em conta a expressão mostrada, e duas expressões
   que começassem pela mesma banda (VV e VV em dB) podiam receber os valores uma da outra; os caches de
   séries com expressão são refeitos uma vez.
+- 1.35.0: radar. Aba *Analysis → Radar* (VV e VH em dB, com a razão ou o RVI embaixo); composição RGB de
+  VV, VH e razão, salva no projeto; a série do cursor e dos pins pode ser a média de 3x3, 5x5 ou 7x7 pixels
+  (também no `pixel_series` do MCP e nos scripts Python); a visão geral e os níveis intermediários do mapa
+  são a média dos pixels, na potência linear; uma linha por órbita no gráfico; Áreas e Polygonize medem a
+  grandeza mostrada. Falta: duas órbitas no mesmo dia (hoje um mosaico só), a opção das órbitas no projeto,
+  o Sentinel-1 GRD do CDSE sem calibração, e um valor negativo na amostra que impede a abertura em dB.
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
