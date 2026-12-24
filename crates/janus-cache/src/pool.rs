@@ -4,7 +4,7 @@
 //! when it grows; when it shrinks, the extra ones finish their job and park.
 
 use std::collections::BinaryHeap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -209,8 +209,15 @@ fn worker(shared: &Shared, index: usize) {
     }
 }
 
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Marks the process as shutting down so dropped `JobPool`s detach instead of blocking on running workers.
+pub fn begin_shutdown() {
+    SHUTTING_DOWN.store(true, Ordering::Relaxed);
+}
+
 impl Drop for JobPool {
-    /// Queued jobs are dropped, running ones finished.
+    /// Queued jobs are dropped, running ones finished (or detached during process shutdown).
     fn drop(&mut self) {
         {
             let mut s = self.shared.state.lock().unwrap();
@@ -220,8 +227,12 @@ impl Drop for JobPool {
             self.shared.pending.fetch_sub(n, Ordering::AcqRel);
         }
         self.shared.cv.notify_all();
-        for h in self.handles.lock().unwrap().drain(..) {
-            let _ = h.join();
+        if SHUTTING_DOWN.load(Ordering::Relaxed) {
+            self.handles.lock().unwrap().clear();
+        } else {
+            for h in self.handles.lock().unwrap().drain(..) {
+                let _ = h.join();
+            }
         }
     }
 }

@@ -331,9 +331,20 @@ impl State {
         for d in &self.emb_downloads {
             // waiting its turn (read before its status is locked: the line locks it)
             let waiting = crate::downloads::place(&d.status).is_some();
+            let cancelling = self
+                .zeit
+                .jobs
+                .iter()
+                .find(|j| Arc::ptr_eq(&j.status, &d.status))
+                .is_some_and(|j| j.cancel.load(std::sync::atomic::Ordering::Relaxed));
             let s = d.status.lock().unwrap();
             let el = d.started.elapsed().as_secs_f64();
             let (frac, text, col) = match s.state {
+                JobState::Running if cancelling => (
+                    s.progress as f32,
+                    format!("{}: cancelling... ({el:.0} s)", d.title),
+                    Color32::from_rgba_unmultiplied(180, 130, 50, 230),
+                ),
                 JobState::Running if waiting => {
                     (0.0, format!("{}: {}", d.title, s.message), Color32::from_rgba_unmultiplied(120, 120, 120, 230))
                 }

@@ -119,6 +119,12 @@ struct Searching {
     search: Search,
 }
 
+impl Drop for Searching {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 type Listing = Result<Vec<(String, String)>, String>;
 
 /// The window's choices, the search under way and its results.
@@ -199,6 +205,20 @@ impl Default for StacUi {
             cdse_access_key: String::new(),
             cdse_secret_key: String::new(),
         }
+    }
+}
+
+impl StacUi {
+    /// Marks any active STAC catalog search as cancelled.
+    pub(crate) fn cancel_search(&self) {
+        if let Some(s) = &self.searching {
+            s.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// True while a STAC catalog search thread is still active.
+    pub(crate) fn is_searching(&self) -> bool {
+        self.searching.is_some()
     }
 }
 
@@ -600,6 +620,9 @@ impl State {
                         let rest = |f: f64, m: &str| progress(split + (1.0 - split) * f, m);
                         match (&comp, download) {
                             (Some(c), _) => {
+                                if cn.load(Ordering::Relaxed) {
+                                    return Err("cancelled".into());
+                                }
                                 let info = janus_cube::open_cube(&built.files, &janus_cube::BandSelection::default())?;
                                 let r = janus_zeit::composite::composite(&Arc::new(info), c, &out, &rest, &cn)?;
                                 log.line(&format!(
@@ -1314,9 +1337,24 @@ impl State {
         for d in &self.emb_downloads {
             let st = d.status.lock().unwrap();
             if st.state == JobState::Running && d.name.is_some() {
+                let cancel =
+                    self.zeit.jobs.iter().find(|j| Arc::ptr_eq(&j.status, &d.status)).map(|j| j.cancel.clone());
+                let cancelling = cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!("{}: {:.0}% {}", d.title, st.progress * 100.0, st.message));
+                    if cancelling {
+                        ui.label(format!("{}: cancelling...", d.title));
+                    } else {
+                        ui.label(format!("{}: {:.0}% {}", d.title, st.progress * 100.0, st.message));
+                    }
+                    if let Some(cancel) = cancel {
+                        let label = if cancelling { "Cancelling..." } else { "Cancel" };
+                        if ui.add_enabled(!cancelling, egui::Button::new(label)).clicked() {
+                            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            crate::downloads::wake();
+                            ctx.request_repaint();
+                        }
+                    }
                 });
             }
         }

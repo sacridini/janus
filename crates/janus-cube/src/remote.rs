@@ -99,6 +99,10 @@ pub fn configure_remote_access() {
     };
     set_default("GDAL_HTTP_MAX_RETRY", "3");
     set_default("GDAL_HTTP_RETRY_DELAY", "1");
+    set_default("GDAL_HTTP_CONNECTTIMEOUT", "15");
+    set_default("GDAL_HTTP_TIMEOUT", "120");
+    set_default("GDAL_HTTP_LOW_SPEED_LIMIT", "1024");
+    set_default("GDAL_HTTP_LOW_SPEED_TIME", "30");
     set_default("GDAL_HTTP_MERGE_CONSECUTIVE_RANGES", "YES");
     set_default("CPL_VSIL_CURL_CACHE_SIZE", "268435456"); // 256 MB of downloaded blocks (default 16 MB)
     set_default("CPL_VSIL_CURL_CHUNK_SIZE", "65536");

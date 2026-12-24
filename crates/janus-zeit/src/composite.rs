@@ -173,10 +173,18 @@ fn pixel_metres(info: &CubeInfo) -> f64 {
     }
 }
 
-/// Runs `f(i)` for i in 0..n on `threads` threads: the results in order (None for those cancelled).
-fn par_map<T: Send>(n: usize, threads: usize, cancel: &AtomicBool, f: impl Fn(usize) -> T + Sync) -> Vec<Option<T>> {
+/// Runs `f(i)` for i in 0..n on `threads` threads, calling `on_step` with the completed count after each item
+/// unless cancelled.
+fn par_map_progress<T: Send>(
+    n: usize,
+    threads: usize,
+    cancel: &AtomicBool,
+    on_step: impl Fn(usize) + Sync,
+    f: impl Fn(usize) -> T + Sync,
+) -> Vec<Option<T>> {
     let out: Vec<std::sync::Mutex<Option<T>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..threads.clamp(1, n.max(1)) {
             s.spawn(|| {
@@ -187,6 +195,10 @@ fn par_map<T: Send>(n: usize, threads: usize, cancel: &AtomicBool, f: impl Fn(us
                     }
                     let v = f(i);
                     *out[i].lock().unwrap() = Some(v);
+                    let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if !cancel.load(Ordering::Relaxed) {
+                        on_step(finished);
+                    }
                 }
             });
         }
@@ -194,10 +206,20 @@ fn par_map<T: Send>(n: usize, threads: usize, cancel: &AtomicBool, f: impl Fn(us
     out.into_iter().map(|m| m.into_inner().unwrap()).collect()
 }
 
-/// A window of one band of a date (scaled, no data NaN), None if it could not be read.
-fn read(info: &Arc<CubeInfo>, t: usize, band: i32, win: (usize, usize, usize, usize)) -> Option<Vec<f32>> {
+/// A window of one band of a date (scaled, no data NaN), None if it could not be read or was cancelled.
+fn read(
+    info: &Arc<CubeInfo>,
+    t: usize,
+    band: i32,
+    win: (usize, usize, usize, usize),
+    cancel: &AtomicBool,
+) -> Option<Vec<f32>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut buf = vec![0f32; win.2 * win.3];
-    with_thread_reader(info, |r| r.read_band_window(t, band, win, &mut buf, (win.2, win.3))).then_some(buf)
+    with_thread_reader(info, |r| r.read_band_window_cancelable(t, band, win, &mut buf, (win.2, win.3), cancel))
+        .then_some(buf)
 }
 
 /// The quality states (zeit_core::bap) of a quality band's codes.
@@ -289,139 +311,150 @@ pub fn composite(
     };
     let part = out_dir.join(".part");
     std::fs::create_dir_all(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-    let drv = gdal::DriverManager::get_driver_by_name("GTiff").map_err(|e| e.to_string())?;
-    let co = gdal::raster::RasterCreationOptions::from_iter(["TILED=YES", "BIGTIFF=IF_SAFER", "SPARSE_OK=TRUE"]);
-    let gt = info.geo_transform.map(|g| {
-        let (x0, y0) = (win[0] as f64, win[1] as f64);
-        [g[0] + x0 * g[1] + y0 * g[2], g[1], g[2], g[3] + x0 * g[4] + y0 * g[5], g[4], g[5]]
-    });
-    // the bands' wavelengths and units as the series has them (a STAC series' VRTs do): the composite opens as a
-    // spectrum, in true colour
-    let wavelengths: Vec<(String, String)> = info
-        .layers
-        .first()
-        .and_then(|l| gdal::Dataset::open(&l.path).ok())
-        .map(|ds| {
-            opts.bands
-                .iter()
-                .filter_map(|&b| ds.rasterband(b as usize).ok())
-                .filter_map(|rb| {
-                    let w = rb.metadata_item("wavelength", "")?;
-                    Some((w, rb.metadata_item("wavelength_units", "").unwrap_or_default()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let create = |f: &Path, names: &[&str], nm: &[(String, String)]| -> Result<gdal::Dataset, String> {
-        let mut ds = drv
-            .create_with_band_type_with_options::<f32, _>(f, w, h, names.len(), &co)
-            .map_err(|e| format!("{}: {e}", f.display()))?;
-        if let Some(gt) = gt {
-            ds.set_geo_transform(&gt).map_err(|e| e.to_string())?;
-        }
-        if !info.crs_wkt.is_empty() {
-            ds.set_projection(&info.crs_wkt).map_err(|e| e.to_string())?;
-        }
-        for (b, name) in names.iter().enumerate() {
-            let mut rb = ds.rasterband(b + 1).map_err(|e| e.to_string())?;
-            rb.set_no_data_value(Some(f64::NAN)).map_err(|e| e.to_string())?;
-            rb.set_description(name).map_err(|e| e.to_string())?;
-            if let Some((w, u)) = nm.get(b) {
-                rb.set_metadata_item("wavelength", w, "").map_err(|e| e.to_string())?;
-                if !u.is_empty() {
-                    rb.set_metadata_item("wavelength_units", u, "").map_err(|e| e.to_string())?;
+    let res: Result<Composited, String> = (|| {
+        let drv = gdal::DriverManager::get_driver_by_name("GTiff").map_err(|e| e.to_string())?;
+        let co = gdal::raster::RasterCreationOptions::from_iter(["TILED=YES", "BIGTIFF=IF_SAFER", "SPARSE_OK=TRUE"]);
+        let gt = info.geo_transform.map(|g| {
+            let (x0, y0) = (win[0] as f64, win[1] as f64);
+            [g[0] + x0 * g[1] + y0 * g[2], g[1], g[2], g[3] + x0 * g[4] + y0 * g[5], g[4], g[5]]
+        });
+        // the bands' wavelengths and units as the series has them (a STAC series' VRTs do): the composite opens as a
+        // spectrum, in true colour
+        let wavelengths: Vec<(String, String)> = info
+            .layers
+            .first()
+            .and_then(|l| gdal::Dataset::open(&l.path).ok())
+            .map(|ds| {
+                opts.bands
+                    .iter()
+                    .filter_map(|&b| ds.rasterband(b as usize).ok())
+                    .filter_map(|rb| {
+                        let w = rb.metadata_item("wavelength", "")?;
+                        Some((w, rb.metadata_item("wavelength_units", "").unwrap_or_default()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let create = |f: &Path, names: &[&str], nm: &[(String, String)]| -> Result<gdal::Dataset, String> {
+            let mut ds = drv
+                .create_with_band_type_with_options::<f32, _>(f, w, h, names.len(), &co)
+                .map_err(|e| format!("{}: {e}", f.display()))?;
+            if let Some(gt) = gt {
+                ds.set_geo_transform(&gt).map_err(|e| e.to_string())?;
+            }
+            if !info.crs_wkt.is_empty() {
+                ds.set_projection(&info.crs_wkt).map_err(|e| e.to_string())?;
+            }
+            for (b, name) in names.iter().enumerate() {
+                let mut rb = ds.rasterband(b + 1).map_err(|e| e.to_string())?;
+                rb.set_no_data_value(Some(f64::NAN)).map_err(|e| e.to_string())?;
+                rb.set_description(name).map_err(|e| e.to_string())?;
+                if let Some((w, u)) = nm.get(b) {
+                    rb.set_metadata_item("wavelength", w, "").map_err(|e| e.to_string())?;
+                    if !u.is_empty() {
+                        rb.set_metadata_item("wavelength_units", u, "").map_err(|e| e.to_string())?;
+                    }
                 }
             }
-        }
-        Ok(ds)
-    };
-    let names: Vec<&str> = opts.names.iter().map(String::as_str).collect();
-    let mut dss = Vec::new();
-    let mut temps = Vec::new();
-    let mut infos = Vec::new();
-    let mut info_temps = Vec::new();
-    for p in &periods {
-        let f = part.join(format!("{}_{}.tif", opts.stem, ymd(p.start)));
-        // the wavelengths when every band has one
-        let nm = if wavelengths.len() == names.len() { &wavelengths[..] } else { &[] };
-        dss.push(create(&f, &names, nm)?);
-        temps.push(f);
-        if opts.info {
-            let f = part.join("info").join(format!("{}_{}_info.tif", opts.stem, ymd(p.start)));
-            std::fs::create_dir_all(part.join("info")).map_err(|e| e.to_string())?;
-            infos.push(create(&f, &INFO_BANDS, &[])?);
-            info_temps.push(f);
-        }
-    }
-    let reads = Reads::default();
-    let blocks: Vec<(usize, usize)> =
-        (0..h).step_by(side).flat_map(|y| (0..w).step_by(side).map(move |x| (x, y))).collect();
-    let steps = blocks.len() * periods.len();
-    let mut k = 0usize;
-    for &(bx, by) in &blocks {
-        let bwin = (win[0] + bx, win[1] + by, side.min(w - bx), side.min(h - by));
-        for (pi, p) in periods.iter().enumerate() {
+            Ok(ds)
+        };
+        let names: Vec<&str> = opts.names.iter().map(String::as_str).collect();
+        let mut dss = Vec::new();
+        let mut temps = Vec::new();
+        let mut infos = Vec::new();
+        let mut info_temps = Vec::new();
+        for p in &periods {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
-            let what = format!(
-                "block {} of {}{}",
-                k / periods.len() + 1,
-                blocks.len(),
-                if periods.len() > 1 { format!(", period {} of {}", pi + 1, periods.len()) } else { String::new() }
-            );
-            progress(0.9 * k as f64 / steps as f64, &what);
-            k += 1;
-            if p.dates.is_empty() {
-                continue;
-            }
-            let dates: Vec<bap::Date> = p.dates.iter().map(|&t| date_of(t)).collect();
-            let b = match opts.method {
-                Method::Bap => bap_block(info, opts, &bopts, p, &dates, bwin, &reads, cancel)?,
-                Method::Greenest => greenest_block(info, opts, p, bwin, &reads, cancel),
-                Method::Medoid | Method::Median => typical_block(info, opts, p, bwin, &reads, cancel),
-            };
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled".into());
-            }
-            let (x, y) = (b.win.0 - win[0], b.win.1 - win[1]);
-            let n = b.win.2 * b.win.3;
-            let put = |ds: &mut gdal::Dataset, data: &[f32], bands: usize| -> Result<(), String> {
-                for band in 0..bands {
-                    let mut rb = ds.rasterband(band + 1).map_err(|e| e.to_string())?;
-                    let mut buf =
-                        gdal::raster::Buffer::new((b.win.2, b.win.3), data[band * n..(band + 1) * n].to_vec());
-                    rb.write((x as isize, y as isize), (b.win.2, b.win.3), &mut buf).map_err(|e| e.to_string())?;
-                }
-                Ok(())
-            };
-            put(&mut dss[pi], &b.out, nb)?;
+            let f = part.join(format!("{}_{}.tif", opts.stem, ymd(p.start)));
+            // the wavelengths when every band has one
+            let nm = if wavelengths.len() == names.len() { &wavelengths[..] } else { &[] };
+            dss.push(create(&f, &names, nm)?);
+            temps.push(f);
             if opts.info {
-                put(&mut infos[pi], &b.inf, INFO_BANDS.len())?;
+                let f = part.join("info").join(format!("{}_{}_info.tif", opts.stem, ymd(p.start)));
+                std::fs::create_dir_all(part.join("info")).map_err(|e| e.to_string())?;
+                infos.push(create(&f, &INFO_BANDS, &[])?);
+                info_temps.push(f);
             }
         }
-    }
-    drop(dss);
-    drop(infos);
-    let files = to_cogs(&temps, out_dir, opts.threads, &|f| progress(0.9 + 0.08 * f, "writing the COGs"), cancel)?;
-    let info_files = if opts.info {
-        let d = out_dir.join("info");
-        std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-        to_cogs(&info_temps, &d, opts.threads, &|f| progress(0.98 + 0.02 * f, "writing the info"), cancel)?
-    } else {
-        Vec::new()
-    };
+        let reads = Reads::default();
+        let blocks: Vec<(usize, usize)> =
+            (0..h).step_by(side).flat_map(|y| (0..w).step_by(side).map(move |x| (x, y))).collect();
+        let steps = blocks.len() * periods.len();
+        let mut k = 0usize;
+        for &(bx, by) in &blocks {
+            let bwin = (win[0] + bx, win[1] + by, side.min(w - bx), side.min(h - by));
+            for (pi, p) in periods.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                let what = format!(
+                    "block {} of {}{}",
+                    k / periods.len() + 1,
+                    blocks.len(),
+                    if periods.len() > 1 { format!(", period {} of {}", pi + 1, periods.len()) } else { String::new() }
+                );
+                let base = 0.9 * k as f64 / steps as f64;
+                let span = 0.9 / steps as f64;
+                let step = |f: f64, sub: &str| {
+                    progress(base + span * f.clamp(0.0, 1.0), &format!("{what}: {sub}"));
+                };
+                progress(base, &what);
+                k += 1;
+                if p.dates.is_empty() {
+                    continue;
+                }
+                let dates: Vec<bap::Date> = p.dates.iter().map(|&t| date_of(t)).collect();
+                let b = match opts.method {
+                    Method::Bap => bap_block(info, opts, &bopts, p, &dates, bwin, &reads, &step, cancel)?,
+                    Method::Greenest => greenest_block(info, opts, p, bwin, &reads, &step, cancel)?,
+                    Method::Medoid | Method::Median => typical_block(info, opts, p, bwin, &reads, &step, cancel)?,
+                };
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                let (x, y) = (b.win.0 - win[0], b.win.1 - win[1]);
+                let n = b.win.2 * b.win.3;
+                let put = |ds: &mut gdal::Dataset, data: &[f32], bands: usize| -> Result<(), String> {
+                    for band in 0..bands {
+                        let mut rb = ds.rasterband(band + 1).map_err(|e| e.to_string())?;
+                        let mut buf =
+                            gdal::raster::Buffer::new((b.win.2, b.win.3), data[band * n..(band + 1) * n].to_vec());
+                        rb.write((x as isize, y as isize), (b.win.2, b.win.3), &mut buf).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                };
+                put(&mut dss[pi], &b.out, nb)?;
+                if opts.info {
+                    put(&mut infos[pi], &b.inf, INFO_BANDS.len())?;
+                }
+            }
+        }
+        drop(dss);
+        drop(infos);
+        let files = to_cogs(&temps, out_dir, opts.threads, &|f| progress(0.9 + 0.08 * f, "writing the COGs"), cancel)?;
+        let info_files = if opts.info {
+            let d = out_dir.join("info");
+            std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+            to_cogs(&info_temps, &d, opts.threads, &|f| progress(0.98 + 0.02 * f, "writing the info"), cancel)?
+        } else {
+            Vec::new()
+        };
+        let empty = periods.iter().filter(|p| p.dates.is_empty()).count();
+        Ok(Composited {
+            files,
+            info_files,
+            periods,
+            empty,
+            reads: reads.done.into_inner(),
+            full_reads: reads.full.into_inner(),
+            failed: reads.failed.into_inner(),
+        })
+    })();
     let _ = std::fs::remove_dir_all(&part);
-    let empty = periods.iter().filter(|p| p.dates.is_empty()).count();
-    Ok(Composited {
-        files,
-        info_files,
-        periods,
-        empty,
-        reads: reads.done.into_inner(),
-        full_reads: reads.full.into_inner(),
-        failed: reads.failed.into_inner(),
-    })
+    res
 }
 
 /// The info bands of a block: each pixel's date (index into the period's dates, -1 none), score, clear count.
@@ -456,8 +489,9 @@ fn fill_winners(
     have: &[i32],
     out: &mut [f32],
     reads: &Reads,
+    step: &(dyn Fn(f64, &str) + Sync),
     cancel: &AtomicBool,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, String> {
     let n = win.2 * win.3;
     let nb = opts.bands.len();
     let to_read: Vec<usize> = (0..nb).filter(|&b| !have.contains(&opts.bands[b])).collect();
@@ -472,15 +506,33 @@ fn fill_winners(
         }
     }
     let winners: Vec<usize> = (0..p.dates.len()).filter(|&d| boxes[d][2] > 0).collect();
+    let total_jobs = winners.len() * to_read.len();
+    let mut done_jobs = 0usize;
     // a few dates at a time: their bands in memory, then put in place
     let chunk = opts.threads.max(1);
     for ws in winners.chunks(chunk) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
         let jobs: Vec<(usize, usize, [usize; 4])> =
             ws.iter().flat_map(|&d| to_read.iter().map(move |&b| (d, b))).map(|(d, b)| (d, b, boxes[d])).collect();
-        let got = par_map(jobs.len(), opts.threads, cancel, |j| {
-            let (d, b, k) = jobs[j];
-            read(info, p.dates[d], opts.bands[b], (win.0 + k[0], win.1 + k[1], k[2] - k[0], k[3] - k[1]))
-        });
+        let got = par_map_progress(
+            jobs.len(),
+            opts.threads,
+            cancel,
+            |finished| {
+                let frac = if total_jobs > 0 { (done_jobs + finished) as f64 / total_jobs as f64 } else { 1.0 };
+                step(frac, "reading winners");
+            },
+            |j| {
+                let (d, b, k) = jobs[j];
+                read(info, p.dates[d], opts.bands[b], (win.0 + k[0], win.1 + k[1], k[2] - k[0], k[3] - k[1]), cancel)
+            },
+        );
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        done_jobs += jobs.len();
         for (j, v) in got.into_iter().enumerate() {
             let (d, b, k) = jobs[j];
             let bw = k[2] - k[0];
@@ -499,7 +551,7 @@ fn fill_winners(
             }
         }
     }
-    (0..n).filter(|&i| todo[i] && date[i] >= 0 && (0..nb).any(|b| out[b * n + i].is_nan())).collect()
+    Ok((0..n).filter(|&i| todo[i] && date[i] >= 0 && (0..nb).any(|b| out[b * n + i].is_nan())).collect())
 }
 
 /// The best available pixel of a block: the quality of every date over the block and the margin of the cloud
@@ -514,6 +566,7 @@ fn bap_block(
     dates: &[bap::Date],
     win: (usize, usize, usize, usize),
     reads: &Reads,
+    step: &(dyn Fn(f64, &str) + Sync),
     cancel: &AtomicBool,
 ) -> Result<Block, String> {
     let m = if bopts.w_cloud > 0.0 && opts.qa_band > 0 { bopts.margin() } else { 0 };
@@ -526,7 +579,16 @@ fn bap_block(
     let n = win.2 * win.3;
     // the quality of each date (without a quality band: the first band's values)
     let (qband, rule) = if opts.qa_band > 0 { (opts.qa_band, opts.qa_rule) } else { (opts.bands[0], QaRule::None) };
-    let qs = par_map(nd, opts.threads, cancel, |d| read(info, p.dates[d], qband, hwin));
+    let qs = par_map_progress(
+        nd,
+        opts.threads,
+        cancel,
+        |done| step(0.45 * done as f64 / nd.max(1) as f64, "reading quality"),
+        |d| read(info, p.dates[d], qband, hwin, cancel),
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
     reads.done.fetch_add(nd * hn, Ordering::Relaxed);
     reads.full.fetch_add(nd * (opts.bands.len() + usize::from(opts.qa_band > 0)) * n, Ordering::Relaxed);
     let mut states = vec![bap::NO_DATA; nd * hn];
@@ -546,9 +608,11 @@ fn bap_block(
     let mut todo = vec![true; n];
     for round in 0..3 {
         if cancel.load(Ordering::Relaxed) {
-            break;
+            return Err("cancelled".into());
         }
+        step(0.45, "scoring pixels");
         let best = bap::best(&states, hwin.3, hwin.2, dates, bopts, opts.threads as i32)?;
+        step(0.55, "reading winners");
         let mut round_date = vec![-1i32; n];
         for i in 0..n {
             if !todo[i] {
@@ -562,7 +626,19 @@ fn bap_block(
                 clear[i] = best.clear[j];
             }
         }
-        let missing = fill_winners(info, opts, p, win, &round_date, &todo, &[], &mut out, reads, cancel);
+        let missing = fill_winners(
+            info,
+            opts,
+            p,
+            win,
+            &round_date,
+            &todo,
+            &[],
+            &mut out,
+            reads,
+            &|f, msg| step(0.55 + 0.45 * f, msg),
+            cancel,
+        )?;
         if missing.is_empty() || round == 2 {
             break;
         }
@@ -597,8 +673,9 @@ fn greenest_block(
     p: &Period,
     win: (usize, usize, usize, usize),
     reads: &Reads,
+    step: &(dyn Fn(f64, &str) + Sync),
     cancel: &AtomicBool,
-) -> Block {
+) -> Result<Block, String> {
     let n = win.2 * win.3;
     let nd = p.dates.len();
     let mut best = vec![f32::NEG_INFINITY; n];
@@ -608,14 +685,29 @@ fn greenest_block(
     let (mut best_r, mut best_v) = (vec![f32::NAN; n], vec![f32::NAN; n]);
     let with_qa = opts.qa_band > 0 && opts.qa_rule != QaRule::None;
     let per = 2 + usize::from(with_qa);
+    let total_items = nd * per;
+    let mut done_items = 0usize;
     reads.full.fetch_add(nd * (opts.bands.len() + usize::from(opts.qa_band > 0)) * n, Ordering::Relaxed);
     // a few dates at a time, in order: the earlier of equal NDVIs kept
     for ds in (0..nd).collect::<Vec<_>>().chunks(opts.threads.max(1)) {
-        let got = par_map(ds.len() * per, opts.threads, cancel, |j| {
-            let (d, k) = (ds[j / per], j % per);
-            let band = [opts.red, opts.nir, opts.qa_band][k];
-            read(info, p.dates[d], band, win)
-        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let got = par_map_progress(
+            ds.len() * per,
+            opts.threads,
+            cancel,
+            |finished| step(0.6 * (done_items + finished) as f64 / total_items.max(1) as f64, "reading NDVI/QA"),
+            |j| {
+                let (d, k) = (ds[j / per], j % per);
+                let band = [opts.red, opts.nir, opts.qa_band][k];
+                read(info, p.dates[d], band, win, cancel)
+            },
+        );
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        done_items += ds.len() * per;
         reads.done.fetch_add(got.len() * n, Ordering::Relaxed);
         for (o, &d) in ds.iter().enumerate() {
             let (Some(Some(r)), Some(Some(v))) = (&got[o * per], &got[o * per + 1]) else {
@@ -659,13 +751,25 @@ fn greenest_block(
         out[b * n..(b + 1) * n].copy_from_slice(kept);
     }
     let todo = vec![true; n];
-    let missing = fill_winners(info, opts, p, win, &date, &todo, &[opts.red, opts.nir], &mut out, reads, cancel);
+    let missing = fill_winners(
+        info,
+        opts,
+        p,
+        win,
+        &date,
+        &todo,
+        &[opts.red, opts.nir],
+        &mut out,
+        reads,
+        &|f, msg| step(0.6 + 0.4 * f, msg),
+        cancel,
+    )?;
     for i in missing {
         date[i] = -1;
     }
     let score: Vec<f32> = (0..n).map(|i| if date[i] >= 0 { best[i] } else { f32::NAN }).collect();
     let inf = if opts.info { info_of(info, p, &date, &score, &clear) } else { Vec::new() };
-    Block { win, out, inf }
+    Ok(Block { win, out, inf })
 }
 
 /// The medoid or the median of a block: every date's bands and quality.
@@ -675,18 +779,29 @@ fn typical_block(
     p: &Period,
     win: (usize, usize, usize, usize),
     reads: &Reads,
+    step: &(dyn Fn(f64, &str) + Sync),
     cancel: &AtomicBool,
-) -> Block {
+) -> Result<Block, String> {
     let n = win.2 * win.3;
     let nd = p.dates.len();
     let nb = opts.bands.len();
     let with_qa = opts.qa_band > 0 && opts.qa_rule != QaRule::None;
     let per = nb + usize::from(with_qa);
-    let got = par_map(nd * per, opts.threads, cancel, |j| {
-        let (d, k) = (j / per, j % per);
-        let band = if k < nb { opts.bands[k] } else { opts.qa_band };
-        read(info, p.dates[d], band, win)
-    });
+    let total_reads = nd * per;
+    let got = par_map_progress(
+        total_reads,
+        opts.threads,
+        cancel,
+        |done| step(0.8 * done as f64 / total_reads.max(1) as f64, "reading bands"),
+        |j| {
+            let (d, k) = (j / per, j % per);
+            let band = if k < nb { opts.bands[k] } else { opts.qa_band };
+            read(info, p.dates[d], band, win, cancel)
+        },
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
     reads.done.fetch_add(got.len() * n, Ordering::Relaxed);
     reads.full.fetch_add(nd * (nb + usize::from(opts.qa_band > 0)) * n, Ordering::Relaxed);
     // dates x bands x pixels, NaN where the quality masks or a band failed
@@ -712,10 +827,17 @@ fn typical_block(
         }
     }
     let c = if opts.method == Method::Medoid { Composite::Medoid } else { Composite::Median };
+    let label = if opts.method == Method::Medoid { "medoid" } else { "median" };
     let mut out = vec![f32::NAN; nb * n];
     let mut clear = vec![0u16; n];
     let (mut obs, mut tmp, mut comp) = (Vec::with_capacity(nd * nb), Vec::new(), vec![0f64; nb]);
     for i in 0..n {
+        if i & 2047 == 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            step(0.8 + 0.2 * i as f64 / n.max(1) as f64, label);
+        }
         obs.clear();
         for d in 0..nd {
             let mut all = true;
@@ -738,7 +860,7 @@ fn typical_block(
     } else {
         Vec::new()
     };
-    Block { win, out, inf }
+    Ok(Block { win, out, inf })
 }
 
 #[cfg(test)]
@@ -777,5 +899,103 @@ mod qa_tests {
             states(QaRule::Scl, QaMask::DEFAULT, &s),
             [bap::CLEAR, bap::CLOUD, bap::CLOUD, bap::CLOUD, bap::NO_DATA, bap::CLEAR, bap::CLEAR, bap::NO_DATA]
         );
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use janus_cube::{BandSelection, open_cube};
+
+    fn make_series(dir: &Path) -> Arc<CubeInfo> {
+        let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+        let mut inputs = Vec::new();
+        for (i, date) in ["20200101", "20200110"].iter().enumerate() {
+            let path = dir.join(format!("s_{date}.tif"));
+            let mut ds = drv.create_with_band_type::<f32, _>(&path, 8, 8, 2).unwrap();
+            ds.set_geo_transform(&[0.0, 10.0, 0.0, 80.0, 0.0, -10.0]).unwrap();
+            for b in 1..=2 {
+                let mut rb = ds.rasterband(b).unwrap();
+                let data = vec![(i + b) as f32; 64];
+                let mut buf = gdal::raster::Buffer::new((8, 8), data);
+                rb.write((0, 0), (8, 8), &mut buf).unwrap();
+            }
+            drop(ds);
+            inputs.push(path.to_string_lossy().into_owned());
+        }
+        Arc::new(open_cube(&inputs, &BandSelection::default()).unwrap())
+    }
+
+    #[test]
+    fn precancelled_composite_cleans_part_dir() {
+        let base = std::env::temp_dir().join(format!("janus_zeit_comp_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let info = make_series(&base);
+        for method in [Method::Bap, Method::Greenest, Method::Median] {
+            let out_dir = base.join(format!("out_{}", method.id()));
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let opts = CompOptions {
+                method,
+                bands: vec![1, 2],
+                names: vec!["b1".into(), "b2".into()],
+                red: 1,
+                nir: 2,
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(true);
+            let res = composite(&info, &opts, &out_dir, &|_, _| {}, &cancel);
+            assert_eq!(res.unwrap_err(), "cancelled", "method {method:?}");
+            assert!(!out_dir.join(".part").exists(), ".part should be removed for {method:?}");
+        }
+        drop(info);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Cancelled at each step of its progress in turn: always "cancelled", nothing half-written left; not cancelled, it
+    /// still ends.
+    #[test]
+    fn a_composite_cancelled_half_way_leaves_nothing() {
+        let base = std::env::temp_dir().join(format!("janus_zeit_comp_midway_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let info = make_series(&base);
+        for method in [Method::Bap, Method::Greenest, Method::Medoid, Method::Median] {
+            let opts = CompOptions {
+                method,
+                bands: vec![1, 2],
+                names: vec!["b1".into(), "b2".into()],
+                red: 1,
+                nir: 2,
+                threads: 2,
+                ..Default::default()
+            };
+            let run = |out: &Path, stop_at: usize| {
+                std::fs::create_dir_all(out).unwrap();
+                let (cancel, calls) = (AtomicBool::new(false), AtomicUsize::new(0));
+                let progress = |_: f64, _: &str| {
+                    if calls.fetch_add(1, Ordering::Relaxed) + 1 == stop_at {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                };
+                let r = composite(&info, &opts, out, &progress, &cancel);
+                (r, calls.load(Ordering::Relaxed))
+            };
+            let whole = base.join(format!("{}_whole", method.id()));
+            let (r, calls) = run(&whole, usize::MAX);
+            let files = r.unwrap().files;
+            assert!(!files.is_empty() && files.iter().all(|f| Path::new(f).is_file()), "{method:?}");
+            assert!(!whole.join(".part").exists());
+            // its last call may come after the last file is in place: up to the first half of them
+            for stop_at in 1..=calls / 2 {
+                let out = base.join(format!("{}_{stop_at}", method.id()));
+                let (r, _) = run(&out, stop_at);
+                assert_eq!(r.err().as_deref(), Some("cancelled"), "{method:?} at call {stop_at} of {calls}");
+                let left: Vec<_> = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name()).collect();
+                assert!(left.is_empty(), "{method:?} at call {stop_at} of {calls} left {left:?}");
+            }
+        }
+        drop(info);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

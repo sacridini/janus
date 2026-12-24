@@ -489,9 +489,9 @@ impl Overview {
                     }
                     // a source row into the overview's columns: GDAL's nearest neighbour as in a read of the whole
                     // date (the same columns; the rows are the ones it samples)
-                    (j0..j1)
-                        .zip(rows.chunks_mut(ow))
-                        .all(|(j, out)| r.read_window(f.i, (0, f.ys[j], w, 1), out, (ow, 1)))
+                    (j0..j1).zip(rows.chunks_mut(ow)).all(|(j, out)| {
+                        r.read_window_cancelable(f.i, (0, f.ys[j], w, 1), out, (ow, 1), &self.abandoned)
+                    })
                 });
             if ok {
                 f.buf.lock().unwrap()[j0 * ow..j1 * ow].copy_from_slice(&rows);
@@ -605,8 +605,10 @@ impl Overview {
     fn read_date(&self, r: &mut CubeReader, i: usize, rows: Range<usize>, out: &mut [f32]) -> bool {
         let (win, size) = ((0, 0, self.info.width, self.info.height), (self.w, self.h));
         match &self.average {
-            Some(a) => a.read(win, size, rows, out, |win, buf, size| r.read_window(i, win, buf, size)),
-            None => r.read_window(i, win, out, size),
+            Some(a) => a.read(win, size, rows, out, |win, buf, size| {
+                r.read_window_cancelable(i, win, buf, size, &self.abandoned)
+            }),
+            None => r.read_window_cancelable(i, win, out, size, &self.abandoned),
         }
     }
 

@@ -437,6 +437,9 @@ impl Options {
 /// The exit code of a tour or a test run in the window (main returns it once the window closed).
 pub static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// Set in `on_exit` when background jobs or GDAL/libcurl reads are still in flight after cooperative shutdown.
+pub static FAST_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Times since the process started (ms), as the C++'s --measure-startup prints them.
 #[derive(Default)]
 pub struct Startup {
@@ -2975,6 +2978,46 @@ impl State {
             }
         }
     }
+
+    /// Cancels background tasks, searches, exports and cache reads, waits briefly for them to stop, and returns
+    /// whether any work is still in flight (requiring a fast process exit to avoid DllMain deadlocks).
+    pub(crate) fn shutdown_jobs(&mut self) -> bool {
+        janus_cache::begin_shutdown();
+        for j in &self.zeit.jobs {
+            j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.stac.cancel_search();
+        for j in &self.exports {
+            j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(s) = &self.session {
+            s.s.full_res.abandon();
+            s.s.overview.abandon();
+        }
+        for l in &self.layers {
+            if let Some(s) = &l.session {
+                s.s.full_res.abandon();
+                s.s.overview.abandon();
+            }
+        }
+        crate::downloads::wake();
+        let any_running = || {
+            self.zeit.jobs.iter().any(|j| j.status.lock().unwrap().state == crate::zeit::JobState::Running)
+                || self.exports.iter().any(|j| j.state() == crate::exports::ExportState::Running)
+        };
+        if any_running() {
+            let deadline = Instant::now() + std::time::Duration::from_millis(500);
+            while any_running() && Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        let pending_pools = self
+            .session
+            .iter()
+            .chain(self.layers.iter().filter_map(|l| l.session.as_ref()))
+            .any(|s| s.s.fg().pending() > 0 || s.s.bg().pending() > 0);
+        any_running() || self.stac.is_searching() || pending_pools
+    }
 }
 
 /// The tabs dragged out of the dock into floating windows (egui_dock's): taken out, to become windows of their own.
@@ -3488,6 +3531,12 @@ impl eframe::App for JanusApp {
         s.frame += 1;
         if s.frame <= 2 || s.opts.screenshot.is_some() && !s.screenshot_asked {
             ctx.request_repaint();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        if self.state.shutdown_jobs() {
+            FAST_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }

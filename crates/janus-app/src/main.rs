@@ -821,10 +821,46 @@ fn main() -> eframe::Result<()> {
     crash::clean_exit();
     run?;
     let rc = app::EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed);
+    if app::FAST_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        fast_exit(rc);
+    }
     if rc != 0 {
         std::process::exit(rc);
     }
     Ok(())
+}
+
+/// Terminates the process immediately after session save and `crash::clean_exit()`.
+fn fast_exit(code: i32) -> ! {
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn TerminateProcess(process: isize, exit_code: u32) -> i32;
+        }
+        // SAFETY: terminating our own process avoids DllMain deadlocks with GDAL/libcurl worker threads still in
+        // flight after session save and `crash::clean_exit()` have completed.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+        }
+        std::process::exit(code);
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn _exit(status: std::ffi::c_int) -> !;
+        }
+        // SAFETY: `_exit` exits immediately without running atexit handlers that could deadlock on in-flight
+        // GDAL/libcurl threads after session save and `crash::clean_exit()`.
+        unsafe { _exit(code) }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        std::process::exit(code);
+    }
 }
 
 /// The numbers of an option, "A,B,C" (or "A, B, C"); also as separate arguments, as PowerShell passes an unquoted

@@ -5,9 +5,11 @@
 //!
 //! Done in blocks of rows (every date of a block in memory), its pixels on `threads` threads.
 
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gdal::Metadata;
 use janus_cube::dates::{civil_from_days, days_from_civil};
@@ -462,8 +464,22 @@ struct SendPtr(*mut f32);
 // SAFETY: the threads write disjoint pixels.
 unsafe impl Sync for SendPtr {}
 
+struct CogProgress<'a> {
+    f: &'a dyn Fn(f64),
+    cancel: &'a AtomicBool,
+}
+
+unsafe extern "C" fn on_cog_progress(done: f64, _msg: *const c_char, data: *mut c_void) -> c_int {
+    // SAFETY: `data` points to the live `CogProgress` on the caller's stack for the duration of `GDALCreateCopy`.
+    let p = unsafe { &*(data as *const CogProgress<'_>) };
+    if !p.cancel.load(Ordering::Relaxed) {
+        (p.f)(done.clamp(0.0, 1.0));
+    }
+    c_int::from(!p.cancel.load(Ordering::Relaxed))
+}
+
 /// Files made cloud-optimized GeoTIFFs in `out`, `<stem>.tif` each (4 at once, `threads` / 4 threads each, 2 at
-/// least).
+/// least). Written via `.part` files and renamed when complete, with cooperative cancellation and continuous progress.
 pub(crate) fn to_cogs(
     files: &[PathBuf],
     out: &Path,
@@ -471,15 +487,35 @@ pub(crate) fn to_cogs(
     progress: &(dyn Fn(f64) + Sync),
     cancel: &AtomicBool,
 ) -> Result<Vec<String>, String> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
     let next = AtomicUsize::new(0);
-    let done = AtomicUsize::new(0);
-    let results: Vec<std::sync::Mutex<Option<Result<String, String>>>> =
-        files.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let fracs = Mutex::new(vec![0.0f64; files.len()]);
+    let report = |i: usize, done: f64| {
+        let avg = {
+            let mut g = fracs.lock().unwrap();
+            if done > g[i] {
+                g[i] = done.clamp(0.0, 1.0);
+            }
+            g.iter().sum::<f64>() / g.len() as f64
+        };
+        progress(avg);
+    };
+    let results: Vec<Mutex<Option<Result<String, String>>>> = files.iter().map(|_| Mutex::new(None)).collect();
     let each = format!("NUM_THREADS={}", (threads / 4.min(files.len()).max(1)).max(2));
     let each = each.as_str();
     std::thread::scope(|s| {
         for _ in 0..4.min(files.len()) {
             s.spawn(|| {
+                let raw_opts =
+                    ["COMPRESS=DEFLATE", "PREDICTOR=YES", "BIGTIFF=IF_SAFER", each, "OVERVIEW_RESAMPLING=NEAREST"];
+                let c_opts: Vec<CString> = raw_opts.iter().map(|opt| CString::new(*opt).unwrap()).collect();
+                let mut opt_ptrs: Vec<*mut c_char> = c_opts.iter().map(|opt| opt.as_ptr() as *mut c_char).collect();
+                opt_ptrs.push(ptr::null_mut());
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= files.len() || cancel.load(Ordering::Relaxed) {
@@ -487,22 +523,62 @@ pub(crate) fn to_cogs(
                     }
                     let src = &files[i];
                     let dst = out.join(src.file_stem().unwrap_or_default()).with_extension("tif");
-                    let r = (|| {
+                    let part = PathBuf::from(format!("{}.part", dst.display()));
+                    let r = (|| -> Result<String, String> {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("cancelled".into());
+                        }
                         let ds = gdal::Dataset::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
                         let drv = gdal::DriverManager::get_driver_by_name("COG").map_err(|e| e.to_string())?;
-                        let co = gdal::raster::RasterCreationOptions::from_iter([
-                            "COMPRESS=DEFLATE",
-                            "PREDICTOR=YES",
-                            "BIGTIFF=IF_SAFER",
-                            each,
-                            "OVERVIEW_RESAMPLING=NEAREST",
-                        ]);
-                        ds.create_copy(&drv, &dst, &co).map_err(|e| format!("{}: {e}", dst.display()))?;
+                        let c_part = CString::new(part.to_string_lossy().as_ref())
+                            .map_err(|e| format!("{}: {e}", part.display()))?;
+                        let update = |f: f64| report(i, f);
+                        let prog = CogProgress { f: &update, cancel };
+                        let (mut ok, mut err) = (false, String::new());
+                        // SAFETY: `drv`, `ds`, `c_part`, `opt_ptrs`, and `prog` all stay valid for the duration of
+                        // `GDALCreateCopy`. `opt_ptrs` is null-terminated.
+                        unsafe {
+                            gdal_sys::CPLErrorReset();
+                            let out_ds = gdal_sys::GDALCreateCopy(
+                                drv.c_driver(),
+                                c_part.as_ptr(),
+                                ds.c_dataset(),
+                                0,
+                                opt_ptrs.as_ptr().cast_mut(),
+                                Some(on_cog_progress),
+                                &prog as *const CogProgress<'_> as *mut c_void,
+                            );
+                            if !out_ds.is_null() {
+                                ok = true;
+                                gdal_sys::GDALClose(out_ds);
+                            }
+                            let last_err = gdal_sys::CPLGetLastErrorType();
+                            if !ok || last_err >= gdal_sys::CPLErr::CE_Failure {
+                                ok = false;
+                                let msg = gdal_sys::CPLGetLastErrorMsg();
+                                err = if msg.is_null() {
+                                    "could not write the COG".into()
+                                } else {
+                                    CStr::from_ptr(msg).to_string_lossy().into_owned()
+                                };
+                            }
+                        }
+                        drop(ds);
+                        if !ok || cancel.load(Ordering::Relaxed) {
+                            let _ = std::fs::remove_file(&part);
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err("cancelled".into());
+                            }
+                            return Err(format!("{}: {err}", dst.display()));
+                        }
+                        std::fs::rename(&part, &dst).map_err(|e| {
+                            let _ = std::fs::remove_file(&part);
+                            format!("{}: {e}", dst.display())
+                        })?;
+                        report(i, 1.0);
                         Ok(dst.to_string_lossy().into_owned())
                     })();
                     *results[i].lock().unwrap() = Some(r);
-                    let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    progress(d as f64 / files.len() as f64);
                 }
             });
         }
@@ -570,5 +646,27 @@ mod tests {
         fill(Fill::Whittaker(1.0), &x, &mut y, 0.0, &mut z);
         assert_eq!((y[0], y[1], y[3]), (1.0, 2.0, 4.0));
         assert!((y[2] - 3.0).abs() < 0.2, "{}", y[2]);
+    }
+
+    #[test]
+    fn to_cogs_precancelled_writes_nothing() {
+        let base = std::env::temp_dir().join(format!("janus_zeit_tocogs_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let src = base.join("sample.tif");
+        let out_dir = base.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+        let ds = drv.create_with_band_type::<f32, _>(&src, 8, 8, 1).unwrap();
+        let mut rb = ds.rasterband(1).unwrap();
+        let mut buf = gdal::raster::Buffer::new((8, 8), vec![1.0f32; 64]);
+        rb.write((0, 0), (8, 8), &mut buf).unwrap();
+        drop(ds);
+        let cancel = AtomicBool::new(true);
+        let res = to_cogs(&[src], &out_dir, 2, &|_| {}, &cancel);
+        assert_eq!(res.unwrap_err(), "cancelled");
+        assert!(!out_dir.join("sample.tif").exists());
+        assert!(!out_dir.join("sample.tif.part").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

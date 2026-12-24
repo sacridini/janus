@@ -260,17 +260,36 @@ fn read_geoms(
 ) -> HashMap<String, Result<Geom, String>> {
     let mut out = HashMap::new();
     let n = paths.len();
-    for chunk in paths.chunks(8) {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let got: Vec<(String, Result<Geom, String>)> = std::thread::scope(|s| {
-            let hs: Vec<_> = chunk.iter().map(|(k, p)| (k.clone(), s.spawn(move || read_geom(p)))).collect();
-            hs.into_iter().map(|(k, h)| (k, h.join().unwrap_or_else(|_| Err("panicked".into())))).collect()
-        });
-        out.extend(got);
-        progress(0.5 * out.len() as f64 / n.max(1) as f64, &format!("reading the grids of {} files", n));
+    if n == 0 || cancel.load(Ordering::Relaxed) {
+        return out;
     }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        for _ in 0..8.min(n) {
+            let tx = tx.clone();
+            let (next, paths) = (&next, &paths);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= n || cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let (k, p) = &paths[i];
+                    if tx.send((k.clone(), read_geom(p))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (k, res) in rx {
+            if !cancel.load(Ordering::Relaxed) {
+                out.insert(k, res);
+            }
+            progress(0.5 * out.len() as f64 / n.max(1) as f64, &format!("reading the grids of {} files", n));
+        }
+    });
     out
 }
 
@@ -313,6 +332,9 @@ pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool
                 if let Some((acc, cont, _)) = it.assets.get(&b.key).and_then(|a| azure_blob(&a.href))
                     && signed.insert((acc.clone(), cont.clone()))
                 {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled".into());
+                    }
                     crate::stac::sign_planetary(&it.collection, &acc, &cont)?;
                 }
             }
@@ -624,7 +646,7 @@ pub fn download(
             sc.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= n || failed.load(Ordering::Relaxed) {
+                    if i >= n || failed.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     let f = &files[i];
@@ -684,6 +706,9 @@ fn download_one(f: &str, out: &Path, stem: &str, p: &Progress) -> Result<String,
     let part = out.join(format!("{stem}.tif.part"));
     let plain = out.join(format!("{stem}.computed.tif.part"));
     // a calculator's band computed here first, the rest of the date's share its COG
+    if p.stopped() {
+        return Err(if p.also.load(Ordering::Relaxed) { "cancelled".into() } else { "stopped".into() });
+    }
     const SHARE: f64 = 0.8;
     let r = computed(f, &plain, p, SHARE);
     if let Some(Err(e)) = r {
@@ -691,6 +716,12 @@ fn download_one(f: &str, out: &Path, stem: &str, p: &Progress) -> Result<String,
         return Err(if p.also.load(Ordering::Relaxed) { "cancelled".into() } else { e });
     }
     let (from, rest) = if r.is_some() { (plain.to_string_lossy().into_owned(), SHARE) } else { (f.to_string(), 0.0) };
+    if p.stopped() {
+        if from != f {
+            let _ = std::fs::remove_file(&plain);
+        }
+        return Err(if p.also.load(Ordering::Relaxed) { "cancelled".into() } else { "stopped".into() });
+    }
     let report = |d: f64| (p.f)(rest + d * (1.0 - rest));
     let p = &Progress { f: &report, cancel: p.cancel, also: p.also };
     let r = translate(f, &from, &part, stem, p);
@@ -698,6 +729,10 @@ fn download_one(f: &str, out: &Path, stem: &str, p: &Progress) -> Result<String,
         let _ = std::fs::remove_file(&plain);
     }
     r?;
+    if p.stopped() {
+        let _ = std::fs::remove_file(&part);
+        return Err(if p.also.load(Ordering::Relaxed) { "cancelled".into() } else { "stopped".into() });
+    }
     std::fs::rename(&part, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
     (p.f)(1.0);
     Ok(dst.to_string_lossy().into_owned())
@@ -705,6 +740,9 @@ fn download_one(f: &str, out: &Path, stem: &str, p: &Progress) -> Result<String,
 
 /// `from` (the date `f`, or what was computed of it) written as a COG at `part`.
 fn translate(f: &str, from: &str, part: &Path, stem: &str, p: &Progress) -> Result<(), String> {
+    if p.stopped() {
+        return Err(if p.also.load(Ordering::Relaxed) { "cancelled".into() } else { "stopped".into() });
+    }
     let src = crate::open_raster(from).map_err(|e| format!("{f}: {e}"))?;
     let mut a: Vec<String> = [
         "-of",
@@ -1024,6 +1062,36 @@ mod tests {
         let err = check_bdc_token(&bdc_unsigned, crate::stac::BDC_TOKEN_REQUIRED_UNIX).unwrap_err();
         assert!(err.contains(crate::stac::BDC_TOKEN_URL) && err.contains("BDC_ACCESS_KEY"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_respects_cancel() {
+        let dir = std::env::temp_dir().join(format!("janus-cube-test-download-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cancel = AtomicBool::new(true);
+        let err = download(&["nonexistent.vrt".to_string()], &dir, &|_, _| {}, &cancel).unwrap_err();
+        assert_eq!(err, "cancelled");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_respects_cancel() {
+        let dir = std::env::temp_dir().join(format!("janus-cube-test-build-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let band =
+            BandChoice { key: "red".into(), label: "Red (B04)".into(), wavelength_nm: None, quality: QaRule::None };
+        let spec = BuildSpec {
+            items: vec![s2_item("S2A_23LKC_20230723_0_L2A", 19561, 5.0, None)],
+            bands: vec![band],
+            bbox: [-46.4, -21.9, -46.3, -21.8],
+            res: None,
+            dir: dir.clone(),
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(true);
+        let err = build(&spec, &|_, _| {}, &cancel).unwrap_err();
+        assert_eq!(err, "cancelled");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

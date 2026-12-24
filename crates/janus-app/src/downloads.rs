@@ -78,6 +78,11 @@ pub fn turn(status: &Arc<Mutex<JobStatus>>, cancel: &AtomicBool) -> Result<Turn,
     let mut said = usize::MAX;
     loop {
         let pos = l.waiting.iter().position(|w| w.1 == ticket).unwrap_or(0);
+        if cancel.load(Ordering::Relaxed) {
+            l.waiting.retain(|w| w.1 != ticket);
+            cv.notify_all();
+            return Err("cancelled".into());
+        }
         if pos == 0 && l.running < l.at_once {
             l.waiting.pop_front();
             l.running += 1;
@@ -86,11 +91,6 @@ pub fn turn(status: &Arc<Mutex<JobStatus>>, cancel: &AtomicBool) -> Result<Turn,
                 c.request_repaint();
             }
             return Ok(Turn(()));
-        }
-        if cancel.load(Ordering::Relaxed) {
-            l.waiting.retain(|w| w.1 != ticket);
-            cv.notify_all();
-            return Err("cancelled".into());
         }
         // ahead of it: those waiting before it, and the downloads transferring when it is first
         let ahead = pos + if pos == 0 { l.running } else { 0 };
@@ -142,10 +142,21 @@ pub fn move_first(status: &Arc<Mutex<JobStatus>>) {
     }
 }
 
+/// Wakes waiting threads immediately (after a cancellation) and asks the UI to repaint.
+pub fn wake() {
+    let (m, cv) = &*LINE;
+    if let Some(c) = &m.lock().unwrap().ctx {
+        c.request_repaint();
+    }
+    cv.notify_all();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::zeit::JobState;
+
+    static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     fn status() -> Arc<Mutex<JobStatus>> {
         Arc::new(Mutex::new(JobStatus {
@@ -161,6 +172,7 @@ mod tests {
     /// Two at once: the third waits until one ends, a cancelled one leaves the line, moving up goes next.
     #[test]
     fn at_most_n_at_once_in_order() {
+        let _g = TEST_LOCK.lock().unwrap();
         set_at_once(2);
         let (a, b, c, d) = (status(), status(), status(), status());
         let no = AtomicBool::new(false);
@@ -196,6 +208,16 @@ mod tests {
         hd.join().unwrap();
         assert_eq!(*got.lock().unwrap(), vec!["d"]);
         drop(tb);
+        assert_eq!(counts(), (0, 0));
+    }
+
+    #[test]
+    fn cancelled_before_turn_never_takes_slot() {
+        let _g = TEST_LOCK.lock().unwrap();
+        set_at_once(2);
+        let s = status();
+        let cancel = AtomicBool::new(true);
+        assert!(matches!(turn(&s, &cancel), Err(e) if e == "cancelled"));
         assert_eq!(counts(), (0, 0));
     }
 }

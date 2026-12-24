@@ -910,7 +910,7 @@ impl FullResCache {
                 if let Some(p) = &prefetch {
                     p.wait_for((by + 1) as f64 / self.nby as f64);
                 }
-                if !reader.read_window(t, (0, y0, self.w, bh), &mut band, (self.w, bh)) {
+                if !reader.read_window_cancelable(t, (0, y0, self.w, bh), &mut band, (self.w, bh), &self.abandoned) {
                     read_failed.store(true, Ordering::Relaxed);
                     break;
                 }

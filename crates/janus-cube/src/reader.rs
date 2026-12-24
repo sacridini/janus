@@ -4,10 +4,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gdal::Dataset;
-use gdal::raster::ResampleAlg;
 
 use crate::calc::eval::{CalcVrt, How, Part};
 use crate::raw_blocks::{RawBlocks, SysBuf};
@@ -154,6 +153,58 @@ fn rows_window(
     ((x, iy, w, iy1 - iy), [x as f64, fy, w as f64, fh])
 }
 
+unsafe extern "C" fn cancel_progress(
+    _complete: f64,
+    _msg: *const std::ffi::c_char,
+    data: *mut std::ffi::c_void,
+) -> std::ffi::c_int {
+    // SAFETY: `data` points to a live `AtomicBool` for the duration of the GDALRasterIOEx call.
+    let cancel = unsafe { &*(data as *const AtomicBool) };
+    std::ffi::c_int::from(!cancel.load(Ordering::Relaxed))
+}
+
+fn read_band_f32(
+    rb: &gdal::raster::RasterBand,
+    (x, y, w, h): (usize, usize, usize, usize),
+    (bw, bh): (usize, usize),
+    out: &mut [f32],
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) || out.len() < bw * bh {
+        return false;
+    }
+    let mut extra = gdal_sys::GDALRasterIOExtraArg {
+        nVersion: 1,
+        eResampleAlg: gdal_sys::GDALRIOResampleAlg::GRIORA_NearestNeighbour,
+        pfnProgress: cancel.map(|_| cancel_progress as _),
+        pProgressData: cancel.map_or(std::ptr::null_mut(), |c| c as *const AtomicBool as *mut std::ffi::c_void),
+        bFloatingPointWindowValidity: 0,
+        dfXOff: 0.0,
+        dfYOff: 0.0,
+        dfXSize: 0.0,
+        dfYSize: 0.0,
+    };
+    // SAFETY: a live band, a buffer of at least bw × bh floats, the extra arguments and cancel flag alive for the call.
+    let err = unsafe {
+        gdal_sys::GDALRasterIOEx(
+            rb.c_rasterband(),
+            gdal_sys::GDALRWFlag::GF_Read,
+            x as i32,
+            y as i32,
+            w as i32,
+            h as i32,
+            out.as_mut_ptr() as *mut std::ffi::c_void,
+            bw as i32,
+            bh as i32,
+            gdal_sys::GDALDataType::GDT_Float32,
+            0,
+            0,
+            &mut extra,
+        )
+    };
+    err == gdal_sys::CPLErr::CE_None && !cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+}
+
 /// Output rows j0..j1 of a window (x, y, w, h) read into bw × bh, as the whole read would sample them: the source
 /// window of those rows given to GDAL as a floating-point window.
 fn read_rows(
@@ -163,22 +214,26 @@ fn read_rows(
     (bw, bh): (usize, usize),
     (j0, j1): (usize, usize),
     out: &mut [f32],
+    cancel: Option<&AtomicBool>,
 ) -> bool {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return false;
+    }
     let Ok(rb) = ds.rasterband(band) else { return false };
     let ((_, iy, _, rows), [_, fy, _, fh]) = rows_window((x, y, w, h), bh, (j0, j1));
     let iy1 = iy + rows;
     let mut extra = gdal_sys::GDALRasterIOExtraArg {
         nVersion: 1,
         eResampleAlg: gdal_sys::GDALRIOResampleAlg::GRIORA_NearestNeighbour,
-        pfnProgress: None,
-        pProgressData: std::ptr::null_mut(),
+        pfnProgress: cancel.map(|_| cancel_progress as _),
+        pProgressData: cancel.map_or(std::ptr::null_mut(), |c| c as *const AtomicBool as *mut std::ffi::c_void),
         bFloatingPointWindowValidity: 1,
         dfXOff: x as f64,
         dfYOff: fy,
         dfXSize: w as f64,
         dfYSize: fh,
     };
-    // SAFETY: a live band, a buffer of bw × (j1 - j0) floats, the extra arguments alive for the call.
+    // SAFETY: a live band, a buffer of bw × (j1 - j0) floats, the extra arguments and cancel flag alive for the call.
     let err = unsafe {
         gdal_sys::GDALRasterIOEx(
             rb.c_rasterband(),
@@ -196,7 +251,7 @@ fn read_rows(
             &mut extra,
         )
     };
-    err == gdal_sys::CPLErr::CE_None
+    err == gdal_sys::CPLErr::CE_None && !cancel.is_some_and(|c| c.load(Ordering::Relaxed))
 }
 
 /// Whether output row j may begin a chunk of a window's rows (y, h) read into bh rows (read_rows): its source row
@@ -273,7 +328,11 @@ impl CubeReader {
         (x, y, w, h): (usize, usize, usize, usize),
         buf: &mut [f32],
         (bw, bh): (usize, usize),
+        cancel: Option<&AtomicBool>,
     ) -> Option<BandMeta> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
         let l = &self.info.layers[layer];
         let band = if b <= 0 { l.band } else { b + l.band_base };
         // a calculator's VRT read here, else (or what is not read here) through GDAL
@@ -338,7 +397,16 @@ impl CubeReader {
             let read = move |ds: &Dataset, run: &[(usize, usize)], out: &mut [f32]| -> bool {
                 let j0 = run[0].0;
                 run.iter().all(|&(a, b)| {
-                    read_rows(ds, band as usize, (x, y, w, h), (bw, bh), (a, b), &mut out[(a - j0) * bw..(b - j0) * bw])
+                    !cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+                        && read_rows(
+                            ds,
+                            band as usize,
+                            (x, y, w, h),
+                            (bw, bh),
+                            (a, b),
+                            &mut out[(a - j0) * bw..(b - j0) * bw],
+                            cancel,
+                        )
                 })
             };
             if runs.len() == 1 && chunks.is_some() {
@@ -365,30 +433,23 @@ impl CubeReader {
             }
         }
         // a calculator's VRT read block by block (its bands may have many sources, all read for a request)
-        crate::calc::vrt::with_block_reads(blocks, || {
-            rb.read_into_slice::<f32>(
-                (x as isize, y as isize),
-                (w, h),
-                (bw, bh),
-                &mut buf[..bw * bh],
-                Some(ResampleAlg::NearestNeighbour),
-            )
-        })
-        .ok()?;
+        if !crate::calc::vrt::with_block_reads(blocks, || {
+            read_band_f32(&rb, (x, y, w, h), (bw, bh), &mut buf[..bw * bh], cancel)
+        }) {
+            return None;
+        }
         match compact {
             Some((Encoding::Aef, _)) => crate::compact::decode_aef_in_place(&mut buf[..bw * bh]),
             Some((Encoding::Scaled, scale_band)) => {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return None;
+                }
                 // the date's scale band over the same window, resampled the same way
                 let sb = ds.rasterband(usize::try_from(scale_band).ok().filter(|&s| s > 0)?).ok()?;
                 self.scale.resize(bw * bh, 0.0);
-                sb.read_into_slice::<f32>(
-                    (x as isize, y as isize),
-                    (w, h),
-                    (bw, bh),
-                    &mut self.scale[..bw * bh],
-                    Some(ResampleAlg::NearestNeighbour),
-                )
-                .ok()?;
+                if !read_band_f32(&sb, (x, y, w, h), (bw, bh), &mut self.scale[..bw * bh], cancel) {
+                    return None;
+                }
                 crate::compact::decode_scaled_in_place(&mut buf[..bw * bh], &self.scale[..bw * bh]);
                 // a large window's buffer is not kept by the thread
                 if bw * bh > 1 << 22 {
@@ -515,7 +576,18 @@ impl CubeReader {
         buf: &mut [f32],
         size: (usize, usize),
     ) -> bool {
-        self.quantity(layer, size.0 * size.1, buf, &mut |r, b, out| r.read_raw(layer, b, win, out, size))
+        self.quantity(layer, size.0 * size.1, buf, &mut |r, b, out| r.read_raw(layer, b, win, out, size, None))
+    }
+
+    pub fn read_window_cancelable(
+        &mut self,
+        layer: usize,
+        win: (usize, usize, usize, usize),
+        buf: &mut [f32],
+        size: (usize, usize),
+        cancel: &AtomicBool,
+    ) -> bool {
+        self.quantity(layer, size.0 * size.1, buf, &mut |r, b, out| r.read_raw(layer, b, win, out, size, Some(cancel)))
     }
 
     /// Prepares every band of `pixels` (source x, y, all in one block) of a pixel-interleaved file, its block
@@ -639,7 +711,7 @@ impl CubeReader {
         let sel = self.info.sel;
         if sel.qa_band > 0 && sel.qa_rule != QaRule::None {
             let mut q = vec![0f32; n];
-            if self.read_raw(layer, sel.qa_band, win, &mut q, size).is_none() {
+            if self.read_raw(layer, sel.qa_band, win, &mut q, size, None).is_none() {
                 return false;
             }
             for part in out.chunks_mut(n).take(bands.len()) {
@@ -657,7 +729,7 @@ impl CubeReader {
     /// One source band of a date at a pixel (1..=bands_per_date), scaled, nodata as NaN unless `raw` (quality codes).
     pub fn read_band_pixel(&mut self, layer: usize, b: i32, x: usize, y: usize, raw: bool) -> Option<f32> {
         let mut v = [0.0f32];
-        let meta = self.read_raw(layer, b.max(1), (x, y, 1, 1), &mut v, (1, 1))?;
+        let meta = self.read_raw(layer, b.max(1), (x, y, 1, 1), &mut v, (1, 1), None)?;
         if !raw {
             post_process(&meta, &mut v);
         }
@@ -674,7 +746,24 @@ impl CubeReader {
         buf: &mut [f32],
         size: (usize, usize),
     ) -> bool {
-        let Some(meta) = self.read_raw(layer, b.max(1), win, buf, size) else { return false };
+        let Some(meta) = self.read_raw(layer, b.max(1), win, buf, size, None) else { return false };
+        post_process(&meta, &mut buf[..size.0 * size.1]);
+        true
+    }
+
+    pub fn read_band_window_cancelable(
+        &mut self,
+        layer: usize,
+        b: i32,
+        win: (usize, usize, usize, usize),
+        buf: &mut [f32],
+        size: (usize, usize),
+        cancel: &AtomicBool,
+    ) -> bool {
+        let Some(meta) = self.read_raw(layer, b.max(1), win, buf, size, Some(cancel)) else { return false };
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         post_process(&meta, &mut buf[..size.0 * size.1]);
         true
     }

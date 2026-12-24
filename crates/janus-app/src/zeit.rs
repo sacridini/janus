@@ -3019,10 +3019,12 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
                 ui.push_id(i, |ui| {
                     // its place in the line of downloads, read before its status is locked (the line locks it)
                     let place = crate::downloads::place(&j.status);
+                    let cancelling = j.cancel.load(std::sync::atomic::Ordering::Relaxed);
                     let s = j.status.lock().unwrap();
                     ui.label(&j.title);
                     let el = if s.state == JobState::Running { j.started.elapsed().as_secs_f64() } else { s.seconds };
                     let name = match s.state {
+                        JobState::Running if cancelling => "cancelling",
                         JobState::Running if place.is_some() => "waiting",
                         JobState::Running => "running",
                         JobState::Done => "done",
@@ -3035,10 +3037,17 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
                     // the buttons from the right (Log, then Cancel or Folder and Remove), the bar in what they leave
                     crate::panels::progress_row(ui, bar, |ui| {
                         if s.state == JobState::Running {
-                            if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(bw, 0.0))).clicked() {
+                            let label = if cancelling { "Cancelling..." } else { "Cancel" };
+                            if ui
+                                .add_enabled(!cancelling, egui::Button::new(label).min_size(egui::vec2(bw, 0.0)))
+                                .clicked()
+                            {
                                 j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                crate::downloads::wake();
+                                ui.ctx().request_repaint();
                             }
-                            if place.is_some_and(|p| p > 0)
+                            if !cancelling
+                                && place.is_some_and(|p| p > 0)
                                 && ui
                                     .add(egui::Button::new("Move first").min_size(egui::vec2(bw, 0.0)))
                                     .on_hover_text("The next download to start, once one under way ends")
