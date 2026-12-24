@@ -2604,6 +2604,10 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   são a média dos pixels, na potência linear; uma linha por órbita no gráfico; Áreas e Polygonize medem a
   grandeza mostrada. Falta: duas órbitas no mesmo dia (hoje um mosaico só), a opção das órbitas no projeto,
   o Sentinel-1 GRD do CDSE sem calibração, e um valor negativo na amostra que impede a abertura em dB.
+- 1.35.1: o travamento durante leituras remotas no Windows (o fim de uma thread com a libcurl 8.24 dos
+  instaladores) resolvido; a barra de título de cada ferramenta é a barra de progresso dela, também colapsada;
+  a barra de baixo mostra só a última coisa rodada; os botões principais coloridos; cada ferramenta e diálogo numa
+  janela do sistema; composições e downloads param ao cancelar. Falta: ver as janelas novas num Mac.
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
