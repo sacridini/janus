@@ -12,11 +12,9 @@ use crate::display::{MODE_ORDER, POWER_DB_NOTE, Stretch, mode_name_of, range_lab
 use crate::theme;
 
 /// A section's title with a line after it (ImGui's SeparatorText).
-/// A window of Janus: its title bar thin (egui's has the window's margin above and below the title: 12 points
-/// each in the modern interface, a bar about twice the text's height).
-///
-/// Every such window can leave the main window for an OS window of its own, to take to another screen (see
-/// `PanelWindow`); `no_detach` keeps a transient one (a quick prompt) where it is.
+/// A window of Janus: naturally an OS window of its own (an egui viewport) that can be moved to another screen,
+/// remembering its position and size across openings and runs. In inline mode (`--shots` / `--screenshot`) or with
+/// `inline_only` it is drawn inside the main window with a thin title bar.
 pub(crate) fn window<'a>(title: impl Into<egui::WidgetText>, ctx: &egui::Context) -> PanelWindow<'a> {
     let style = ctx.global_style();
     let m = style.spacing.window_margin;
@@ -29,22 +27,50 @@ pub(crate) fn window<'a>(title: impl Into<egui::WidgetText>, ctx: &egui::Context
         win: egui::Window::new(title).title_frame(bar).id(id),
         title: text,
         id,
+        open: None,
+        pos: None,
         size: vec2(340.0, 420.0),
-        detachable: true,
-        own_button: false,
+        min_size: vec2(240.0, 140.0),
+        os_resizable: true,
+        fitted: false,
+        inline_only: false,
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Windows that leave the main window.
+// OS windows (egui viewports) and inline fallback for screenshots.
 
-/// Where a window of Janus is: in the main window, or in an OS window (an egui viewport) of its own. It lives in the
-/// context's memory under the window's id, so a window needs no field for it.
+fn inline_windows_key() -> egui::Id {
+    egui::Id::new("janus inline windows")
+}
+
+/// Draw `PanelWindow` / `PanelModal` inside the main window instead of OS viewports (`--shots` / `--screenshot`).
+pub(crate) fn set_inline_windows(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(inline_windows_key(), on));
+}
+
+fn inline_windows(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(inline_windows_key())).unwrap_or(false)
+}
+
+fn window_icon_key() -> egui::Id {
+    egui::Id::new("janus window icon")
+}
+
+/// Registers the Janus window icon applied to every OS viewport opened by `PanelWindow` and `PanelModal`.
+pub(crate) fn set_window_icon(ctx: &egui::Context, icon: std::sync::Arc<egui::IconData>) {
+    ctx.data_mut(|d| d.insert_temp(window_icon_key(), icon));
+}
+
+fn window_icon(ctx: &egui::Context) -> Option<std::sync::Arc<egui::IconData>> {
+    ctx.data(|d| d.get_temp::<std::sync::Arc<egui::IconData>>(window_icon_key()))
+}
+
+/// Where a window of Janus is drawn and its transient OS viewport state. It lives in the context's memory under
+/// the window's id, so a window needs no field for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Detach {
-    /// In an OS window.
-    pub detached: bool,
-    /// Where (on the screen) and how large the OS window opens, taken from the window as it was drawn.
+pub(crate) struct WindowState {
+    /// Where (on the screen) and how large the OS window opens.
     at: Option<egui::Pos2>,
     size: Option<egui::Vec2>,
     /// The viewport it was drawn in during the last frame (the main window's is `ViewportId::ROOT`).
@@ -53,28 +79,36 @@ pub(crate) struct Detach {
     pub content: Option<egui::Vec2>,
     /// The last frame the window was asked for.
     seen: u64,
+    has_saved_geom: bool,
+    auto_fitted: bool,
 }
 
-impl Detach {
-    /// Takes the window out of the main window, to open at `at` with `size`.
-    pub fn start(&mut self, at: Option<egui::Pos2>, size: Option<egui::Vec2>) {
-        self.detached = true;
-        self.at = at;
-        self.size = size;
-    }
-
-    /// Brings the window back into the main window.
-    pub fn back(&mut self) {
-        *self = Self { seen: self.seen, ..Self::default() };
-    }
-
-    /// Called once in each frame the window is asked for: one that was not asked for in the frame before (it was
-    /// closed) comes back into the main window, so that it opens there the next time.
-    pub fn seen(&mut self, frame: u64) {
-        if self.detached && self.seen.saturating_add(1) < frame {
-            self.back();
+impl WindowState {
+    /// Called once in each frame the window is asked for. Returns `true` on a fresh opening (first time, or after
+    /// at least one frame where it was not drawn), resetting transient viewport state.
+    pub fn begin_frame(&mut self, frame: u64) -> bool {
+        let opening = self.seen == 0 || self.seen.saturating_add(1) < frame;
+        if opening {
+            self.viewport = None;
+            self.content = None;
+            self.auto_fitted = false;
+            self.has_saved_geom = false;
+            self.at = None;
+            self.size = None;
         }
         self.seen = frame;
+        opening
+    }
+
+    /// Resets transient viewport state when the window is closed.
+    pub fn closed(&mut self) {
+        self.viewport = None;
+        self.content = None;
+        self.seen = 0;
+        self.at = None;
+        self.size = None;
+        self.auto_fitted = false;
+        self.has_saved_geom = false;
     }
 }
 
@@ -82,43 +116,38 @@ fn detach_key(id: egui::Id) -> egui::Id {
     egui::Id::new(("detach state", id))
 }
 
-fn detach_load(ctx: &egui::Context, id: egui::Id) -> Detach {
-    ctx.data(|d| d.get_temp::<Detach>(detach_key(id))).unwrap_or_default()
+fn detach_load(ctx: &egui::Context, id: egui::Id) -> WindowState {
+    ctx.data(|d| d.get_temp::<WindowState>(detach_key(id))).unwrap_or_default()
 }
 
-fn detach_store(ctx: &egui::Context, id: egui::Id, st: Detach) {
+fn detach_store(ctx: &egui::Context, id: egui::Id, st: WindowState) {
     ctx.data_mut(|d| d.insert_temp(detach_key(id), st));
 }
 
-/// Whether the window with this id is in an OS window of its own.
-pub(crate) fn is_detached(ctx: &egui::Context, id: egui::Id) -> bool {
-    detach_load(ctx, id).detached
+fn fitted_content_key(vid: egui::ViewportId) -> egui::Id {
+    egui::Id::new(("fitted content h", vid))
 }
 
 /// The viewport the window was drawn in during the last frame and the size of its content (None while it is not
 /// drawn in an OS window of its own).
 pub(crate) fn detached_viewport(ctx: &egui::Context, id: egui::Id) -> Option<(egui::ViewportId, egui::Vec2)> {
     let st = detach_load(ctx, id);
-    st.viewport.zip(st.content)
-}
-
-/// Whether the window with this id was asked for in the last frame or the one before (drawn, in the main window or
-/// in its own).
-pub(crate) fn drawn_last_frame(ctx: &egui::Context, id: egui::Id) -> bool {
-    detach_load(ctx, id).seen + 1 >= ctx.cumulative_frame_nr()
-}
-
-/// Takes the window with this id out of the main window, or brings it back (what the Detach button does).
-pub(crate) fn set_detached(ctx: &egui::Context, id: egui::Id, on: bool) {
-    let mut st = detach_load(ctx, id);
-    if on && !st.detached {
-        let title = ctx.data(|d| d.get_temp::<String>(title_key(id)));
-        detach_start(ctx, id, &mut st, title.as_deref());
-        st.seen = ctx.cumulative_frame_nr();
-    } else if !on {
-        st.back();
+    if st.seen > 0 && st.seen.saturating_add(1) >= ctx.cumulative_frame_nr() {
+        st.viewport.zip(st.content)
+    } else {
+        None
     }
-    detach_store(ctx, id, st);
+}
+
+/// The content size of a window drawn in its own OS viewport, or its `egui::Area` size when drawn inline.
+pub(crate) fn window_size(ctx: &egui::Context, id: egui::Id) -> Option<egui::Vec2> {
+    detached_viewport(ctx, id).map(|(_, s)| s).or_else(|| ctx.memory(|m| m.area_rect(id)).map(|r| r.size()))
+}
+
+/// Whether the window with this id was asked for in the last frame or the one before.
+pub(crate) fn drawn_last_frame(ctx: &egui::Context, id: egui::Id) -> bool {
+    let st = detach_load(ctx, id);
+    st.seen > 0 && st.seen.saturating_add(1) >= ctx.cumulative_frame_nr()
 }
 
 /// The viewport of a window in an OS window of its own.
@@ -174,29 +203,40 @@ fn record_geom(ctx: &egui::Context, key: &str) {
     set_detach_geoms(ctx, all);
 }
 
-/// The title the window with this id was drawn with (its key for the geometries).
-fn title_key(id: egui::Id) -> egui::Id {
-    egui::Id::new(("detach title", id))
-}
-
-/// Takes the window out of the main window: it opens where and as large as it was in an OS window before (when that
-/// place is plausible: its top-left no farther from the main window than a monitor's size, else the screen it was
-/// on is gone), else where it is drawn now.
-fn detach_start(ctx: &egui::Context, id: egui::Id, st: &mut Detach, title: Option<&str>) {
-    let (outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
-    let origin = outer.map(|r| r.min).unwrap_or_default();
-    let area = ctx.memory(|m| m.area_rect(id));
-    let mut at = area.map(|r| origin + r.min.to_vec2());
-    let mut size = area.map(|r| r.size());
-    let saved = title.and_then(|t| detach_geoms(ctx).into_iter().find(|(k, _)| k == t)).map(|e| e.1);
+/// Chooses the initial OS window position and size on a fresh opening: restores saved geometry if its position is
+/// plausible (within a monitor's size of the main window), else keeps the saved size (if any) or `init_size`, and
+/// positions at the caller's `pos` or centered over the main window.
+fn window_start(
+    ctx: &egui::Context,
+    st: &mut WindowState,
+    title: &str,
+    init_size: egui::Vec2,
+    pos: Option<egui::Pos2>,
+    _fitted: bool,
+) {
+    let (main_outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
+    let saved = detach_geoms(ctx).into_iter().find(|(k, _)| k == title).map(|e| e.1);
     if let Some([x, y, w, h]) = saved {
-        size = Some(vec2(w, h));
-        let pos = egui::pos2(x, y);
-        if plausible_position(pos, outer, monitor) {
-            at = Some(pos);
+        st.size = Some(vec2(w, h));
+        st.has_saved_geom = true;
+        let saved_pos = egui::pos2(x, y);
+        if plausible_position(saved_pos, main_outer, monitor) {
+            st.at = Some(saved_pos);
+        }
+    } else {
+        st.size = Some(init_size);
+        st.has_saved_geom = false;
+    }
+    if st.at.is_none() {
+        if let Some(p) = pos {
+            st.at = Some(main_outer.map(|r| r.min).unwrap_or_default() + p.to_vec2());
+        } else if let Some(main) = main_outer {
+            let sz = st.size.unwrap_or(init_size);
+            let x = (main.center().x - sz.x * 0.5).max(main.min.x + 16.0);
+            let y = (main.center().y - sz.y * 0.5).max(main.min.y + 36.0);
+            st.at = Some(egui::pos2(x, y));
         }
     }
-    st.start(at, size);
 }
 
 /// Is a saved position still on a screen: its top-left within a monitor's size of the main window's rectangle (any
@@ -206,49 +246,45 @@ fn plausible_position(pos: egui::Pos2, main: Option<Rect>, monitor: Option<egui:
     main.expand2(monitor).contains(pos)
 }
 
-/// The OS window's builder: titled, sized and placed from what the window was in the main window.
-fn detached_builder(title: &str, st: &mut Detach, default: egui::Vec2) -> egui::ViewportBuilder {
-    let size = st.size.unwrap_or(default);
+/// The OS window's builder: titled, sized, min-sized, resizable, with icon and initial position.
+fn os_window_builder(
+    ctx: &egui::Context,
+    title: &str,
+    st: &mut WindowState,
+    min_size: egui::Vec2,
+    default_size: egui::Vec2,
+    resizable: bool,
+) -> egui::ViewportBuilder {
+    let size = st.size.unwrap_or(default_size);
     let mut builder = egui::ViewportBuilder::default()
         .with_title(format!("Janus - {title}"))
-        .with_inner_size([size.x.max(320.0), size.y.max(200.0)])
-        .with_min_inner_size([240.0, 160.0]);
+        .with_inner_size([size.x.max(min_size.x), size.y.max(min_size.y)])
+        .with_min_inner_size([min_size.x.max(200.0), min_size.y.max(100.0)])
+        .with_resizable(resizable);
+    if let Some(icon) = window_icon(ctx) {
+        builder = builder.with_icon(icon);
+    }
     if let Some(at) = st.at.take() {
         builder = builder.with_position(at);
     }
     builder
 }
 
-/// The row at the top of a window's content with the button to take it out of the main window (or, in its own
-/// window, back into it). `width` is how wide the row is in the main window, so that the button is at its right
-/// edge without making the window wider. True when the button was clicked.
-fn detach_row(ui: &mut Ui, width: f32, detached: bool) -> bool {
-    let mut clicked = false;
-    let row = vec2(ui.available_width().min(width), ui.spacing().interact_size.y);
-    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let (label, tip) = if detached {
-            ("Back to main window", "This window in the main window again (closing its window does too)")
-        } else {
-            ("Detach", "This window in an OS window of its own, to take to another screen")
-        };
-        clicked = ui.small_button(label).on_hover_text(tip).clicked();
-    });
-    clicked
-}
-
-/// A window of Janus (`window`, `fitted_window`): `egui::Window`'s builder, drawn in the main window or, once it is
-/// detached (its Detach button), in an OS window of its own with the same content. Closing the OS window brings it
-/// back into the main window; the window's X (and what the caller's `open` says) closes it as before.
+/// A window of Janus (`window`, `fitted_window`): drawn natively as an OS window (an egui viewport) that can be
+/// moved freely to any screen, or inline inside the main window when `inline_only` or `inline_windows(ctx)` is set.
 #[must_use = "You should call .show()"]
 pub(crate) struct PanelWindow<'a> {
     win: egui::Window<'a>,
     title: String,
     id: egui::Id,
-    /// The default size, for the OS window when the window was not drawn yet.
+    open: Option<&'a mut bool>,
+    pos: Option<egui::Pos2>,
+    /// The default size for the OS window when no saved geometry exists.
     size: egui::Vec2,
-    detachable: bool,
-    /// The window's content has its own button (the calculator's toolbar): none is added.
-    own_button: bool,
+    min_size: egui::Vec2,
+    os_resizable: bool,
+    fitted: bool,
+    inline_only: bool,
 }
 
 impl<'a> PanelWindow<'a> {
@@ -258,10 +294,14 @@ impl<'a> PanelWindow<'a> {
         self
     }
     pub fn open(mut self, open: &'a mut bool) -> Self {
-        self.win = self.win.open(open);
+        self.open = Some(open);
         self
     }
     pub fn resizable(mut self, r: impl Into<egui::Vec2b>) -> Self {
+        let r = r.into();
+        if !self.fitted {
+            self.os_resizable = r.any();
+        }
         self.win = self.win.resizable(r);
         self
     }
@@ -270,10 +310,14 @@ impl<'a> PanelWindow<'a> {
         self
     }
     pub fn default_pos(mut self, p: impl Into<egui::Pos2>) -> Self {
+        let p = p.into();
+        self.pos = Some(p);
         self.win = self.win.default_pos(p);
         self
     }
     pub fn current_pos(mut self, p: impl Into<egui::Pos2>) -> Self {
+        let p = p.into();
+        self.pos = Some(p);
         self.win = self.win.current_pos(p);
         self
     }
@@ -308,6 +352,8 @@ impl<'a> PanelWindow<'a> {
         self
     }
     pub fn min_size(mut self, s: impl Into<egui::Vec2>) -> Self {
+        let s = s.into();
+        self.min_size = s;
         self.win = self.win.min_size(s);
         self
     }
@@ -320,78 +366,84 @@ impl<'a> PanelWindow<'a> {
         self
     }
 
-    /// A window that stays in the main window (a transient prompt: nobody takes it to another screen).
-    #[allow(dead_code)]
-    pub fn no_detach(mut self) -> Self {
-        self.detachable = false;
+    /// Keeps an internal fixture window inside the main window instead of opening an OS viewport.
+    pub fn inline_only(mut self) -> Self {
+        self.inline_only = true;
         self
     }
 
-    /// The content brings its own Detach button (the calculator's toolbar, with `set_detached`): none is added.
-    pub fn own_detach_button(mut self) -> Self {
-        self.own_button = true;
-        self
-    }
-
-    /// Draws the window: in the main window, or in its OS window. The content runs once in either case, but the
-    /// result is only given when the window is in the main window.
+    /// Draws the window: as an OS viewport by default, or inside the main window when `inline_only` or
+    /// `inline_windows(ctx)` is enabled. The return value is only produced in inline mode.
     pub fn show<R>(
         self,
         ctx: &egui::Context,
         add: impl FnOnce(&mut Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        let Self { win, title, id, size, detachable, own_button } = self;
-        if !detachable {
-            return win.show(ctx, add);
-        }
-        ctx.data_mut(|d| d.insert_temp(title_key(id), title.clone()));
-        let mut st = detach_load(ctx, id);
-        st.seen(ctx.cumulative_frame_nr());
-        if st.detached {
-            let builder = detached_builder(&title, &mut st, size);
-            let mut add = Some(add);
-            let mut back = false;
-            let vid = detached_viewport_id(id);
-            let closed = ctx.show_viewport_immediate(vid, builder, |ui, _class| {
-                st.viewport = Some(ui.ctx().viewport_id());
-                record_geom(ui.ctx(), &title);
-                egui::CentralPanel::default().show(ui, |ui| {
-                    if !own_button {
-                        back = detach_row(ui, f32::INFINITY, true);
-                    }
-                    if let Some(add) = add.take() {
-                        add(ui);
-                    }
-                    st.content = Some(ui.min_rect().size());
-                });
-                ui.input(|i| i.viewport().close_requested())
-            });
-            // the content's own button (own_button) may have brought it back during the frame
-            if closed || back || !is_detached(ctx, id) {
-                st.back();
-            }
-            detach_store(ctx, id, st);
+        let Self { mut win, title, id, open, pos, size, min_size, os_resizable, fitted, inline_only } = self;
+        if matches!(open, Some(&mut false)) {
             return None;
         }
-        let prev = ctx.memory(|m| m.area_rect(id));
-        let m = ctx.global_style().spacing.window_margin;
-        let row = prev.map_or(size.x, |r| r.width()) - f32::from(m.left) - f32::from(m.right);
-        let mut asked = false;
-        let out = win.show(ctx, |ui| {
-            if !own_button {
-                asked = detach_row(ui, row.max(80.0), false);
-            }
-            add(ui)
-        });
-        // the content's own button may have changed the state: read it again
+        let frame = ctx.cumulative_frame_nr();
         let mut st = detach_load(ctx, id);
-        if asked {
-            detach_start(ctx, id, &mut st, Some(&title));
+        if inline_only || inline_windows(ctx) {
+            if let Some(o) = open {
+                win = win.open(o);
+            }
+            let out = win.show(ctx, add);
+            st.seen = frame;
+            st.viewport = None;
+            detach_store(ctx, id, st);
+            return out;
         }
-        st.viewport = None;
-        st.seen = ctx.cumulative_frame_nr();
+        let opening = st.begin_frame(frame);
+        if opening {
+            window_start(ctx, &mut st, &title, size, pos, fitted);
+        }
+        let vid = detached_viewport_id(id);
+        ctx.data_mut(|d| d.remove_temp::<f32>(fitted_content_key(vid)));
+        let max_auto_h = fitted_height(ctx);
+        let builder = os_window_builder(ctx, &title, &mut st, min_size, size, os_resizable);
+        let mut add = Some(add);
+        let closed = ctx.show_viewport_immediate(vid, builder, |ui, _class| {
+            st.viewport = Some(ui.ctx().viewport_id());
+            egui::CentralPanel::default().show(ui, |ui| {
+                if let Some(add) = add.take() {
+                    add(ui);
+                }
+                st.content = Some(ui.min_rect().size());
+            });
+            let mut resized_now = false;
+            if fitted && !st.has_saved_geom && !st.auto_fitted {
+                let fitted_h = ui.ctx().data(|d| d.get_temp::<f32>(fitted_content_key(vid)));
+                let margin = ui.ctx().global_style().spacing.window_margin;
+                let pad_y = f32::from(margin.top + margin.bottom) + 8.0;
+                let content_h = fitted_h
+                    .map_or_else(|| st.content.map_or(0.0, |c| c.y), |fh| fh.max(st.content.map_or(0.0, |c| c.y)));
+                if content_h > 1.0 {
+                    let desired_h = (content_h + pad_y).clamp(min_size.y.max(140.0), max_auto_h);
+                    let cur_size = ui.ctx().input(|i| i.viewport().inner_rect.map(|r| r.size()));
+                    if let Some(cur) = cur_size {
+                        if (cur.y - desired_h).abs() > 8.0 {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(cur.x, desired_h)));
+                            resized_now = true;
+                        }
+                        st.auto_fitted = true;
+                    }
+                }
+            }
+            if !resized_now && (!fitted || st.has_saved_geom || st.auto_fitted) {
+                record_geom(ui.ctx(), &title);
+            }
+            ui.input(|i| i.viewport().close_requested())
+        });
+        if closed {
+            if let Some(o) = open {
+                *o = false;
+            }
+            st.closed();
+        }
         detach_store(ctx, id, st);
-        out
+        None
     }
 }
 
@@ -408,64 +460,83 @@ impl<T> ModalOut<T> {
     }
 }
 
-/// A dialog of Janus (a form with its buttons, not a prompt): an `egui::Modal` in the main window, or, once it is
-/// detached (its Detach button: the main window is not blocked then, to look at the map while filling it in), an OS
-/// window of its own with the same content. Closing the OS window brings it back; Escape closes it in either place.
+/// A dialog of Janus: naturally an OS window of its own (so the main window stays accessible and it can be moved to
+/// another screen), or an `egui::Modal` in inline mode (`--shots` / `--screenshot`). Escape or closing the window
+/// closes it.
 #[must_use = "You should call .show()"]
 pub(crate) struct PanelModal {
     id: egui::Id,
     title: String,
+    default_size: egui::Vec2,
 }
 
 pub(crate) fn modal(id: egui::Id, title: &str) -> PanelModal {
-    PanelModal { id, title: title.to_string() }
+    PanelModal { id, title: title.to_string(), default_size: vec2(480.0, 320.0) }
 }
 
 impl PanelModal {
+    pub fn default_size(mut self, s: impl Into<egui::Vec2>) -> Self {
+        self.default_size = s.into();
+        self
+    }
+
     pub fn show<T: Default>(self, ctx: &egui::Context, add: impl FnOnce(&mut Ui) -> T) -> ModalOut<T> {
-        let Self { id, title } = self;
-        ctx.data_mut(|d| d.insert_temp(title_key(id), title.clone()));
+        let Self { id, title, default_size } = self;
+        let frame = ctx.cumulative_frame_nr();
         let mut st = detach_load(ctx, id);
-        st.seen(ctx.cumulative_frame_nr());
-        if st.detached {
-            let builder = detached_builder(&title, &mut st, vec2(480.0, 360.0));
-            let (mut add, mut inner, mut back, mut esc) = (Some(add), None, false, false);
-            let vid = detached_viewport_id(id);
-            let closed = ctx.show_viewport_immediate(vid, builder, |ui, _class| {
-                st.viewport = Some(ui.ctx().viewport_id());
-                record_geom(ui.ctx(), &title);
-                egui::CentralPanel::default().show(ui, |ui| {
-                    back = detach_row(ui, f32::INFINITY, true);
-                    if let Some(add) = add.take() {
-                        inner = Some(add(ui));
-                    }
-                    st.content = Some(ui.min_rect().size());
-                });
-                esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
-                ui.input(|i| i.viewport().close_requested())
-            });
-            if closed || back || !is_detached(ctx, id) {
-                st.back();
-            }
+        if inline_windows(ctx) {
+            let out = egui::Modal::new(id).show(ctx, add);
+            let close = out.should_close();
+            st.seen = frame;
+            st.viewport = None;
             detach_store(ctx, id, st);
-            return ModalOut { inner: inner.unwrap_or_default(), close: esc };
+            return ModalOut { inner: out.inner, close };
         }
-        let prev = ctx.memory(|m| m.area_rect(id));
-        let m = ctx.global_style().spacing.window_margin;
-        let row = prev.map_or(300.0, |r| r.width()) - f32::from(m.left) - f32::from(m.right);
-        let mut asked = false;
-        let out = egui::Modal::new(id).show(ctx, |ui| {
-            asked = detach_row(ui, row.max(80.0), false);
-            add(ui)
+        let opening = st.begin_frame(frame);
+        if opening {
+            window_start(ctx, &mut st, &title, default_size, None, false);
+        }
+        let vid = detached_viewport_id(id);
+        let max_auto_h = fitted_height(ctx);
+        let builder = os_window_builder(ctx, &title, &mut st, vec2(240.0, 100.0), default_size, true);
+        let (mut add, mut inner, mut esc) = (Some(add), None, false);
+        let closed = ctx.show_viewport_immediate(vid, builder, |ui, _class| {
+            st.viewport = Some(ui.ctx().viewport_id());
+            egui::CentralPanel::default().show(ui, |ui| {
+                if let Some(add) = add.take() {
+                    inner = Some(add(ui));
+                }
+                st.content = Some(ui.min_rect().size());
+            });
+            let mut resized_now = false;
+            if !st.has_saved_geom && !st.auto_fitted {
+                let margin = ui.ctx().global_style().spacing.window_margin;
+                let pad_y = f32::from(margin.top + margin.bottom) + 8.0;
+                let content_h = st.content.map_or(0.0, |c| c.y);
+                if content_h > 1.0 {
+                    let desired_h = (content_h + pad_y).clamp(100.0, max_auto_h);
+                    let cur_size = ui.ctx().input(|i| i.viewport().inner_rect.map(|r| r.size()));
+                    if let Some(cur) = cur_size {
+                        if (cur.y - desired_h).abs() > 8.0 {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(cur.x, desired_h)));
+                            resized_now = true;
+                        }
+                        st.auto_fitted = true;
+                    }
+                }
+            }
+            if !resized_now && (st.has_saved_geom || st.auto_fitted) {
+                record_geom(ui.ctx(), &title);
+            }
+            esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
+            ui.input(|i| i.viewport().close_requested())
         });
-        let close = out.should_close();
-        let mut st = detach_load(ctx, id);
-        if asked {
-            detach_start(ctx, id, &mut st, Some(&title));
+        let close = closed || esc;
+        if close {
+            st.closed();
         }
-        st.seen = ctx.cumulative_frame_nr();
         detach_store(ctx, id, st);
-        ModalOut { inner: out.inner, close }
+        ModalOut { inner: inner.unwrap_or_default(), close }
     }
 }
 
@@ -478,7 +549,12 @@ pub(crate) fn fitted_window<'a>(
     width: f32,
 ) -> PanelWindow<'a> {
     let max_h = fitted_height(ctx);
-    window(title, ctx).resizable([true, false]).default_width(width).default_height(max_h).max_height(max_h)
+    let mut w =
+        window(title, ctx).resizable([true, false]).default_width(width).default_height(max_h).max_height(max_h);
+    w.fitted = true;
+    w.os_resizable = true;
+    w.size = vec2(width, max_h.min(520.0));
+    w
 }
 
 /// The tallest a fitted window can be: the screen less the menu bar and a gap at the bottom (the window's own
@@ -494,7 +570,12 @@ pub(crate) fn fitted_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
         max_h = max_h.min(ui.available_height().max(120.0));
     }
-    egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(max_h).show(ui, add).inner
+    let out = egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(max_h).show(ui, add);
+    let vid = ui.ctx().viewport_id();
+    if vid != egui::ViewportId::ROOT {
+        ui.ctx().data_mut(|d| d.insert_temp(fitted_content_key(vid), out.content_size.y));
+    }
+    out.inner
 }
 
 pub(crate) fn section(ui: &mut Ui, title: &str) {
@@ -1635,35 +1716,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_detached_window_comes_back_when_closed_or_not_asked_for() {
-        let mut d = Detach::default();
-        d.seen(10);
-        d.start(Some(egui::pos2(5.0, 6.0)), Some(vec2(300.0, 200.0)));
-        assert!(d.detached);
-        // asked for every frame: stays where it is
-        d.seen(11);
-        d.seen(12);
-        assert!(d.detached);
-        d.viewport = Some(egui::ViewportId::from_hash_of("w"));
-        // not asked for in frame 13 (closed): back in the main window when asked for again, with nothing kept
-        d.seen(14);
-        assert!(!d.detached);
-        assert_eq!((d.viewport, d.at, d.size), (None, None, None));
-        // the Detach button and the OS window's close
-        d.start(None, None);
-        d.back();
-        assert!(!d.detached);
+    fn window_state_tracks_open_consecutive_and_closed_frames() {
+        let mut st = WindowState::default();
+        assert!(st.begin_frame(10));
+        st.at = Some(egui::pos2(5.0, 6.0));
+        st.size = Some(vec2(300.0, 200.0));
+        st.viewport = Some(egui::ViewportId::from_hash_of("w"));
+        st.content = Some(vec2(280.0, 180.0));
+        st.has_saved_geom = true;
+        st.auto_fitted = true;
+
+        // Consecutive frames keep state.
+        assert!(!st.begin_frame(11));
+        assert!(!st.begin_frame(12));
+        assert!(st.viewport.is_some());
+        assert!(st.auto_fitted);
+
+        // Skipping a frame counts as a fresh opening and resets transient state.
+        assert!(st.begin_frame(14));
+        assert_eq!((st.viewport, st.content, st.at, st.size), (None, None, None, None));
+        assert!(!st.has_saved_geom);
+        assert!(!st.auto_fitted);
+
+        // Explicit close resets everything including `seen`.
+        st.viewport = Some(egui::ViewportId::from_hash_of("w"));
+        st.closed();
+        assert_eq!((st.viewport, st.content, st.seen, st.at, st.size), (None, None, 0, None, None));
+        assert!(!st.has_saved_geom);
+        assert!(!st.auto_fitted);
     }
 
     #[test]
-    fn the_state_lives_in_the_context_under_the_windows_id() {
+    fn plausible_position_checks_monitor_bounds() {
+        let main = Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(1280.0, 720.0));
+        let monitor = vec2(1920.0, 1080.0);
+        assert!(plausible_position(egui::pos2(150.0, 120.0), Some(main), Some(monitor)));
+        assert!(!plausible_position(egui::pos2(100_000.0, 100_000.0), Some(main), Some(monitor)));
+        assert!(plausible_position(egui::pos2(100_000.0, 100_000.0), None, Some(monitor)));
+        assert!(plausible_position(egui::pos2(100_000.0, 100_000.0), Some(main), None));
+    }
+
+    #[test]
+    fn inline_windows_flag_lives_in_context() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("a window");
-        assert!(!is_detached(&ctx, id));
-        set_detached(&ctx, id, true);
-        assert!(is_detached(&ctx, id));
-        assert!(!is_detached(&ctx, egui::Id::new("another")));
-        set_detached(&ctx, id, false);
-        assert!(!is_detached(&ctx, id));
+        assert!(!inline_windows(&ctx));
+        set_inline_windows(&ctx, true);
+        assert!(inline_windows(&ctx));
+        set_inline_windows(&ctx, false);
+        assert!(!inline_windows(&ctx));
     }
 }

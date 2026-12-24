@@ -765,8 +765,6 @@ pub struct JanusApp {
 
 struct Tabs<'a> {
     s: &'a mut State,
-    /// in a window of its own: the panels its tab menus sent back to the main window
-    back: Option<Vec<Tab>>,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -784,14 +782,7 @@ impl TabViewer for Tabs<'_> {
         Id::new(*tab)
     }
 
-    fn context_menu(&mut self, ui: &mut Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
-        if let Some(back) = self.back.as_mut()
-            && ui.button("Back to the main window").on_hover_text("Docked where it was before").clicked()
-        {
-            back.push(*tab);
-            ui.close();
-        }
-    }
+    fn context_menu(&mut self, _ui: &mut Ui, _tab: &mut Tab, _path: egui_dock::NodePath) {}
 
     fn is_closeable(&self, tab: &Tab) -> bool {
         matches!(
@@ -1139,6 +1130,11 @@ impl JanusApp {
         ui.max_zoom = bm.max_zoom.unwrap_or(ui.max_zoom);
         ui.tile_size = bm.tile_size.unwrap_or(ui.tile_size);
         ui.attribution = bm.attribution.unwrap_or_default();
+        crate::panels::set_inline_windows(
+            &cc.egui_ctx,
+            app.state.opts.shots.is_some() || app.state.opts.screenshot.is_some(),
+        );
+        crate::panels::set_window_icon(&cc.egui_ctx, crate::window_icon());
         if detach {
             app.detach_map();
         }
@@ -2786,12 +2782,15 @@ impl State {
     fn popups(&mut self, ctx: &egui::Context) {
         self.open_dialogs(ctx);
         if let Some(e) = self.error_popup.clone() {
-            let m = egui::Modal::new(egui::Id::new("error")).show(ctx, |ui| {
-                ui.heading("Error");
-                ui.set_max_width(560.0);
-                ui.add(egui::Label::new(&e).wrap());
-                ui.button("OK").clicked()
-            });
+            let m = crate::panels::modal(egui::Id::new("error"), "Error").default_size(egui::vec2(460.0, 180.0)).show(
+                ctx,
+                |ui| {
+                    ui.heading("Error");
+                    ui.set_max_width(560.0);
+                    ui.add(egui::Label::new(&e).wrap());
+                    ui.button("OK").clicked()
+                },
+            );
             if m.inner || m.should_close() {
                 self.error_popup = None;
             }
@@ -2802,23 +2801,29 @@ impl State {
         if self.help_popup {
             let text = self.help_text();
             let mut open_kb = false;
-            let m = egui::Modal::new(egui::Id::new("help")).show(ctx, |ui| {
-                ui.heading("Shortcuts and usage");
-                // its columns kept (no wrapping), scrolled both ways when larger than the screen (a large font)
-                let screen = ctx.content_rect();
-                let (max_w, max_h) = ((screen.width() - 80.0).max(200.0), (screen.height() - 160.0).max(120.0));
-                egui::ScrollArea::both()
-                    .max_width(max_w)
-                    .max_height(max_h)
-                    .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).extend()));
-                ui.horizontal(|ui| {
-                    if ui.button("Customize key bindings...").clicked() {
-                        open_kb = true;
-                    }
-                    ui.button("Close").clicked()
-                })
-                .inner
-            });
+            let m = crate::panels::modal(egui::Id::new("help"), "Shortcuts and usage")
+                .default_size(egui::vec2(760.0, 560.0))
+                .show(ctx, |ui| {
+                    ui.heading("Shortcuts and usage");
+                    // its columns kept (no wrapping), scrolled both ways when larger than the window (a large font)
+                    let (max_w, max_h) = if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
+                        (ui.available_width().max(200.0), (ui.available_height() - 40.0).max(120.0))
+                    } else {
+                        let screen = ctx.content_rect();
+                        ((screen.width() - 80.0).max(200.0), (screen.height() - 160.0).max(120.0))
+                    };
+                    egui::ScrollArea::both()
+                        .max_width(max_w)
+                        .max_height(max_h)
+                        .show(ui, |ui| ui.add(egui::Label::new(egui::RichText::new(&text).monospace()).extend()));
+                    ui.horizontal(|ui| {
+                        if ui.button("Customize key bindings...").clicked() {
+                            open_kb = true;
+                        }
+                        ui.button("Close").clicked()
+                    })
+                    .inner
+                });
             if open_kb {
                 self.help_popup = false;
                 self.settings.open_keybindings();
@@ -3242,13 +3247,21 @@ impl eframe::App for JanusApp {
             // the floating windows (Exports, Tasks, Log, Settings) back to their first place and size
             ctx.memory_mut(|m| m.reset_areas());
             ctx.data_mut(|d| d.clear());
+            crate::panels::set_inline_windows(
+                &ctx,
+                self.state.opts.shots.is_some() || self.state.opts.screenshot.is_some(),
+            );
+            crate::panels::set_window_icon(&ctx, crate::window_icon());
         }
         if std::mem::take(&mut self.state.want_interp_layout) {
             self.interpretation_layout(&ctx);
         }
         if self.state.opts.selftest_ui {
             let node = |t: Tab| self.dock.find_tab(&t).filter(|p| p.surface.is_main()).map(|p| format!("{:?}", p.node));
-            let exports = ctx.memory(|m| m.area_rect(egui::Id::new("Exports")));
+            let exports = ctx.memory(|m| m.area_rect(egui::Id::new("Exports"))).or_else(|| {
+                crate::panels::detached_viewport(&ctx, egui::Id::new("Exports"))
+                    .map(|(_, s)| egui::Rect::from_min_size(egui::Pos2::ZERO, s))
+            });
             self.state.layout_report = LayoutReport {
                 display: node(Tab::Display),
                 layers: node(Tab::Layers),
@@ -3361,7 +3374,7 @@ impl eframe::App for JanusApp {
                 .style(style.clone())
                 .show_leaf_collapse_buttons(false)
                 .show_leaf_close_all_buttons(false)
-                .show_inside(ui, &mut Tabs { s: &mut self.state, back: None });
+                .show_inside(ui, &mut Tabs { s: &mut self.state });
             self.new_view_button(ui);
         });
 
@@ -3394,57 +3407,31 @@ impl eframe::App for JanusApp {
         let mut focus_layers = false;
         self.windows.retain_mut(|w| {
             let title = w.dock.iter_all_tabs().map(|(_, t)| t.title()).collect::<Vec<_>>().join(", ");
-            let mut builder =
-                ViewportBuilder::default().with_title(format!("Janus - {title}")).with_inner_size([900.0, 640.0]);
+            let mut builder = ViewportBuilder::default()
+                .with_title(format!("Janus - {title}"))
+                .with_inner_size([900.0, 640.0])
+                .with_icon(crate::window_icon());
             if let Some(at) = w.at.take() {
                 builder = builder.with_position(at);
             }
             let style = style.clone();
-            let mut asked = Vec::new();
             let closed = ctx.show_viewport_immediate(w.id, builder, |ui, _class| {
                 // the window's keys: each window has its own keyboard (the map's shortcuts work where the map is)
                 let k = state.shortcuts(ui.ctx());
                 reset |= k.reset_layout;
                 zen |= k.toggle_zen_mode;
                 focus_layers |= k.focus_layers;
-                let mut all = false;
                 egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-                    let mut tabs = Tabs { s: state, back: Some(Vec::new()) };
+                    let mut tabs = Tabs { s: state };
                     DockArea::new(&mut w.dock)
                         .id(Id::new(("window dock", w.id)))
                         .style(style.clone())
                         .show_leaf_collapse_buttons(false)
                         .show_leaf_close_all_buttons(false)
                         .show_inside(ui, &mut tabs);
-                    asked = tabs.back.unwrap_or_default();
-                    // at the right of the tab bar: the window's panels docked again (as closing it does)
-                    let bar = egui::Rect::from_min_size(
-                        ui.max_rect().min,
-                        egui::vec2(ui.max_rect().width(), style.tab_bar.height),
-                    );
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(bar.shrink2(egui::vec2(8.0, 0.0)))
-                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                        |ui| {
-                            all = ui
-                                .add(egui::Button::new(egui::RichText::new("Back to main window").small()).frame(false))
-                                .on_hover_text(
-                                    "This window's panels docked again where they were (closing the window does too)",
-                                )
-                                .clicked();
-                        },
-                    );
                 });
-                ui.input(|i| i.viewport().close_requested()) || all
+                ui.input(|i| i.viewport().close_requested())
             });
-            // panels sent back by their tab's menu
-            for t in asked {
-                if let Some(p) = w.dock.find_tab(&t) {
-                    w.dock.remove_tab(p);
-                    back.push(t);
-                }
-            }
             // a window closed (or emptied): its panels go back to the main window
             let tabs: Vec<Tab> = w.dock.iter_all_tabs().map(|(_, t)| *t).collect();
             if closed || tabs.is_empty() {

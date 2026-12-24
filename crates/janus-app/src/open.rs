@@ -81,7 +81,9 @@ impl State {
             let has_series = self.session.is_some();
             let busy = self.opening.is_some();
             let o = &mut self.open_ui;
-            let modal = egui::Modal::new(egui::Id::new("open url")).show(ctx, |ui| {
+            let modal = crate::panels::modal(egui::Id::new("open url"), "Open URL")
+                .default_size(egui::vec2(520.0, 340.0))
+                .show(ctx, |ui| {
                 ui.set_width(font * 46.0 * 0.62);
                 ui.heading("Open URL");
                 ui.add(
@@ -148,39 +150,45 @@ impl State {
             let mut close = false;
             let busy = self.opening.is_some();
             let o = &mut self.open_ui;
-            let modal = egui::Modal::new(egui::Id::new("choose a variable")).show(ctx, |ui| {
-                ui.set_width(font * 40.0 * 0.62);
-                ui.heading("Choose a variable");
-                ui.label(format!("{} holds {} variables:", janus_cube::display_name(&o.var_file), o.var_choices.len()));
-                let mut open = false;
-                egui::ScrollArea::vertical().max_height(font * 12.0 * 1.2).show(ui, |ui| {
-                    for (i, v) in o.var_choices.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let r = ui.selectable_label(o.var_pick == i, &v.name);
-                            if r.clicked() {
-                                o.var_pick = i;
-                            }
-                            if r.double_clicked() {
-                                o.var_pick = i;
-                                open = true;
-                            }
-                            ui.weak(&v.desc);
-                        });
-                    }
-                });
-                ui.weak("Another variable can be picked later in the Display panel.");
-                ui.horizontal(|ui| {
-                    open |= ui.add_enabled(!busy, egui::Button::new("Open")).clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let modal = crate::panels::modal(egui::Id::new("choose a variable"), "Choose a variable")
+                .default_size(egui::vec2(460.0, 320.0))
+                .show(ctx, |ui| {
+                    ui.set_width(font * 40.0 * 0.62);
+                    ui.heading("Choose a variable");
+                    ui.label(format!(
+                        "{} holds {} variables:",
+                        janus_cube::display_name(&o.var_file),
+                        o.var_choices.len()
+                    ));
+                    let mut open = false;
+                    egui::ScrollArea::vertical().max_height(font * 12.0 * 1.2).show(ui, |ui| {
+                        for (i, v) in o.var_choices.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let r = ui.selectable_label(o.var_pick == i, &v.name);
+                                if r.clicked() {
+                                    o.var_pick = i;
+                                }
+                                if r.double_clicked() {
+                                    o.var_pick = i;
+                                    open = true;
+                                }
+                                ui.weak(&v.desc);
+                            });
+                        }
+                    });
+                    ui.weak("Another variable can be picked later in the Display panel.");
+                    ui.horizontal(|ui| {
+                        open |= ui.add_enabled(!busy, egui::Button::new("Open")).clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                    });
+                    if open && !busy && o.var_pick < o.var_choices.len() {
+                        pick = Some((o.var_choices[o.var_pick].dataset.clone(), o.var_add));
                         close = true;
                     }
                 });
-                if open && !busy && o.var_pick < o.var_choices.len() {
-                    pick = Some((o.var_choices[o.var_pick].dataset.clone(), o.var_add));
-                    close = true;
-                }
-            });
             if close || modal.should_close() {
                 self.open_ui.var_choices.clear();
             }

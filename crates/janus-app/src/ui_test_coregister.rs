@@ -344,7 +344,7 @@ impl State {
                     if st.frames < 4 {
                         return None;
                     }
-                    let drawn = ctx.memory(|m| m.area_rect(egui::Id::new(("zeit tool", &tool.id)))).map(|r| r.height());
+                    let drawn = crate::panels::window_size(ctx, egui::Id::new(("zeit tool", &tool.id))).map(|s| s.y);
                     if drawn.is_none_or(|h| h < 60.0) {
                         return fail("the co-registration's window should be drawn");
                     }

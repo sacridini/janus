@@ -110,7 +110,7 @@ impl State {
                 if st.frames < 4 {
                     return None;
                 }
-                if ctx.memory(|m| m.area_rect(egui::Id::new("welcome window"))).is_none() {
+                if crate::panels::window_size(ctx, egui::Id::new("welcome window")).is_none() {
                     return fail("the Welcome window should be drawn");
                 }
                 let missing = drawn(&[

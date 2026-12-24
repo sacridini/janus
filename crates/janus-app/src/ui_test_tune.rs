@@ -179,7 +179,7 @@ impl State {
                 if st.frames < 3 {
                     return None;
                 }
-                if ctx.memory(|m| m.area_rect(egui::Id::new("tune window"))).is_none() {
+                if crate::panels::window_size(ctx, egui::Id::new("tune window")).is_none() {
                     return fail("the tune window should be drawn");
                 }
                 if let Some((_, e)) = &self.tune.failed {

@@ -22,7 +22,7 @@ static ACTIVE_BEFORE: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 
 /// The area of the figure dialog, drawn this frame or not.
 fn dialog_drawn(ctx: &egui::Context) -> bool {
-    ctx.memory(|m| m.area_rect(egui::Id::new("figure dialog"))).is_some()
+    crate::panels::window_size(ctx, egui::Id::new("figure dialog")).is_some()
 }
 
 impl State {

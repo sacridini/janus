@@ -96,7 +96,7 @@ impl State {
                 if st.frames < 4 {
                     return None;
                 }
-                if ctx.memory(|m| m.area_rect(egui::Id::new("climate window"))).is_none() {
+                if crate::panels::window_size(ctx, egui::Id::new("climate window")).is_none() {
                     return fail("the Climate data window should be drawn");
                 }
                 let dir = with_kept(|k| k.dir.clone());

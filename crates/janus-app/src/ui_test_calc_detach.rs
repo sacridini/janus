@@ -137,7 +137,6 @@ impl State {
                 let a = ls[at.iter().position(|&k| k == self.active)?].alias.clone();
                 *KEPT.lock().unwrap() = Some((self.layers.len(), self.active));
                 self.calc.show = true;
-                crate::panels::set_detached(ctx, State::calc_window_id(), false);
                 self.calc.text = format!("max({a}) + 1");
                 self.calc.out_name = "Detached calculator".into();
                 self.calc.name_typed = true;
@@ -145,8 +144,7 @@ impl State {
                 self.calc.cog = false;
                 self.calc.live.on = false;
                 self.calc.live.chart = false;
-                crate::panels::set_detached(ctx, State::calc_window_id(), true);
-                next(st, "Tools > Raster calculator: opened and detached into a window of its own");
+                next(st, "Tools > Raster calculator: opened in its OS window");
             }
             386 => {
                 st.frames += 1;
@@ -167,36 +165,30 @@ impl State {
                 let (before, _) = (*KEPT.lock().unwrap())?;
                 if self.opening.is_some() || self.layers.len() != before + 1 {
                     if waited > 90.0 {
-                        return fail("the detached calculator's result should open as a layer");
+                        return fail("the calculator's result should open as a layer");
                     }
                     return None;
                 }
                 if crate::panels::detached_viewport(ctx, State::calc_window_id()).is_none() {
                     return fail("the calculator should still be in its viewport while the result opens");
                 }
-                crate::panels::set_detached(ctx, State::calc_window_id(), false);
-                next(st, "the detached calculator made a layer; back into the main window");
+                self.calc.show = false;
+                next(st, "the calculator made a layer; closing its window");
             }
             388 => {
                 st.frames += 1;
                 if st.frames < 6 {
                     return None;
                 }
-                if crate::panels::detached_viewport(ctx, State::calc_window_id()).is_some()
-                    || crate::panels::is_detached(ctx, State::calc_window_id())
-                {
-                    return fail("the calculator should be in the main window again");
-                }
-                if !ctx.memory(|m| m.area_rect(egui::Id::new("calculator window"))).is_some_and(|r| r.width() > 1.0) {
-                    return fail("the calculator's window should be drawn in the main window again");
+                if crate::panels::detached_viewport(ctx, State::calc_window_id()).is_some() {
+                    return fail("the calculator's viewport should be gone after closing");
                 }
                 let (before, _) = (*KEPT.lock().unwrap())?;
-                self.calc.show = false;
                 for i in (before..self.layers.len()).rev() {
                     self.remove_layer(i, ctx);
                 }
                 *KEPT.lock().unwrap() = None;
-                next(st, "the calculator is back in the main window; everything put back");
+                next(st, "the calculator closed; everything put back");
                 *AT.lock().unwrap() = 0;
                 st.stage = 389;
             }
@@ -212,29 +204,15 @@ impl State {
             }
             390 => {
                 st.frames += 1;
-                if st.frames < 4 {
-                    return None;
-                }
-                let list = entries();
-                let e = &list[*AT.lock().unwrap()];
-                let id = (e.id)();
-                if !crate::panels::drawn_last_frame(ctx, id) {
-                    return fail(&format!("{} should be drawn in the main window (its id {id:?})", e.name));
-                }
-                if crate::panels::detached_viewport(ctx, id).is_some() {
-                    return fail(&format!("{} should not be in a viewport before it is detached", e.name));
-                }
-                crate::panels::set_detached(ctx, id, true);
-                next(st, &format!("{}: drawn in the main window, detached", e.name));
-            }
-            391 => {
-                st.frames += 1;
                 if st.frames < 5 {
                     return None;
                 }
                 let list = entries();
                 let e = &list[*AT.lock().unwrap()];
                 let id = (e.id)();
+                if !crate::panels::drawn_last_frame(ctx, id) {
+                    return fail(&format!("{} should be marked drawn last frame (its id {id:?})", e.name));
+                }
                 match crate::panels::detached_viewport(ctx, id) {
                     Some((v, size)) if v != egui::ViewportId::ROOT && size.x > 1.0 && size.y > 1.0 => {}
                     other => {
@@ -244,28 +222,29 @@ impl State {
                         ));
                     }
                 }
-                crate::panels::set_detached(ctx, id, false);
-                next(st, &format!("{}: drawn in a viewport of its own, brought back", e.name));
+                next(st, &format!("{}: drawn in a viewport of its own", e.name));
+            }
+            391 => {
+                let list = entries();
+                let e = &list[*AT.lock().unwrap()];
+                (e.close)(self);
+                next(st, &format!("{}: closing", e.name));
             }
             392 => {
                 st.frames += 1;
-                if st.frames < 3 {
+                if st.frames < 4 {
                     return None;
                 }
                 let list = entries();
                 let mut at = AT.lock().unwrap();
                 let e = &list[*at];
                 let id = (e.id)();
-                if crate::panels::is_detached(ctx, id)
-                    || crate::panels::detached_viewport(ctx, id).is_some()
-                    || !crate::panels::drawn_last_frame(ctx, id)
-                {
-                    return fail(&format!("{} should be drawn in the main window again", e.name));
+                if crate::panels::detached_viewport(ctx, id).is_some() || crate::panels::drawn_last_frame(ctx, id) {
+                    return fail(&format!("{} should not be in a viewport after closing", e.name));
                 }
-                (e.close)(self);
                 *at += 1;
                 drop(at);
-                next(st, &format!("{}: back in the main window, closed", e.name));
+                next(st, &format!("{}: closed", e.name));
                 st.stage = 389;
             }
             _ => {}
@@ -313,11 +292,9 @@ impl State {
         };
         match stage {
             413 => {
-                self.calc.show = true;
-                crate::panels::set_detached(ctx, id, false);
                 crate::panels::set_detach_geoms(ctx, Vec::new());
-                crate::panels::set_detached(ctx, id, true);
-                next(st, "window geometry: the calculator detached with no place kept");
+                self.calc.show = true;
+                next(st, "window geometry: the calculator opened with no place kept");
             }
             414 => {
                 if wait(st, 10) {
@@ -350,7 +327,7 @@ impl State {
                 {
                     return fail("the settings text should hold the geometry and read it back");
                 }
-                crate::panels::set_detached(ctx, id, false);
+                self.calc.show = false;
                 next(
                     st,
                     &format!("window geometry: the kept {g:?} follows the OS window and the settings text holds it"),
@@ -360,11 +337,11 @@ impl State {
                 if wait(st, 5) {
                     return None;
                 }
-                if crate::panels::is_detached(ctx, id) {
-                    return fail("the calculator should be in the main window");
+                if crate::panels::detached_viewport(ctx, id).is_some() {
+                    return fail("the calculator viewport should be closed");
                 }
-                crate::panels::set_detached(ctx, id, true);
-                next(st, "window geometry: detached again");
+                self.calc.show = true;
+                next(st, "window geometry: opened again");
             }
             417 => {
                 if wait(st, 14) {
@@ -375,17 +352,17 @@ impl State {
                     return fail(&format!("the window should open where it was ({TARGET:?}), it is at {g:?}"));
                 }
                 // a place on a screen that is not there
-                crate::panels::set_detached(ctx, id, false);
+                self.calc.show = false;
                 let (title, _) = kept_geom(ctx)?;
-                crate::panels::set_detach_geoms(ctx, vec![(title, [100000.0, 100000.0, 500.0, 350.0])]);
+                crate::panels::set_detach_geoms(ctx, vec![(title, [100000.0, 100000.0, 580.0, 350.0])]);
                 next(st, &format!("window geometry: opened where it was ({g:?}); an impossible place kept"));
             }
             418 => {
                 if wait(st, 5) {
                     return None;
                 }
-                crate::panels::set_detached(ctx, id, true);
-                next(st, "window geometry: detached with the impossible place");
+                self.calc.show = true;
+                next(st, "window geometry: opened with the impossible place");
             }
             419 => {
                 if wait(st, 14) {
@@ -395,10 +372,9 @@ impl State {
                 if g[0] > 50000.0 || g[1] > 50000.0 {
                     return fail(&format!("an impossible position should not be used: {g:?}"));
                 }
-                if (g[2] - 500.0).abs() > 3.0 || (g[3] - 350.0).abs() > 3.0 {
+                if (g[2] - 580.0).abs() > 3.0 || (g[3] - 350.0).abs() > 3.0 {
                     return fail(&format!("the saved size should be kept when the position is not: {g:?}"));
                 }
-                crate::panels::set_detached(ctx, id, false);
                 self.calc.show = false;
                 crate::panels::set_detach_geoms(ctx, Vec::new());
                 next(st, &format!("window geometry: the impossible place left out, the size kept ({g:?})"));

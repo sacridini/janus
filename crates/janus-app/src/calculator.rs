@@ -582,23 +582,16 @@ impl State {
             return;
         }
         self.calc.load();
-        let was_detached = crate::panels::is_detached(ctx, Self::calc_window_id());
         let mut open = true;
         let max_h = (ctx.content_rect().height() - 60.0).max(300.0);
-        // in a window of its own (to take to another screen) when detached, as the panels dragged out of the main
-        // window: closing it brings the calculator back into the main window
         crate::panels::window("Raster calculator", ctx)
             .id(Self::calc_window_id())
-            .own_detach_button()
             .open(&mut open)
             .resizable(true)
             .default_size(vec2(980.0, 600.0_f32.min(max_h)))
             .min_size(vec2(560.0, 320.0))
             .max_height(max_h)
             .show(ctx, |ui| self.calculator_ui(ui));
-        if was_detached && !crate::panels::is_detached(ctx, Self::calc_window_id()) {
-            self.calc.popup = None;
-        }
         if !open {
             self.calc.show = false;
             self.calc.popup = None;
@@ -694,19 +687,6 @@ impl State {
                 "The expression's values at the cursor (or the first pin) under the editor: its series, what its \
                  reductions reduce, and a part of the text selected",
             );
-            ui.separator();
-            let detached = crate::panels::is_detached(&ctx, Self::calc_window_id());
-            if ui
-                .button(if detached { "Back to main window" } else { "Detach" })
-                .on_hover_text(if detached {
-                    "The calculator in the main window again (closing its window does too)"
-                } else {
-                    "The calculator in a window of its own, to take to another screen"
-                })
-                .clicked()
-            {
-                crate::panels::set_detached(&ctx, Self::calc_window_id(), !detached);
-            }
         });
         ui.add_space(2.0);
 

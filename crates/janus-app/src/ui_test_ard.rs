@@ -48,7 +48,7 @@ pub(crate) struct ArdTest {
 
 /// The window's height now (None: not drawn).
 fn window_height(ctx: &egui::Context) -> Option<f32> {
-    ctx.memory(|m| m.area_rect(egui::Id::new("ard window"))).map(|r| r.height())
+    crate::panels::window_size(ctx, egui::Id::new("ard window")).map(|s| s.y)
 }
 
 /// The path as the layers' inputs compare it.
@@ -631,7 +631,7 @@ impl State {
                 st.frames += 1;
                 let active = self.layers.get(self.active)?;
                 let is_it = active.inputs.len() == 1 && key(&active.inputs[0]) == key(&path);
-                let drawn = ctx.memory(|m| m.area_rect(egui::Id::new("tsa window"))).is_some();
+                let drawn = crate::panels::window_size(ctx, egui::Id::new("tsa window")).is_some();
                 if !is_it || !self.tsa.open || self.tsa.pending_use.is_some() || !drawn || st.frames < 3 {
                     return if waited > 30.0 {
                         fail(

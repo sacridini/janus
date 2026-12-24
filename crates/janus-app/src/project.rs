@@ -1138,11 +1138,8 @@ impl State {
             .and_then(|p| p.file_name())
             .map_or("The project".to_string(), |n| n.to_string_lossy().into_owned());
         let mut choice = None;
-        crate::panels::window("Changes not saved", ctx)
-            .no_detach()
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        let m = crate::panels::modal(egui::Id::new("project confirm"), "Changes not saved")
+            .default_size(egui::vec2(360.0, 110.0))
             .show(ctx, |ui| {
                 ui.label(format!("{name} has changes not saved."));
                 ui.horizontal(|ui| {
@@ -1157,6 +1154,9 @@ impl State {
                     }
                 });
             });
+        if m.should_close() && choice.is_none() {
+            choice = Some(2);
+        }
         let Some(c) = choice else { return };
         if c == 0 {
             self.save_project();

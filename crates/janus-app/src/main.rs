@@ -458,7 +458,7 @@ fn loaded_gdal_dir() -> Option<std::path::PathBuf> {
 }
 
 /// The window's icon (the taskbar, Alt+Tab; the program's own on Windows and in the macOS bundle).
-fn window_icon() -> Arc<egui::IconData> {
+pub(crate) fn window_icon() -> Arc<egui::IconData> {
     let png = include_bytes!("../../../resources/janus.png");
     Arc::new(image::load_from_memory(png).map_or_else(
         |_| egui::IconData::default(),

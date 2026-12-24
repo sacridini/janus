@@ -354,14 +354,18 @@ impl State {
         }
         let mut open = true;
         let mut go = false;
+        let mut esc = false;
         let preview = self.goto_preview();
         crate::panels::window("Go to", ctx)
-            .no_detach()
+            .default_size(vec2(420.0, 140.0))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 60.0))
             .show(ctx, |ui| {
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    esc = true;
+                }
                 // the window as wide as the field's hint, the examples of what it takes (with the field's margins)
                 let hint = "-23.55, -46.63   23°33'S 46°38'W   23S 333000 7394000";
                 let pad = 4.0 * ui.spacing().button_padding.x;
@@ -414,7 +418,7 @@ impl State {
             self.go_to_pixel(px, &label, pin);
             open = false;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if esc || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             open = false;
         }
         self.nav.goto_open = open;

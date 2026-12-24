@@ -45,7 +45,7 @@ pub(crate) struct TsaTest {
 
 /// The window's height now (None: not drawn).
 fn window_height(ctx: &egui::Context) -> Option<f32> {
-    ctx.memory(|m| m.area_rect(egui::Id::new("tsa window"))).map(|r| r.height())
+    crate::panels::window_size(ctx, egui::Id::new("tsa window")).map(|s| s.y)
 }
 
 impl State {
