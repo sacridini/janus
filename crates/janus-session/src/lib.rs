@@ -120,12 +120,64 @@ fn bg_gate(rotational: bool) -> &'static Arc<janus_cache::pool::Gate> {
     &GATES.get_or_init(|| [janus_cache::pool::Gate::new(1), janus_cache::pool::Gate::new(1)])[usize::from(rotational)]
 }
 
-/// An exact series (full resolution) of a source pixel.
+/// The pixels of the `window` x `window` neighbourhood (side odd; 0 or 1: the pixel alone) of (x, y), clipped at
+/// the edges of a width x height image: (x0, y0, w, h).
+pub fn window_rect(x: usize, y: usize, window: usize, width: usize, height: usize) -> (usize, usize, usize, usize) {
+    let r = window / 2;
+    let (x0, y0) = (x.saturating_sub(r), y.saturating_sub(r));
+    let (x1, y1) = ((x + r + 1).min(width), (y + r + 1).min(height));
+    (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
+}
+
+/// The mean of the valid values (NaN left out; NaN without any). `power_db`: the values are a power in decibels
+/// (CubeInfo::power_db), averaged as linear power and converted back.
+pub fn window_mean(values: &[f32], power_db: bool) -> f32 {
+    let valid = values.iter().filter(|v| !v.is_nan()).map(|&v| f64::from(v));
+    if power_db {
+        return janus_cube::stats::power_mean_db(valid) as f32;
+    }
+    let (s, n) = valid.fold((0.0, 0usize), |(s, n), v| (s + v, n + 1));
+    if n == 0 { f32::NAN } else { (s / n as f64) as f32 }
+}
+
+/// The pixels an ROI of a width x height image reads: its rectangle clipped to the image ([x0, x1) x [y0, y1)), the
+/// size read (subsampled above 4 Mpx per date) and the pixels `mask_of` keeps (empty: all of them).
+pub struct RoiGrid {
+    pub x0: usize,
+    pub y0: usize,
+    pub x1: usize,
+    pub y1: usize,
+    pub bw: usize,
+    pub bh: usize,
+    pub sampled: bool,
+    pub mask: Vec<bool>,
+}
+
+pub fn roi_grid(
+    width: usize,
+    height: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    mask_of: Option<MaskOf<'_>>,
+) -> RoiGrid {
+    let rx0 = x0.min(x1).min(width - 1);
+    let ry0 = y0.min(y1).min(height - 1);
+    let rx1 = x0.max(x1).clamp(rx0 + 1, width);
+    let ry1 = y0.max(y1).clamp(ry0 + 1, height);
+    let (w, h) = (rx1 - rx0, ry1 - ry0);
+    let s = (4.0e6 / (w as f64 * h as f64)).sqrt().min(1.0);
+    let (bw, bh) = (((w as f64 * s) as usize).max(1), ((h as f64 * s) as usize).max(1));
+    let mask = mask_of.map(|f| f(rx0, ry0, w, h, bw, bh)).unwrap_or_default();
+    RoiGrid { x0: rx0, y0: ry0, x1: rx1, y1: ry1, bw, bh, sampled: s < 1.0, mask }
+}
+
+/// An exact series (full resolution) of a source pixel, or of the mean of its neighbourhood.
 #[derive(Clone, Debug)]
 pub struct SeriesResult {
     pub id: u64,
     pub x: usize,
     pub y: usize,
+    /// the side of the neighbourhood averaged (1: the pixel alone)
+    pub window: usize,
     pub values: Vec<f32>,
     /// dates read from the full-resolution cache
     pub cached: usize,
@@ -262,7 +314,10 @@ impl Session {
 
     /// The exact series of a source pixel: the dates in the full-resolution cache first, the rest from the
     /// files. `cancellable` (the cursor): dropped if a newer cancellable request arrives before it is read.
-    pub fn request_series(&self, x: usize, y: usize, cancellable: bool) -> u64 {
+    /// `window` above 1: each date is the mean of the pixels of the window x window neighbourhood (window_rect,
+    /// window_mean).
+    pub fn request_series(&self, x: usize, y: usize, window: usize, cancellable: bool) -> u64 {
+        let window = window.max(1);
         let st = &self.series;
         let id = st.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         if cancellable {
@@ -277,6 +332,14 @@ impl Session {
             }
             let start = Instant::now();
             let t = info.t();
+            if window > 1 {
+                let rect = window_rect(x, y, window, info.width, info.height);
+                if let Some((values, cached)) = window_series(&info, &full, one.as_deref(), rect, &stale) {
+                    let ms = start.elapsed().as_secs_f64() * 1000.0;
+                    st.results.lock().unwrap().push(SeriesResult { id, x, y, window, values, cached, ms });
+                }
+                return;
+            }
             let mut values = vec![f32::NAN; t];
             let mut got = vec![false; t];
             let cached = full.read_series(x, y, &mut values, &mut got);
@@ -341,7 +404,7 @@ impl Session {
                 }
             }
             let ms = start.elapsed().as_secs_f64() * 1000.0;
-            st.results.lock().unwrap().push(SeriesResult { id, x, y, values, cached, ms });
+            st.results.lock().unwrap().push(SeriesResult { id, x, y, window, values, cached, ms });
         });
         id
     }
@@ -353,20 +416,9 @@ impl Session {
 
     /// The statistics of a rectangle of source pixels date by date, oldest first; `mask_of(bw, bh)` gives the
     /// pixels kept (a polygon's; None: the whole rectangle). Above 4 Mpx per date it is read subsampled.
-    pub fn start_roi(
-        &self,
-        (x0, y0, x1, y1): (usize, usize, usize, usize),
-        mask_of: Option<MaskOf<'_>>,
-    ) -> Arc<RoiData> {
-        let (w_all, h_all) = (self.info.width, self.info.height);
-        let rx0 = x0.min(x1).min(w_all - 1);
-        let ry0 = y0.min(y1).min(h_all - 1);
-        let rx1 = x0.max(x1).clamp(rx0 + 1, w_all);
-        let ry1 = y0.max(y1).clamp(ry0 + 1, h_all);
-        let (w, h) = (rx1 - rx0, ry1 - ry0);
-        let s = (4.0e6 / (w as f64 * h as f64)).sqrt().min(1.0);
-        let (bw, bh) = (((w as f64 * s) as usize).max(1), ((h as f64 * s) as usize).max(1));
-        let mask = mask_of.map(|f| f(rx0, ry0, w, h, bw, bh)).unwrap_or_default();
+    pub fn start_roi(&self, rect: (usize, usize, usize, usize), mask_of: Option<MaskOf<'_>>) -> Arc<RoiData> {
+        let RoiGrid { x0: rx0, y0: ry0, x1: rx1, y1: ry1, bw, bh, sampled, mask } =
+            roi_grid(self.info.width, self.info.height, rect, mask_of);
         let t = self.info.t();
         let roi = Arc::new(RoiData {
             x0: rx0,
@@ -375,7 +427,7 @@ impl Session {
             y1: ry1,
             bw,
             bh,
-            sampled: s < 1.0,
+            sampled,
             mask,
             per_t: (0..t).map(|_| OnceLock::new()).collect(),
             done: AtomicUsize::new(0),
@@ -465,6 +517,117 @@ impl Session {
         self.fg.set_threads(s.fg_threads(self.rotational));
         *self.settings.lock().unwrap() = s.clone();
     }
+}
+
+/// The series of a window's mean: the dates in the full-resolution cache from it, the rest from the files (over the
+/// network 12 dates at once; a pixel-interleaved file block by block, every pixel of the window in it at once). The
+/// values and the dates from the cache; None when `stale` (a newer request) stopped it.
+fn window_series(
+    info: &Arc<CubeInfo>,
+    full: &FullResCache,
+    one: Option<&Mutex<CubeReader>>,
+    rect: (usize, usize, usize, usize),
+    stale: &(dyn Fn() -> bool + Sync),
+) -> Option<(Vec<f32>, usize)> {
+    let (x0, y0, w, h) = rect;
+    let (t, n, power_db) = (info.t(), w * h, info.power_db());
+    let mut values = vec![f32::NAN; t];
+    let mut buf = vec![f32::NAN; n];
+    let mut todo = Vec::new();
+    for (i, v) in values.iter_mut().enumerate() {
+        if full.read_window(i, rect, &mut buf, (w, h)) {
+            *v = window_mean(&buf, power_db);
+        } else {
+            todo.push(i);
+        }
+    }
+    let cached = t - todo.len();
+    if todo.is_empty() {
+        return Some((values, cached));
+    }
+    let mean_of = |r: &mut CubeReader, i: usize, buf: &mut [f32]| {
+        if r.read_window(i, rect, buf, (w, h)) { window_mean(buf, power_db) } else { f32::NAN }
+    };
+    if info.network_sources && todo.len() > 1 {
+        let (next, gone) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let read: Vec<AtomicU32> = todo.iter().map(|_| AtomicU32::new(f32::NAN.to_bits())).collect();
+        std::thread::scope(|sc| {
+            for _ in 0..todo.len().min(12) {
+                sc.spawn(|| {
+                    let mut buf = vec![f32::NAN; n];
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        if k >= todo.len() || gone.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if stale() {
+                            gone.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        let v = with_thread_reader(info, |r| mean_of(r, todo[k], &mut buf));
+                        read[k].store(v.to_bits(), Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        if gone.into_inner() {
+            return None;
+        }
+        for (k, &i) in todo.iter().enumerate() {
+            values[i] = f32::from_bits(read[k].load(Ordering::Relaxed));
+        }
+        return Some((values, cached));
+    }
+    let mut read = |r: &mut CubeReader, values: &mut [f32]| {
+        for &i in &todo {
+            if stale() {
+                return true;
+            }
+            values[i] = mean_of(r, i, &mut buf);
+        }
+        false
+    };
+    let gone = match one {
+        // every band of the window's pixels decompressed here, one block of them at a time, else through GDAL
+        Some(r) => {
+            let mut r = r.lock().unwrap();
+            let block = janus_cube::interleaved_blocks(info).map_or((usize::MAX, usize::MAX), |b| b.0);
+            let mut groups: Vec<Vec<(usize, usize)>> = Vec::new();
+            for p in (y0..y0 + h).flat_map(|y| (x0..x0 + w).map(move |x| (x, y))) {
+                let key = |q: (usize, usize)| (q.0 / block.0, q.1 / block.1);
+                match groups.iter_mut().find(|g| key(g[0]) == key(p)) {
+                    Some(g) => g.push(p),
+                    None => groups.push(vec![p]),
+                }
+            }
+            // [date][pixel], the groups one after the other
+            let mut all = vec![f32::NAN; todo.len() * n];
+            let mut done = 0;
+            let sampled = groups.iter().all(|g| {
+                if !r.sample_pixels(g) {
+                    return false;
+                }
+                let mut v = vec![f32::NAN; g.len()];
+                for (k, &i) in todo.iter().enumerate() {
+                    if r.sampled_values(i, &mut v) {
+                        all[k * n + done..k * n + done + g.len()].copy_from_slice(&v);
+                    }
+                }
+                done += g.len();
+                true
+            });
+            if sampled {
+                for (k, &i) in todo.iter().enumerate() {
+                    values[i] = window_mean(&all[k * n..(k + 1) * n], power_db);
+                }
+                false
+            } else {
+                read(&mut r, &mut values)
+            }
+        }
+        None => with_thread_reader(info, |r| read(r, &mut values)),
+    };
+    (!gone).then_some((values, cached))
 }
 
 /// A group of an ROI's dates read block by block: each one's pixels as they are filled.

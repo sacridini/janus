@@ -427,14 +427,46 @@ pub fn rasterize(vector: &str, opts: &RasterizeOptions, like: &str, out_name: &s
 }
 
 /// Polygonize (janus_zeit::polygonize): `zeit.polygonize`, the patches through GDAL's polygonizer as Janus, measured
-/// on the CRS's ellipsoid as GDAL measures them, into a GeoPackage.
-pub fn polygonize(src: &str, opts: &janus_zeit::polygonize::PolyOptions, out_name: &str, run: &Path) -> String {
+/// on the CRS's ellipsoid as GDAL measures them, into a GeoPackage. A map of a file (or a series' date shown as its
+/// file's band) is the file's band; else the series' shown quantity is made (`shown_maps`).
+pub fn polygonize(
+    map: &janus_zeit::zonal::ZonalMaps,
+    opts: &janus_zeit::polygonize::PolyOptions,
+    out_name: &str,
+    run: &Path,
+) -> String {
+    use janus_zeit::zonal::ZonalMaps;
     // a file of several bands needs the band, whichever it is
     let bands = |path: &str| gdal::Dataset::open(path).map_or(1, |d| d.raster_count());
-    let mut args = vec![py_str(&crate::provenance::absolute(src))];
-    if opts.band > 1 || bands(src) > 1 {
-        args.push(format!("band={}", opts.band.max(1)));
-    }
+    let (file, shown) = match map {
+        ZonalMaps::Files(f) => (Some(f[0].clone()), None),
+        ZonalMaps::Series { info, dates } => match janus_zeit::zonal::plain_files(info, dates) {
+            Some(f) => (Some(f[0].clone()), None),
+            None => (None, Some((info.as_ref(), dates.as_slice()))),
+        },
+    };
+    // the lines before the call and the map given to it
+    let (setup, mut args, needs, what_shown) = match (&file, shown) {
+        (Some(f), _) => {
+            let mut args = vec![py_str(&crate::provenance::absolute(&f.path))];
+            if f.band > 1 || bands(&f.path) > 1 {
+                args.push(format!("band={}", f.band.max(1)));
+            }
+            ("import zeit\n\n".to_string(), args, NEEDS, String::new())
+        }
+        (None, shown) => {
+            let (info, dates) = shown.expect("a file or a series");
+            let qa_on = info.sel.qa_band > 0 && info.sel.qa_rule != janus_cube::QaRule::None;
+            let q = info.selection_text().replace('\n', " ");
+            let q = if q.is_empty() { "what the series shows".to_string() } else { q };
+            (
+                shown_maps(info, dates, false).trim_start().to_string(),
+                vec!["maps[0]".to_string()],
+                if qa_on { NEEDS_QA_MASK } else { NEEDS },
+                format!(" of {q} at {}", info.layers[dates[0]].label),
+            )
+        }
+    };
     if opts.eight {
         args.push("connectivity=8".into());
     }
@@ -461,12 +493,10 @@ pub fn polygonize(src: &str, opts: &janus_zeit::polygonize::PolyOptions, out_nam
     }
     let layer = if opts.layer.is_empty() { "polygons" } else { &opts.layer };
     fill(
-        r#""""Polygonize as Janus @ver@ ran it: the map's patches (pixels of one value connected @conn@-wise) as polygons in a GeoPackage, each with its value@what@, area (ha) and perimeter (m) on the ellipsoid and pixels. @needs@"""
+        r#""""Polygonize as Janus @ver@ ran it: the patches@shown@ (pixels of one value connected @conn@-wise) as polygons in a GeoPackage, each with its value@what@, area (ha) and perimeter (m) on the ellipsoid and pixels. @needs@"""
 from pathlib import Path
 
-import zeit
-
-@call@
+@setup@@call@
 out = Path(@out@)
 out.parent.mkdir(parents=True, exist_ok=True)
 patches.to_file(out, layer=@layer@, driver="GPKG")
@@ -483,7 +513,9 @@ patches.to_file(out, layer=@layer@, driver="GPKG")
                     opts.mean_of.as_ref().map_or(String::new(), |m| format!(", the mean of {}", m.0))
                 ),
             ),
-            ("needs", NEEDS.into()),
+            ("needs", needs.into()),
+            ("shown", if what_shown.is_empty() { " of the map".into() } else { what_shown }),
+            ("setup", setup),
             ("call", py_call("patches = zeit.polygonize", &args)),
             ("out", py_str(&run.join("python").join(out_name).to_string_lossy())),
             ("layer", py_str(layer)),
@@ -1381,7 +1413,8 @@ mod tests {
             mean_of: Some(("NIR map".into(), "m.tif".into(), 1)),
             layer: String::new(),
         };
-        let s = polygonize("a.tif", &o, "p.gpkg", run);
+        let map = ZonalMaps::Files(vec![AreaSource { path: "a.tif".into(), band: 1, label: String::new() }]);
+        let s = polygonize(&map, &o, "p.gpkg", run);
         for want in [
             "connectivity=8",
             "min_area_ha=2.0",
@@ -1460,6 +1493,54 @@ mod tests {
         }
         let (s, _) = script(BandSelection { band: 2, nd_band: 1, ..plain });
         assert!(s.contains("np.where(a + b != 0") && !s.contains("qa_mask"), "{s}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A series' polygonize script: its file's band when the date is shown as it is (the same script), else the
+    /// shown quantity made and given to zeit.polygonize.
+    #[test]
+    fn a_series_polygonize_script() {
+        use janus_cube::{BandSelection, QaRule};
+        use janus_zeit::polygonize::PolyOptions;
+        use janus_zeit::zonal::{ZonalMaps, plain_files};
+        let run = Path::new("C:/runs/g");
+        let d = std::env::temp_dir().join(format!("janus_scripts_polygonize_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // two dates: one file alone would be a stack of its bands
+        let files: Vec<String> = ["20230101", "20230201"]
+            .iter()
+            .map(|day| {
+                let f = d.join(format!("s_{day}.tif"));
+                let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+                let ds = drv.create_with_band_type::<f32, _>(&f, 4, 4, 3).unwrap();
+                for (b, name) in ["Red", "NIR", "Fmask"].iter().enumerate() {
+                    gdal::Metadata::set_description(&mut ds.rasterband(b + 1).unwrap(), name).unwrap();
+                }
+                f.to_string_lossy().into_owned()
+            })
+            .collect();
+        let script = |sel: BandSelection| {
+            let info = std::sync::Arc::new(janus_cube::open_cube(&files, &sel).unwrap());
+            let stored = plain_files(&info, &[0]);
+            let band = stored.as_ref().map_or(1, |f| f[0].band);
+            let o = PolyOptions { band, eight: true, ..Default::default() };
+            (polygonize(&ZonalMaps::Series { info, dates: vec![0] }, &o, "p.gpkg", run), stored, o)
+        };
+        let plain = BandSelection { band: 2, chosen: true, ..Default::default() };
+        let (s, stored, o) = script(plain);
+        assert_eq!(s, polygonize(&ZonalMaps::Files(stored.unwrap()), &o, "p.gpkg", run));
+        assert!(s.contains("band=2") && s.contains("import zeit\n\npatches = zeit.polygonize("), "{s}");
+        let expr = janus_cube::calc::ExprId::intern("low", "NIR < 2");
+        let (s, _, _) = script(BandSelection { expr, qa_band: 3, qa_rule: QaRule::Fmask, ..plain });
+        for want in [
+            "def expression(b):",
+            "usable = zeit.qa_mask(codes, \"fmask\")",
+            "patches = zeit.polygonize(maps[0], connectivity=8)",
+            "zeit-cdts>=3.13",
+        ] {
+            assert!(s.contains(want), "{want}: {s}");
+        }
+        assert!(!s.contains("band=2"), "{s}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

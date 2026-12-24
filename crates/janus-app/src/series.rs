@@ -23,10 +23,40 @@ pub struct SeriesView {
     pub x: usize,
     pub y: usize,
     pub values: Vec<f32>,
+    /// the side of the neighbourhood its values are the mean of (1: the pixel alone)
+    pub window: usize,
     /// false: approximated from the overview (until the read finishes)
     pub exact: bool,
     pub stats: SeriesStats,
     pub color: Color32,
+}
+
+/// The sides of the neighbourhood a series can be the mean of.
+pub const WINDOWS: [usize; 4] = [1, 3, 5, 7];
+
+/// What the toolbar's choice of window calls them.
+pub const WINDOW_NAMES: [&str; 4] = ["Pixel", "3 x 3 mean", "5 x 5 mean", "7 x 7 mean"];
+
+/// What a series' name ends with: nothing for a pixel alone, ", 5 x 5 mean" for a neighbourhood's.
+pub fn window_suffix(window: usize) -> String {
+    if window > 1 { format!(", {window} x {window} mean") } else { String::new() }
+}
+
+/// What the name of something read at a series' pixel alone ends with, when the series is a neighbourhood's mean.
+pub fn alone_suffix(window: usize) -> &'static str {
+    if window > 1 { ", the pixel alone" } else { "" }
+}
+
+impl SeriesView {
+    pub fn suffix(&self) -> String {
+        window_suffix(self.window)
+    }
+}
+
+/// The window a layer's series are read with: the one chosen, except where a mean of values means nothing (class
+/// codes, a stack of different variables).
+pub fn window_for(window: usize, categorical: bool, info: &janus_cube::CubeInfo) -> usize {
+    if categorical || info.stack { 1 } else { window.max(1) }
 }
 
 /// Pins' colours: vivid against the colormaps and the dark background; no yellow (the ROI) and no orange (the
@@ -59,10 +89,36 @@ pub fn approx_series(s: &Session, x: usize, y: usize) -> Vec<f32> {
         .collect()
 }
 
-fn view(s: &Session, id: u32, x: usize, y: usize, color: Color32) -> SeriesView {
-    let values = approx_series(s, x, y);
+/// The series of a pixel's neighbourhood from the overview: the mean of the overview pixels that fall in the window
+/// (at least the one of the pixel), the power's rule of the exact one.
+fn approx_window(s: &Session, x: usize, y: usize, window: usize) -> Vec<f32> {
+    if window <= 1 {
+        return approx_series(s, x, y);
+    }
+    let ov = &s.s.overview;
+    let (w, h) = (s.info.width, s.info.height);
+    let (x0, y0, ww, wh) = janus_session::window_rect(x, y, window, w, h);
+    let at = |p: usize, full: usize, small: usize| (p * small / full).min(small - 1);
+    let (ox0, ox1) = (at(x0, w, ov.w), at(x0 + ww - 1, w, ov.w));
+    let (oy0, oy1) = (at(y0, h, ov.h), at(y0 + wh - 1, h, ov.h));
+    let power_db = s.info.power_db();
+    let mut buf = Vec::with_capacity((ox1 - ox0 + 1) * (oy1 - oy0 + 1));
+    (0..ov.t)
+        .map(|t| {
+            let Some(l) = ov.layer(t).filter(|_| s.uploaded[t]) else { return f32::NAN };
+            buf.clear();
+            for oy in oy0..=oy1 {
+                buf.extend_from_slice(&l[oy * ov.w + ox0..=oy * ov.w + ox1]);
+            }
+            janus_session::window_mean(&buf, power_db)
+        })
+        .collect()
+}
+
+fn view(s: &Session, id: u32, x: usize, y: usize, color: Color32, window: usize) -> SeriesView {
+    let values = approx_window(s, x, y, window);
     let stats = series_stats(&s.years, &values, s.info.power_db());
-    SeriesView { id, x, y, values, exact: false, stats, color }
+    SeriesView { id, x, y, values, window, exact: false, stats, color }
 }
 
 /// The exact series of `v`, if read.
@@ -70,7 +126,7 @@ fn take_exact(s: &Session, v: &mut SeriesView) -> bool {
     if v.exact {
         return false;
     }
-    let Some(r) = s.exact(v.x, v.y) else { return false };
+    let Some(r) = s.exact(v.x, v.y, v.window) else { return false };
     v.values = r.values;
     v.exact = true;
     v.stats = series_stats(&s.years, &v.values, s.info.power_db());
@@ -147,6 +203,8 @@ impl RoiSeries {
 
 /// The chart's and the map's series state (the C++'s hover_, pins_, roi_...).
 pub struct SeriesState {
+    /// the side of the neighbourhood the cursor's and the pins' series are the mean of (WINDOWS; 1: a pixel)
+    pub window: usize,
     pub hover: Option<SeriesView>,
     /// the cursor moved: its exact series is asked for once it rests
     hover_since: Option<Instant>,
@@ -179,6 +237,7 @@ pub struct SeriesState {
 impl Default for SeriesState {
     fn default() -> Self {
         SeriesState {
+            window: 1,
             hover: None,
             hover_since: None,
             approx_layers: 0,
@@ -215,7 +274,8 @@ impl State {
             None => {}
             Some((x, y)) if sr.hover.as_ref().is_some_and(|h| h.x == x && h.y == y) => {}
             Some((x, y)) => {
-                sr.hover = Some(view(s, 0, x, y, theme::cursor_series()));
+                let window = window_for(sr.window, self.classes.on(), &s.info);
+                sr.hover = Some(view(s, 0, x, y, theme::cursor_series(), window));
                 sr.approx_layers = s.s.overview.layers_done();
                 sr.hover_since = Some(Instant::now());
                 self.update_other_hover();
@@ -249,11 +309,12 @@ impl State {
         let id = (1..).find(|&i| self.series.pins.iter().all(|p| p.id != i)).unwrap_or(1);
         // a number again free: not the class of the pin it was
         self.ml.pin_classes.remove(&id);
-        let p = view(s, id, x, y, pin_color(id));
+        let window = window_for(self.series.window, self.classes.on(), &s.info);
+        let p = view(s, id, x, y, pin_color(id), window);
         if s.s.defer_random_reads() {
             self.series.pins_pending = true;
         } else {
-            s.request_pin(x, y);
+            s.request_pin(x, y, window);
         }
         self.add_other_pins(&p);
         self.series.pins.push(p);
@@ -398,7 +459,7 @@ impl State {
         }
         let Some(h) = &self.series.hover else { return };
         let (x, y) = (h.x as f64 + 0.5, h.y as f64 + 0.5);
-        let active = self.active;
+        let (active, window) = (self.active, self.series.window);
         for (i, l) in self.layers.iter_mut().enumerate() {
             let Some(s) = l.session.as_ref().filter(|_| i != active) else { continue };
             let Some((lx, ly)) = l.place.pixel(&s.info, x, y).filter(|_| l.visible) else {
@@ -408,7 +469,8 @@ impl State {
             if l.series.hover.as_ref().is_some_and(|h| h.x == lx && h.y == ly) {
                 continue;
             }
-            l.series.hover = Some(view(s, 0, lx, ly, theme::cursor_series()));
+            let window = window_for(window, l.classes.on(), &s.info);
+            l.series.hover = Some(view(s, 0, lx, ly, theme::cursor_series(), window));
         }
     }
 
@@ -418,7 +480,7 @@ impl State {
         if let (Some(s), Some(h)) = (&self.session, &self.series.hover)
             && !s.s.defer_random_reads()
         {
-            s.request_hover(h.x, h.y);
+            s.request_hover(h.x, h.y, h.window);
         }
         self.request_other_series(true);
     }
@@ -428,13 +490,15 @@ impl State {
         let (x, y) = (pin.x as f64 + 0.5, pin.y as f64 + 0.5);
         let active = self.active;
         let follow = self.follows_others();
+        let window = self.series.window;
         for (i, l) in self.layers.iter_mut().enumerate() {
             let Some(s) = l.session.as_ref().filter(|_| i != active) else { continue };
             let Some((lx, ly)) = l.place.pixel(&s.info, x, y) else { continue };
+            let window = window_for(window, l.classes.on(), &s.info);
             if !s.s.defer_random_reads() && l.visible && follow {
-                s.request_pin(lx, ly);
+                s.request_pin(lx, ly, window);
             }
-            l.series.pins.push(view(s, pin.id, lx, ly, pin.color));
+            l.series.pins.push(view(s, pin.id, lx, ly, pin.color, window));
         }
     }
 
@@ -480,17 +544,60 @@ impl State {
                 continue;
             };
             if hover && let Some(h) = l.series.hover.as_ref().filter(|h| !h.exact) {
-                s.request_hover(h.x, h.y);
+                s.request_hover(h.x, h.y, h.window);
             }
             for p in l.series.pins.iter().filter(|p| !p.exact) {
-                s.request_pin(p.x, p.y);
+                s.request_pin(p.x, p.y, p.window);
             }
+        }
+    }
+
+    /// The series whose window is not the one their layer is read with now (the choice changed, a layer became
+    /// categorical) approximated and asked for again: the cursor's, the pins', the other layers'. Their fits go with
+    /// the values they were made of.
+    fn sync_window(&mut self) {
+        let Some(s) = &self.session else { return };
+        let chosen = self.series.window;
+        let window = window_for(chosen, self.classes.on(), &s.info);
+        let mut changed = false;
+        let sr = &mut self.series;
+        if let Some(h) = sr.hover.as_mut().filter(|h| h.window != window) {
+            *h = view(s, 0, h.x, h.y, h.color, window);
+            sr.approx_layers = s.s.overview.layers_done();
+            sr.hover_since = Some(Instant::now());
+            changed = true;
+        }
+        for p in sr.pins.iter_mut().filter(|p| p.window != window) {
+            *p = view(s, p.id, p.x, p.y, p.color, window);
+            if s.s.defer_random_reads() {
+                sr.pins_pending = true;
+            } else {
+                s.request_pin(p.x, p.y, window);
+            }
+            changed = true;
+        }
+        let active = self.active;
+        let mut others = false;
+        for (i, l) in self.layers.iter_mut().enumerate() {
+            let Some(s) = l.session.as_ref().filter(|_| i != active) else { continue };
+            let window = window_for(chosen, l.classes.on(), &s.info);
+            for v in l.series.hover.iter_mut().chain(&mut l.series.pins).filter(|v| v.window != window) {
+                *v = view(s, v.id, v.x, v.y, v.color, window);
+                others = true;
+            }
+        }
+        if others {
+            self.request_other_series(true);
+        }
+        if changed || others {
+            self.zeit.forget_pixel_fits();
         }
     }
 
     /// Once per frame: exact series that came, the cursor's read once it rests, the ROI's dates.
     pub(crate) fn pump_series(&mut self, ctx: &egui::Context) {
         self.sync_values_view();
+        self.sync_window();
         let Some(s) = &self.session else { return };
         s.collect_series(); // those read since the session's pump
         let sr = &mut self.series;
@@ -499,7 +606,7 @@ impl State {
             // approximated again as the overview fills
             if !h.exact && s.s.overview.layers_done() != sr.approx_layers {
                 sr.approx_layers = s.s.overview.layers_done();
-                h.values = approx_series(s, h.x, h.y);
+                h.values = approx_window(s, h.x, h.y, h.window);
                 h.stats = series_stats(&s.years, &h.values, s.info.power_db());
             }
         }
@@ -515,7 +622,7 @@ impl State {
                 if let Some(h) = &sr.hover
                     && !s.s.defer_random_reads()
                 {
-                    s.request_hover(h.x, h.y);
+                    s.request_hover(h.x, h.y, h.window);
                 }
                 request_others = true;
             } else {
@@ -528,8 +635,8 @@ impl State {
             // pins made while an HDD's overview was building, asked for once (a remote pixel's series takes seconds:
             // asking every frame queued hundreds of reads)
             if std::mem::take(&mut sr.pins_pending) {
-                for p in sr.pins.iter().filter(|p| !p.exact && s.exact(p.x, p.y).is_none()) {
-                    s.request_pin(p.x, p.y);
+                for p in sr.pins.iter().filter(|p| !p.exact && s.exact(p.x, p.y, p.window).is_none()) {
+                    s.request_pin(p.x, p.y, p.window);
                 }
             }
             if sr.roi_pending
@@ -608,13 +715,14 @@ impl State {
     /// The pins carried to a new active layer's grid (their pixels there), read again.
     pub(crate) fn rebuild_pins(&mut self, at: Vec<(u32, Color32, usize, usize)>) {
         let Some(s) = &self.session else { return };
+        let window = window_for(self.series.window, self.classes.on(), &s.info);
         self.series.pins = at
             .into_iter()
             .map(|(id, color, x, y)| {
                 if !s.s.defer_random_reads() {
-                    s.request_pin(x, y);
+                    s.request_pin(x, y, window);
                 }
-                view(s, id, x, y, color)
+                view(s, id, x, y, color, window)
             })
             .collect();
         self.series.pins_pending = s.s.defer_random_reads();

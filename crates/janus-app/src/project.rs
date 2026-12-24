@@ -178,6 +178,9 @@ pub struct SeriesEntry {
     /// the date shown: its label, and its place
     pub date: String,
     pub t: usize,
+    /// the RGB composite drawn instead of the quantity (composite.rs)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composite: Option<crate::composite::CompositeEntry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -278,6 +281,9 @@ pub struct Project {
     pub active: Option<usize>,
     /// in the active layer's pixels
     pub pins: Vec<[usize; 2]>,
+    /// the side of the neighbourhood the cursor's and the pins' series are the mean of (absent: the pixel alone)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_window: Option<usize>,
     /// each pin's class ("" none) for the classifiers, and the classes in their order
     pub pin_classes: Vec<String>,
     pub pin_class_list: Vec<String>,
@@ -445,6 +451,7 @@ impl State {
             cube_key.insert(info.id, k);
             let l = &self.layers[i];
             let t = if i == self.active { self.display.t } else { l.disp.t };
+            let composite = if i == self.active { &self.composite } else { &l.composite };
             p.series.push(SeriesEntry {
                 name: l.name.clone(),
                 inputs: l.inputs.iter().map(|f| FileRef::new(f, base)).collect(),
@@ -453,6 +460,7 @@ impl State {
                 style: self.style_of(Sel::Series(info.id)).map(|st| kept_style(st).to_text()).unwrap_or_default(),
                 date: info.layers.get(t).map_or(String::new(), |d| d.label.clone()),
                 t,
+                composite: composite.as_ref().and_then(|c| c.entry(&info)),
             });
         }
         for v in &self.vectors {
@@ -522,6 +530,7 @@ impl State {
             None => self.series.pins.iter().map(|q| (q.id, q.x, q.y)).collect(),
         };
         p.pins = pins.iter().map(|&(_, x, y)| [x, y]).collect();
+        p.series_window = Some(self.series.window).filter(|&w| w > 1);
         p.pin_classes =
             pins.iter().map(|&(id, _, _)| self.ml.pin_classes.get(&id).cloned().unwrap_or_default()).collect();
         p.pin_class_list = self.ml.pin_class_list.clone();
@@ -957,6 +966,7 @@ impl State {
             .and_then(|s| s.info.layers.iter().position(|l| l.label == e.date))
             .unwrap_or(e.t.min(n.saturating_sub(1)));
         self.set_date(t);
+        self.apply_composite(i, e.composite.as_ref());
         let l = &mut self.layers[i];
         (l.name, l.visible) = (e.name.clone(), e.visible);
     }
@@ -1063,6 +1073,7 @@ impl State {
         if let Some(v) = crate::navigation::SavedView::from_text(&p.view) {
             let _ = self.restore_view(&v);
         }
+        self.series.window = p.series_window.filter(|w| crate::series::WINDOWS.contains(w)).unwrap_or(1);
         self.restore_pins(&p.pins, &p.pin_classes, &p.pin_class_list, &p.pin_class_colors);
         if let Some([x0, y0, x1, y1]) = p.roi {
             self.set_roi_shape([x0 as i64, y0 as i64, x1 as i64, y1 as i64], p.roi_polygon.clone());
@@ -1177,6 +1188,17 @@ fn println_restore(series: usize, vectors: usize, maps: usize, took: f64) {
 mod tests {
     use super::*;
 
+    /// The series' window is kept in the project; absent (an older project, or a pixel alone) it is not written.
+    #[test]
+    fn the_series_window_is_kept() {
+        let old: Project = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.series_window, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("series_window"));
+        let p = Project { series_window: Some(5), ..Default::default() };
+        let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.series_window, Some(5));
+    }
+
     #[test]
     fn relative_paths() {
         let base = if cfg!(windows) { Path::new("C:\\data\\proj") } else { Path::new("/data/proj") };
@@ -1192,6 +1214,30 @@ mod tests {
         // a URL or a GDAL name stays as it is
         let f = FileRef::new("https://example.com/a.tif", Some(base));
         assert_eq!(f.resolve(Some(base)).as_deref(), Some("https://example.com/a.tif"));
+    }
+
+    #[test]
+    fn a_radar_composite_is_saved_and_an_old_project_has_none() {
+        let composite = crate::composite::CompositeEntry {
+            bands: [1, 2, 1],
+            radar: true,
+            fixed: Some(("2022-01-02".into(), 0)),
+            stretch: Some(([-15.0, -22.0, 4.0], [-4.0, -10.0, 11.0])),
+            manual: true,
+        };
+        let mut p = Project { format: FORMAT, ..Default::default() };
+        p.series.push(SeriesEntry { name: "s1".into(), composite: Some(composite), ..Default::default() });
+        let dir = std::env::temp_dir().join(format!("janus-composite-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("r.janus");
+        p.write(&f).unwrap();
+        assert_eq!(Project::read(&f).unwrap(), p);
+        // without a composite nothing is written, as before there was one
+        p.series[0].composite = None;
+        p.write(&f).unwrap();
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("composite"));
+        assert_eq!(Project::read(&f).unwrap().series[0].composite, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

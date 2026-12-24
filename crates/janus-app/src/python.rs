@@ -62,7 +62,9 @@ impl State {
             })
             .collect();
         let target = match (&view, &roi) {
-            (Some(v), _) => janus_zeit::python::Target::Pin { id: v.id, col: v.x as i64, row: v.y as i64 },
+            (Some(v), _) => {
+                janus_zeit::python::Target::Pin { id: v.id, col: v.x as i64, row: v.y as i64, window: v.window }
+            }
             (None, Some(r)) => janus_zeit::python::Target::Roi(janus_zeit::python::Roi {
                 x0: r.x0,
                 y0: r.y0,
@@ -114,7 +116,7 @@ impl State {
         }
         ui.menu_button("Python...", |ui| {
             for p in &self.series.pins {
-                if ui.button(format!("Pin {} ({}, {})", p.id, p.x, p.y)).clicked() {
+                if ui.button(format!("Pin {} ({}, {}){}", p.id, p.x, p.y, p.suffix())).clicked() {
                     chosen = Some(Which::Pin(p.id));
                 }
             }

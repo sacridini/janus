@@ -181,10 +181,11 @@ impl State {
         // the series: the cursor, a pin or the ROI mean, as in the chart
         let mut sources: Vec<(String, String, Vec<f32>)> = Vec::new();
         if let Some(h) = &self.series.hover {
-            sources.push(("cursor".into(), format!("Cursor ({}, {})", h.x, h.y), h.values.clone()));
+            sources.push(("cursor".into(), format!("Cursor ({}, {}){}", h.x, h.y, h.suffix()), h.values.clone()));
         }
         for p in &self.series.pins {
-            sources.push((format!("pin{}", p.id), format!("Pin {} ({}, {})", p.id, p.x, p.y), p.values.clone()));
+            let name = format!("Pin {} ({}, {}){}", p.id, p.x, p.y, p.suffix());
+            sources.push((format!("pin{}", p.id), name, p.values.clone()));
         }
         if !self.series.roi.mean.is_empty() {
             sources.push(("roi".into(), "ROI mean".into(), self.series.roi.mean.clone()));

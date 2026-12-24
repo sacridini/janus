@@ -19,6 +19,7 @@ use janus_gdal::Codec;
 
 use crate::blocks::{BlockSampling, readers_for, usable_ram};
 use crate::disk;
+use crate::mean::{Averaging, BandMeans};
 use crate::overview::cube_cache_key;
 use crate::pool::JobPool;
 
@@ -341,6 +342,8 @@ pub struct FullResCache {
     nby: usize,
     nb: usize,
     setup: OnceLock<Setup>,
+    /// how the overview read with a date is reduced (mean.rs), found on the first
+    average: OnceLock<Option<Averaging>>,
     retained: Mutex<Option<PathBuf>>,
     decode_threads: AtomicUsize,
     read_only: AtomicBool,
@@ -413,6 +416,7 @@ impl FullResCache {
             nby,
             nb,
             setup: OnceLock::new(),
+            average: OnceLock::new(),
             retained: Mutex::new(None),
             decode_threads: AtomicUsize::new(1),
             read_only: AtomicBool::new(false),
@@ -804,7 +808,8 @@ impl FullResCache {
     }
 
     /// Overview pass: reads date t at full resolution once for both caches and fills `ov` (ow × oh, GDAL's nearest
-    /// neighbour). None: not handled here (date already cached or being built, or the cache is off); Some(ok).
+    /// neighbour; a radar series' cell means, mean.rs). None: not handled here (date already cached or being built,
+    /// or the cache is off); Some(ok).
     pub fn build_with_overview(&self, t: usize, ov: &mut [f32], ow: usize, oh: usize) -> Option<bool> {
         let integrate = self.setup.get().is_some_and(|s| s.integrate);
         if !self.started() || self.stop.load(Ordering::Relaxed) || self.read_only() || !integrate || !self.claim(t) {
@@ -877,6 +882,12 @@ impl FullResCache {
             Some((_, ow, oh)) => (source_columns(0, self.w, *ow, self.w), source_rows(0, self.h, *oh, self.h), *ow),
             None => (Vec::new(), Vec::new(), 0),
         };
+        // a radar series reduced: every pixel of each band summed into the overview's cells (mean.rs)
+        let means = ov.as_ref().and_then(|&(_, ow, oh)| {
+            let average =
+                (ow, oh) != (self.w, self.h) && self.average.get_or_init(|| Averaging::of(&self.info)).is_some();
+            average.then(|| BandMeans::new((self.w, self.h), (ow, oh)))
+        });
         let ov = Mutex::new(ov.map(|o| o.0));
         let next = AtomicUsize::new(0);
         let bands_done = AtomicUsize::new(0);
@@ -904,7 +915,9 @@ impl FullResCache {
                     break;
                 }
                 // the overview rows taken from this band (GDAL's nearest neighbour)
-                if with_ov {
+                if let Some(m) = &means {
+                    m.add(y0, &band);
+                } else if with_ov {
                     let mut o = ov.lock().unwrap();
                     let o = o.as_mut().unwrap();
                     let first = ys.partition_point(|&y| y < y0);
@@ -935,6 +948,9 @@ impl FullResCache {
         });
         if let Some(p) = &prefetch {
             p.stop();
+        }
+        if let (Some(m), Some(o)) = (&means, ov.lock().unwrap().as_mut()) {
+            m.finish(o);
         }
         // a date abandoned part way is not read either (its overview not saved)
         let read_ok = !read_failed.load(Ordering::Relaxed) && !self.abandoned.load(Ordering::Relaxed);

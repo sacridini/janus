@@ -101,7 +101,7 @@ fn script(info: &CubeInfo, target: Target, tools: &[(String, Params)]) -> String
 }
 
 fn pin(col: i64, row: i64) -> Target {
-    Target::Pin { id: 1, col, row }
+    Target::Pin { id: 1, col, row, window: 1 }
 }
 
 /// Runs a script with the Python of JANUS_PYTHON and returns what it prints after `MARK`; None if there is none.
@@ -731,5 +731,40 @@ fn a_run_of_omnibus_calls_zeit_on_the_vv_and_vh_bands() {
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// A pin whose series is the mean of its neighbourhood: the script reads the window (clipped at the edges) and takes
+/// the mean, of the linear power for decibels; a tool that reads the pixel's bands is said left out.
+#[test]
+fn a_pin_of_a_window_reads_the_window_and_takes_its_mean() {
+    let d = dir("window");
+    let bands: Vec<Vec<u16>> = (0..10).map(|t| (0..W * H).map(|i| (5000 + 300 * t + 7 * i) as u16).collect()).collect();
+    let names: Vec<String> = (0..10).map(|t| format!("yr{}", 1990 + t)).collect();
+    let path = d.join("annual.tif");
+    write(&path, &bands, &names, 1.0, 0.0);
+    let info = open(&[path], &BandSelection::default());
+    let pin = |col, row, window| Target::Pin { id: 1, col, row, window };
+    let code = script(&info, pin(0, 0, 3), &[]);
+    assert!(code.contains("window=(0, 0, 2, 2)"), "{code}");
+    assert!(code.contains("series = series.mean([\"y\", \"x\"])"), "{code}");
+    assert!(code.contains("pin 1, 3 x 3 mean"), "{code}");
+    let mut db = info.clone();
+    db.band_db = true;
+    let code = script(&db, pin(1, 1, 3), &[]);
+    assert!(code.contains("10 * np.log10((10 ** (series / 10)).mean([\"y\", \"x\"]))"), "{code}");
+    assert!(code.contains("import numpy as np"), "{code}");
+    // the pixel alone as before
+    let code = script(&info, pin(1, 1, 1), &[]);
+    assert!(code.contains("pixel=(1, 1)") && !code.contains(".mean("), "{code}");
+    // and the script's values (with Python): the mean of the cells of each date
+    let want: Vec<f64> = (0..10)
+        .map(|t| {
+            let v: Vec<f64> = [0, 1, W, W + 1].iter().map(|&i| f64::from(5000 + 300 * t + 7 * i as u32)).collect();
+            v.iter().sum::<f64>() / 4.0
+        })
+        .collect();
+    if let Some(got) = run(&script(&info, pin(0, 0, 3), &[]), "window") {
+        same(&got, &want);
     }
 }

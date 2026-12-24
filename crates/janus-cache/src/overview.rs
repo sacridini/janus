@@ -8,16 +8,18 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use janus_cube::{CubeInfo, with_thread_reader};
+use janus_cube::{CubeInfo, CubeReader, with_thread_reader};
 
 use crate::blocks::{BlockSampling, readers_for};
 use crate::disk;
 use crate::fullres::FullResCache;
+use crate::mean::Averaging;
 use crate::pool::JobPool;
 
 const MAGIC: [u8; 8] = *b"TSVCUBE1";
@@ -121,8 +123,12 @@ pub fn overview_size(width: usize, height: usize, t: usize, budget_bytes: i64, m
     (((w * s).round() as usize).max(1), ((h * s).round() as usize).max(1))
 }
 
-fn cache_key(info: &CubeInfo, w: usize, h: usize) -> u64 {
+/// `averaged`: each pixel the mean of its cell (mean.rs), so that a cache of sampled pixels is never taken for it.
+fn cache_key(info: &CubeInfo, w: usize, h: usize, averaged: bool) -> u64 {
     let mut salt = MAGIC.to_vec();
+    if averaged {
+        salt.extend_from_slice(b"mean");
+    }
     salt.extend_from_slice(&(w as i32).to_le_bytes());
     salt.extend_from_slice(&(h as i32).to_le_bytes());
     cube_cache_key(info, &salt)
@@ -179,6 +185,8 @@ pub struct Overview {
     pub t: usize,
     /// source pixels per overview pixel
     pub factor: f64,
+    /// a radar series reduced: cell means rather than sampled pixels (mean.rs)
+    average: Option<Averaging>,
     layers: Vec<OnceLock<Box<[f32]>>>,
     claimed: Mutex<Vec<bool>>,
     focus: AtomicUsize,
@@ -262,7 +270,9 @@ impl Overview {
     ) -> Arc<Self> {
         let t = info.t();
         let (w, h) = overview_size(info.width, info.height, t, opts.budget_bytes, opts.max_texture);
-        let key = cache_key(&info, w, h);
+        // nothing to average at full size
+        let average = if (w, h) == (info.width, info.height) { None } else { Averaging::of(&info) };
+        let key = cache_key(&info, w, h, average.is_some());
         let cache_path = opts.cache_dir.join(format!("{key:016x}{EXTENSION}"));
         disk::retain(&cache_path);
         let n = w * h;
@@ -301,6 +311,7 @@ impl Overview {
         let cached = have.iter().filter(|&&x| x).count();
         let ov = Arc::new(Overview {
             factor: info.width as f64 / w as f64,
+            average,
             info,
             w,
             h,
@@ -473,6 +484,9 @@ impl Overview {
             let ok = !self.abandoned.load(Ordering::Relaxed)
                 && !f.failed.load(Ordering::Relaxed)
                 && with_thread_reader(&self.info, |r| {
+                    if self.average.is_some() {
+                        return self.read_date(r, f.i, j0..j1, &mut rows);
+                    }
                     // a source row into the overview's columns: GDAL's nearest neighbour as in a read of the whole
                     // date (the same columns; the rows are the ones it samples)
                     (j0..j1)
@@ -575,12 +589,9 @@ impl Overview {
 
     fn decode(&self, i: usize) {
         let mut v = vec![0f32; self.w * self.h];
-        let (w, h) = (self.info.width, self.info.height);
         // on an HDD the full-resolution cache reads the whole date once for both
         let full = self.full_res.as_ref().and_then(|c| c.build_with_overview(i, &mut v, self.w, self.h));
-        let ok = full.unwrap_or_else(|| {
-            with_thread_reader(&self.info, |r| r.read_window(i, (0, 0, w, h), &mut v, (self.w, self.h)))
-        });
+        let ok = full.unwrap_or_else(|| with_thread_reader(&self.info, |r| self.read_date(r, i, 0..self.h, &mut v)));
         if ok {
             self.save_layer(i, &v);
             let _ = self.layers[i].set(v.into_boxed_slice());
@@ -588,6 +599,20 @@ impl Overview {
             self.failed.fetch_add(1, Ordering::Relaxed); // left out of the cache: retried on the next open
         }
         self.mark_done(i);
+    }
+
+    /// Overview rows `rows` of date i from the source (all of them unless the series is averaged).
+    fn read_date(&self, r: &mut CubeReader, i: usize, rows: Range<usize>, out: &mut [f32]) -> bool {
+        let (win, size) = ((0, 0, self.info.width, self.info.height), (self.w, self.h));
+        match &self.average {
+            Some(a) => a.read(win, size, rows, out, |win, buf, size| r.read_window(i, win, buf, size)),
+            None => r.read_window(i, win, out, size),
+        }
+    }
+
+    /// The pixels are cell means on the linear power (a radar series reduced, mean.rs) rather than sampled ones.
+    pub fn averaged(&self) -> bool {
+        self.average.is_some()
     }
 
     fn load_layer(&self, i: usize) -> bool {

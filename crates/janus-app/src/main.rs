@@ -83,6 +83,7 @@ mod project;
 mod properties;
 mod provenance;
 mod python;
+mod radar_time;
 mod rasterize_ui;
 mod recent;
 mod regularize_ui;
@@ -237,8 +238,8 @@ Developer options:
                       amplitude|r2|dropdate|dropmag|rgb|phase (similarity,shape|pin|roi: the curves' shape, against the
                       first pin or the ROI's mean rather than the cursor; phase,even: no brightness by the mean;
                       highlight=LO:HI: those values highlighted, the others dimmed)
-  --analysis seasonal|cycles|atlas|dates|bands|classes|scatter|trend|areas|zonal  the Analysis panel at that tab
-                      (seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore;
+  --analysis seasonal|cycles|atlas|dates|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel at that tab
+                      (seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore; radar,vhvv|rvi;
                       atlas,shapes,groups[=N],density|value|mean|amplitude|trend: the curves' shapes compared,
                       three groups found (or N, 2 to 10), the points' colour;
                       classes,transitions: the matrix of two dates;
@@ -634,6 +635,7 @@ fn main() -> eframe::Result<()> {
                     "atlas" => Some(9),
                     "dates" => Some(10),
                     "modes" => Some(11),
+                    "radar" => Some(12),
                     _ => Some(0),
                 };
                 opts.analysis_view = month.trim().to_string();

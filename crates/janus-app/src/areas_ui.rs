@@ -9,7 +9,8 @@ use std::time::Instant;
 
 use egui::{Color32, Ui, vec2};
 use egui_plot::{Bar, BarChart, Legend, Plot};
-use janus_zeit::areas::{AreaOptions, AreaSource, AreaTable, areas};
+use janus_zeit::areas::{AreaOptions, AreaSource, AreaTable, areas_maps};
+use janus_zeit::zonal::ZonalMaps;
 
 use crate::app::State;
 use crate::figure::FigurePlot;
@@ -35,6 +36,8 @@ const PALETTE: [[u8; 3]; 10] = [
 #[derive(Clone, Default)]
 pub struct AreaMeta {
     pub title: String,
+    /// what a series' values are (empty: a run's map)
+    pub quantity: String,
     pub names: HashMap<i64, String>,
     pub colors: HashMap<i64, [u8; 3]>,
     pub by_year: bool,
@@ -46,7 +49,7 @@ pub struct AreaMeta {
 
 type Pending = (Arc<Mutex<JobStatus>>, Arc<Mutex<Option<AreaTable>>>, AreaMeta);
 /// The maps to count, what they are, the window.
-type Counted = (Vec<AreaSource>, AreaMeta, Option<[usize; 4]>);
+type Counted = (ZonalMaps, AreaMeta, Option<[usize; 4]>);
 
 #[derive(Default)]
 pub struct AreaUi {
@@ -109,7 +112,8 @@ impl State {
                 }
                 None => None,
             };
-            return Ok((vec![AreaSource { path: r.path.clone(), band: 1, label: r.name.clone() }], meta, window));
+            let map = AreaSource { path: r.path.clone(), band: 1, label: r.name.clone() };
+            return Ok((ZonalMaps::Files(vec![map]), meta, window));
         }
         let s = self.session.as_ref().ok_or("open a series")?;
         let info = &s.info;
@@ -119,24 +123,21 @@ impl State {
         info.require_float_bands("Areas")?;
         let name = self.layers.get(self.active).map_or(String::new(), |l| l.name.clone());
         let mut meta = AreaMeta { title: name, ..Default::default() };
-        for (v, n) in &info.class_names {
-            meta.names.insert(i64::from(*v), n.clone());
-        }
-        for e in &self.classes.list {
-            meta.names.insert(i64::from(e.value), e.name.clone());
-            meta.colors.insert(i64::from(e.value), e.color);
+        // the classes are of the files' values, not of what is computed from them
+        if !crate::zonal_ui::derived(info) {
+            for (v, n) in &info.class_names {
+                meta.names.insert(i64::from(*v), n.clone());
+            }
+            for e in &self.classes.list {
+                meta.names.insert(i64::from(e.value), e.name.clone());
+                meta.colors.insert(i64::from(e.value), e.color);
+            }
         }
         // a stack's bands are different variables: the one shown
         let dates: Vec<usize> =
             if info.stack { vec![self.display.t.min(info.t() - 1)] } else { (0..info.t()).collect() };
-        let sources = dates
-            .iter()
-            .map(|&t| {
-                let l = &info.layers[t];
-                AreaSource { path: l.path.clone(), band: l.band.max(1) as usize, label: l.label.clone() }
-            })
-            .collect();
-        Ok((sources, meta, roi))
+        meta.quantity = crate::zonal_ui::quantity(info, dates[0]);
+        Ok((ZonalMaps::Series { info: info.clone(), dates }, meta, roi))
     }
 
     pub(crate) fn areas_ui(&mut self, ui: &mut Ui) {
@@ -181,6 +182,13 @@ impl State {
                 self.areas_run(ui.ctx());
             }
         });
+        if self.areas.source.is_none()
+            && !crate::figure::active()
+            && let Some(s) = self.session.as_ref()
+        {
+            let t = self.display.t.min(s.info.t().saturating_sub(1));
+            ui.weak(format!("Values: {}", crate::zonal_ui::quantity(&s.info, t)));
+        }
         if !self.areas.status.is_empty() && !crate::figure::active() {
             ui.weak(&self.areas.status);
         }
@@ -375,7 +383,7 @@ impl State {
     }
 
     pub(crate) fn areas_run(&mut self, ctx: &egui::Context) {
-        let (sources, meta, window) = match self.area_sources() {
+        let (maps, mut meta, window) = match self.area_sources() {
             Ok(x) => x,
             Err(e) => {
                 self.areas.status = e;
@@ -384,6 +392,7 @@ impl State {
         };
         let stem = janus_cube::stac_vrt::sanitize(&meta.title);
         let folder = self.results_dir().join("areas").join(format!("{stem}_{}", crate::zeit::timestamp()));
+        meta.title += &crate::zonal_ui::in_title(&meta.quantity);
         if let Err(e) = std::fs::create_dir_all(&folder) {
             self.areas.status = format!("could not create {}: {e}", folder.display());
             return;
@@ -396,11 +405,12 @@ impl State {
         let title = format!("Areas of {}", meta.title);
         let log = JobLog { path: folder.join("job.log"), t0: Instant::now() };
         log.write(&format!(
-            "=== Areas: {}\n{}\n{} map(s), first {}\noptions: {opts:?}\noutput: {}\n",
+            "=== Areas: {}\n{}\n{} map(s), first {}\n{}options: {opts:?}\noutput: {}\n",
             meta.title,
             crate::zeit::timestamp_text(),
-            sources.len(),
-            sources[0].path,
+            maps.len(),
+            maps.paths()[0],
+            if meta.quantity.is_empty() { String::new() } else { format!("values: {}\n", meta.quantity) },
             folder.display()
         ));
         {
@@ -409,7 +419,10 @@ impl State {
             p.window = window;
             p.threads = Some(opts.threads as i64);
             p.params.insert("by_year".into(), serde_json::json!(opts.floor));
-            p.params.insert("maps".into(), serde_json::json!(sources.iter().map(|s| &s.path).collect::<Vec<_>>()));
+            p.params.insert("maps".into(), serde_json::json!(maps.paths()));
+            if !meta.quantity.is_empty() {
+                p.params.insert("quantity".into(), serde_json::json!(meta.quantity));
+            }
             p.python_note = "terra::expanse(rast(maps), unit = \"m\", byValue = TRUE) in R".into();
             self.begin_provenance(&folder, p);
         }
@@ -436,7 +449,7 @@ impl State {
                     }
                     c.request_repaint();
                 };
-                let r = areas(&sources, &opts, &progress, &cn);
+                let r = areas_maps(&maps, &opts, &progress, &cn);
                 let seconds = t0.elapsed().as_secs_f64();
                 let state = match r {
                     Ok(t) => {

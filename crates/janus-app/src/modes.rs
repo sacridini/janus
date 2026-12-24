@@ -630,10 +630,13 @@ impl State {
         // the pixel: the cursor or a pin
         let mut sources: Vec<(String, String, usize, usize)> = vec![];
         if let Some(h) = &self.series.hover {
-            sources.push(("cursor".into(), format!("Cursor ({}, {})", h.x, h.y), h.x, h.y));
+            // r is read from the run's map at the pixel: not at the mean the chart's series may be
+            let name = format!("Cursor ({}, {}){}", h.x, h.y, crate::series::alone_suffix(h.window));
+            sources.push(("cursor".into(), name, h.x, h.y));
         }
         for p in &self.series.pins {
-            sources.push((format!("pin{}", p.id), format!("Pin {} ({}, {})", p.id, p.x, p.y), p.x, p.y));
+            let name = format!("Pin {} ({}, {}){}", p.id, p.x, p.y, crate::series::alone_suffix(p.window));
+            sources.push((format!("pin{}", p.id), name, p.x, p.y));
         }
         // the share of significant pixels and when they are
         let map = |id: &str| run.path_of(id).and_then(|p| self.zeit.results.iter().find(|r| r.path == p));
@@ -833,10 +836,12 @@ impl State {
         color: Color32,
     ) {
         let Some((name, pts)) = self.eof_overlay(at, values) else { return };
+        // the series may be a neighbourhood's mean; the mode's loading is the centre pixel's
+        let alone = if self.series.window > 1 { " (loading of the pixel alone)" } else { "" };
         let pts: Vec<[f64; 2]> =
             pts.into_iter().map(|[x, y]| [x, shown.at(y, x)]).filter(|p| p[1].is_finite()).collect();
         plot.line(
-            Line::new(format!("{name} {place}"), PlotPoints::from(pts))
+            Line::new(format!("{name} {place}{alone}"), PlotPoints::from(pts))
                 .color(color)
                 .width(2.5)
                 .style(LineStyle::dashed_dense()),

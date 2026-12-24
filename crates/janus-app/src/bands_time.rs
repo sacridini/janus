@@ -241,10 +241,12 @@ impl State {
     pub(crate) fn band_places(&self) -> Vec<(String, String, Place)> {
         let mut places = Vec::new();
         if let Some(h) = &self.series.hover {
-            places.push(("cursor".into(), format!("Cursor ({}, {})", h.x, h.y), Place::Pixel(h.x, h.y)));
+            let name = format!("Cursor ({}, {}){}", h.x, h.y, crate::series::alone_suffix(h.window));
+            places.push(("cursor".into(), name, Place::Pixel(h.x, h.y)));
         }
         for p in &self.series.pins {
-            places.push((format!("pin{}", p.id), format!("Pin {} ({}, {})", p.id, p.x, p.y), Place::Pixel(p.x, p.y)));
+            let name = format!("Pin {} ({}, {}){}", p.id, p.x, p.y, crate::series::alone_suffix(p.window));
+            places.push((format!("pin{}", p.id), name, Place::Pixel(p.x, p.y)));
         }
         if let Some(r) = self.series.roi_rect {
             places.push(("roi".into(), "ROI mean".into(), Place::Roi(r, self.series.roi_poly.clone())));

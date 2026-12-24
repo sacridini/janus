@@ -91,6 +91,51 @@ impl ZonalMaps {
             ZonalMaps::Series { info, dates } => dates.iter().map(|&t| info.layers[t].path.as_str()).collect(),
         }
     }
+
+    /// Rows y0..y0 + n of columns x0..x0 + w of map `s` as f64 (no data NaN). A file is opened into `open` (once per
+    /// thread) and must be `size` pixels; a series' date is read as it shows it by the thread's reader, which the
+    /// caller drops (drop_thread_reader) when done.
+    pub(crate) fn read_rows(
+        &self,
+        open: &mut HashMap<usize, Dataset>,
+        s: usize,
+        [x0, y0, w, n]: [usize; 4],
+        size: (usize, usize),
+    ) -> Result<Vec<f64>, String> {
+        let src = match self {
+            ZonalMaps::Files(f) => &f[s],
+            ZonalMaps::Series { info, dates } => {
+                let t = dates[s];
+                let mut v = vec![0f32; w * n];
+                if !with_thread_reader(info, |r| r.read_window(t, (x0, y0, w, n), &mut v, (w, n))) {
+                    let l = &info.layers[t];
+                    return Err(format!("{}: {} could not be read", l.path, l.label));
+                }
+                return Ok(v.into_iter().map(f64::from).collect());
+            }
+        };
+        let d = match open.entry(s) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let d = Dataset::open(&src.path).map_err(|e| format!("{}: {e}", src.path))?;
+                if d.raster_size() != size {
+                    return Err(format!("{} is not on the grid ({} x {})", src.path, size.0, size.1));
+                }
+                e.insert(d)
+            }
+        };
+        let band = d.rasterband(src.band.max(1)).map_err(|e| format!("{}: {e}", src.path))?;
+        let nd = band.no_data_value().filter(|x| !x.is_nan());
+        let mut v = band
+            .read_as::<f64>((x0 as isize, y0 as isize), (w, n), (w, n), None)
+            .map_err(|e| format!("{}: {e}", src.path))?
+            .into_shape_and_vec()
+            .1;
+        if let Some(nd) = nd {
+            v.iter_mut().filter(|x| **x == nd).for_each(|x| *x = f64::NAN);
+        }
+        Ok(v)
+    }
 }
 
 /// The files' bands of the series' dates, when what it shows is those bands as they are: no expression, normalized
@@ -520,41 +565,8 @@ pub fn zonal_maps(
     let error: Mutex<Option<String>> = Mutex::new(None);
     let (gw, gh) = (grid.w, grid.h);
     // a block of rows of a map, as f64 (no data NaN)
-    let read = |open: &mut HashMap<usize, Dataset>, s: usize, by: usize, n: usize| -> Result<Vec<f64>, String> {
-        let src = match maps {
-            ZonalMaps::Files(f) => &f[s],
-            ZonalMaps::Series { info, dates } => {
-                let t = dates[s];
-                let mut v = vec![0f32; w * n];
-                let win = (x0, y0 + by, w, n);
-                if !with_thread_reader(info, |r| r.read_window(t, win, &mut v, (w, n))) {
-                    let l = &info.layers[t];
-                    return Err(format!("{}: {} could not be read", l.path, l.label));
-                }
-                return Ok(v.into_iter().map(f64::from).collect());
-            }
-        };
-        let d = match open.entry(s) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => {
-                let d = Dataset::open(&src.path).map_err(|e| format!("{}: {e}", src.path))?;
-                if d.raster_size() != (gw, gh) {
-                    return Err(format!("{} is not on the grid ({gw} x {gh})", src.path));
-                }
-                e.insert(d)
-            }
-        };
-        let band = d.rasterband(src.band.max(1)).map_err(|e| format!("{}: {e}", src.path))?;
-        let nd = band.no_data_value().filter(|x| !x.is_nan());
-        let mut v = band
-            .read_as::<f64>((x0 as isize, (y0 + by) as isize), (w, n), (w, n), None)
-            .map_err(|e| format!("{}: {e}", src.path))?
-            .into_shape_and_vec()
-            .1;
-        if let Some(nd) = nd {
-            v.iter_mut().filter(|x| **x == nd).for_each(|x| *x = f64::NAN);
-        }
-        Ok(v)
+    let read = |open: &mut HashMap<usize, Dataset>, s: usize, by: usize, n: usize| {
+        maps.read_rows(open, s, [x0, y0 + by, w, n], (gw, gh))
     };
     // the zones of each pixel of rows by..by+n: (offset in the block, zone)
     let zones_of = |by: usize, n: usize, out: &mut Vec<(usize, u32)>| {

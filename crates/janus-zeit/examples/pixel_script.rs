@@ -54,7 +54,7 @@ fn main() {
             }
             "--pin" => {
                 let v: Vec<i64> = next().split(',').map(|x| x.parse().unwrap()).collect();
-                target = Some(Target::Pin { id: 1, col: v[0], row: v[1] });
+                target = Some(Target::Pin { id: 1, col: v[0], row: v[1], window: 1 });
             }
             "--roi" => {
                 let v: Vec<usize> = next().split(',').map(|x| x.parse().unwrap()).collect();

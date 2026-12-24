@@ -137,6 +137,8 @@ pub struct ChartOptions {
     pub y_from_map_right: bool,
     /// each layer's series (by its name): on the right axis, as bars, shifted by a lag (Series axes)
     pub looks: std::collections::HashMap<String, Look>,
+    /// a radar series of several passes: a line per pass, each with its marker and line style
+    pub per_pass: bool,
 }
 
 impl Default for ChartOptions {
@@ -151,6 +153,7 @@ impl Default for ChartOptions {
             class_style: 0,
             y_from_map_right: false,
             looks: Default::default(),
+            per_pass: true,
         }
     }
 }
@@ -197,6 +200,180 @@ fn layer_marker(i: usize) -> MarkerShape {
         MarkerShape::Cross,
     ];
     M[i % M.len()]
+}
+
+/// The line style of a pass: solid, dashed, dotted (the passes beyond them differ by their markers).
+fn pass_style(k: usize) -> (egui_plot::LineStyle, &'static str) {
+    match k % 3 {
+        0 => (egui_plot::LineStyle::Solid, "solid"),
+        1 => (egui_plot::LineStyle::dashed_dense(), "dashed"),
+        _ => (egui_plot::LineStyle::dotted_dense(), "dotted"),
+    }
+}
+
+/// A pass' name in the legend: the pass, and how it is told apart (its lines' style, its markers' shape).
+fn pass_name(pass: &str, k: usize, lines: bool, markers: bool) -> String {
+    const SHAPES: [&str; 6] = ["circles", "squares", "diamonds", "triangles up", "triangles down", "crosses"];
+    let style = lines.then(|| pass_style(k).1);
+    let shape = markers.then(|| SHAPES[k % SHAPES.len()]);
+    format!("{pass} ({})", style.into_iter().chain(shape).collect::<Vec<_>>().join(", "))
+}
+
+/// The pass of each date of a series as its place in `names` (those it lacks added), None for a date of unknown pass;
+/// None for a series without two passes.
+pub(crate) fn pass_index(info: &janus_cube::CubeInfo, names: &mut Vec<String>) -> Option<Vec<Option<usize>>> {
+    let passes = info.passes();
+    if passes.is_empty() {
+        return None;
+    }
+    let mut of = vec![None; info.t()];
+    for (pass, dates) in passes {
+        let k = names.iter().position(|n| *n == pass).unwrap_or_else(|| {
+            names.push(pass);
+            names.len() - 1
+        });
+        for t in dates {
+            of[t] = Some(k);
+        }
+    }
+    Some(of)
+}
+
+/// The lines of a series drawn one per pass: for each of the `n` passes, the pieces joining its own dates in each run
+/// (one of its dates without a value breaks them; the other passes' dates do not).
+fn split_passes(
+    xs: &[f64],
+    ys: &[f64],
+    runs: &[(usize, usize)],
+    of: &[Option<usize>],
+    n: usize,
+) -> Vec<Vec<Vec<[f64; 2]>>> {
+    (0..n)
+        .map(|k| {
+            runs.iter()
+                .flat_map(|&(b, e)| {
+                    let own: Vec<usize> = (b..e.min(xs.len())).filter(|&t| of[t] == Some(k)).collect();
+                    let x: Vec<f64> = own.iter().map(|&t| xs[t]).collect();
+                    let y: Vec<f64> = own.iter().map(|&t| ys[t]).collect();
+                    pieces(&x, &y, &[(0, x.len())])
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A series drawn a line per pass, in one colour: the passes told apart by their markers and line styles, the dates of
+/// unknown pass as points on their own, the passes hidden in the legend left out.
+pub(crate) struct ByPass<'a> {
+    pub of: &'a [Option<usize>],
+    pub hidden: &'a [bool],
+    pub runs: &'a [(usize, usize)],
+    /// as ChartOptions::style: 0 lines, 1 lines + markers, 2 markers, 3 stems, 4 stairs
+    pub style: usize,
+    /// "Lines + markers": the markers drawn
+    pub markers: bool,
+    /// the stems' foot
+    pub base: f64,
+    /// the markers' ring (the chart's background)
+    pub halo: Option<Color32>,
+}
+
+impl ByPass<'_> {
+    pub fn draw(
+        &self,
+        plot: &mut egui_plot::PlotUi,
+        name: &str,
+        (xs, ys): (&[f64], &[f64]),
+        color: Color32,
+        (width, radius): (f32, f32),
+    ) {
+        let n = self.hidden.len();
+        let valid: Vec<usize> = (0..xs.len().min(ys.len())).filter(|&t| ys[t].is_finite()).collect();
+        let Some(&first) = valid.first() else { return };
+        // the series' colour in the legend (a line of one point: nothing drawn)
+        let point = PlotPoints::from(vec![[xs[first], ys[first]]]);
+        plot.line(Line::new(name, point).color(color).width(width));
+        let shown = |k: Option<usize>| k.is_some_and(|k| !self.hidden[k]);
+        if self.style == 3 {
+            for &t in valid.iter().filter(|&&t| shown(self.of[t])) {
+                let stem = PlotPoints::from(vec![[xs[t], self.base], [xs[t], ys[t]]]);
+                plot.line(Line::new(name, stem).color(color).width(width));
+            }
+        } else if self.style != 2 {
+            for (k, own) in split_passes(xs, ys, self.runs, self.of, n).into_iter().enumerate() {
+                if self.hidden[k] {
+                    continue;
+                }
+                for mut piece in own {
+                    if self.style == 4 {
+                        // a value holds until the pass' next date
+                        piece = piece
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(i, p)| [Some(*p), piece.get(i + 1).map(|q| [q[0], p[1]])])
+                            .flatten()
+                            .collect();
+                    }
+                    let line = Line::new(name, PlotPoints::from(piece)).color(color).width(width);
+                    plot.line(line.style(pass_style(k).0));
+                }
+            }
+        }
+        if matches!(self.style, 2 | 3) || (self.style == 1 && self.markers) {
+            for k in (0..n).filter(|&k| !self.hidden[k]) {
+                let own: Vec<[f64; 2]> =
+                    valid.iter().filter(|&&t| self.of[t] == Some(k)).map(|&t| [xs[t], ys[t]]).collect();
+                if own.is_empty() {
+                    continue;
+                }
+                let points = || Points::new(name, PlotPoints::from(own.clone())).shape(layer_marker(k));
+                if let Some(halo) = self.halo {
+                    plot.points(points().color(halo).radius(radius + 1.6));
+                }
+                plot.points(points().color(color).radius(radius + 0.2));
+            }
+        }
+        let unknown: Vec<[f64; 2]> = valid.iter().filter(|&&t| self.of[t].is_none()).map(|&t| [xs[t], ys[t]]).collect();
+        if !unknown.is_empty() {
+            plot.points(Points::new(name, PlotPoints::from(unknown)).color(color).radius(radius).filled(false));
+        }
+    }
+}
+
+/// The legend's entries of the passes (in a neutral colour), and of the dates of unknown pass: each a point on a value
+/// drawn (`at`), which shows nothing.
+pub(crate) fn pass_legend(plot: &mut egui_plot::PlotUi, names: &[String], at: [f64; 2], color: Color32) {
+    for name in names {
+        plot.line(Line::new(name.as_str(), PlotPoints::from(vec![at])).color(color));
+    }
+}
+
+/// The passes' names in a line at the top of a plot whose legend has no room for them, on its left or right.
+pub(crate) fn pass_key(ui: &Ui, frame: egui::Rect, names: &[String], side: egui::Align) {
+    if names.is_empty() {
+        return;
+    }
+    let v = ui.visuals();
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let painter = ui.painter_at(frame);
+    let galley = painter.layout(names.join("    "), font, v.text_color(), (frame.width() - 16.0).max(40.0));
+    let size = galley.size() + egui::vec2(8.0, 4.0);
+    let left = if side == egui::Align::RIGHT { frame.right() - size.x - 4.0 } else { frame.left() + 4.0 };
+    let r = egui::Rect::from_min_size(egui::pos2(left, frame.top() + 2.0), size);
+    painter.rect_filled(r, 3.0, v.extreme_bg_color.gamma_multiply(0.8));
+    painter.galley(r.min + egui::vec2(4.0, 2.0), galley, v.text_color());
+}
+
+/// The legend's name of the dates of unknown pass.
+pub(crate) const UNKNOWN_PASS: &str = "unknown pass (hollow points)";
+
+/// The legend's names of the passes, and UNKNOWN_PASS when `unknown`.
+pub(crate) fn pass_names(passes: &[String], lines: bool, markers: bool, unknown: bool) -> Vec<String> {
+    let mut v: Vec<String> = passes.iter().enumerate().map(|(k, p)| pass_name(p, k, lines, markers)).collect();
+    if unknown {
+        v.push(UNKNOWN_PASS.into());
+    }
+    v
 }
 
 /// The "values" option's names (ChartOptions::values).
@@ -391,6 +568,12 @@ struct Plotted<'a> {
     right: Option<Affine>,
     /// the colour of the series of the right axis when there is only one of them (else each keeps its own)
     single_right: Option<Color32>,
+    /// the active layer's dates' passes (None: not drawn a line per pass), and the other layers' by their index
+    passes: Option<Vec<Option<usize>>>,
+    other_passes: std::collections::HashMap<usize, Vec<Option<usize>>>,
+    /// the passes' legend names (ByPass' indices), and which the legend hides
+    pass_legend: Vec<String>,
+    hidden_passes: Vec<bool>,
 }
 
 /// The colour of the one series on the right axis (and of the axis' numbers): a blue-violet, apart from the cursor's
@@ -505,7 +688,23 @@ impl Plotted<'_> {
                 plot.line(Line::new(name, PlotPoints::from(piece)).color(color).width(width));
             }
         };
-        match if self.bars_look { 6 } else { self.o.style } {
+        match if self.bars_look {
+            6
+        } else if self.passes.is_some() {
+            7
+        } else {
+            self.o.style
+        } {
+            7 => ByPass {
+                of: self.passes.as_deref().unwrap_or_default(),
+                hidden: &self.hidden_passes,
+                runs: self.runs,
+                style: self.o.style,
+                markers: self.markers,
+                base: sh.level(if sh.relative() { 0.0 } else { st.mean }),
+                halo: (self.o.style == 1).then_some(self.halo),
+            }
+            .draw(plot, name, (xd, &ys), color, (width, 2.6)),
             0 => lines(plot),
             1 => {
                 lines(plot);
@@ -602,11 +801,11 @@ struct HoverRow {
 
 /// The legend's names of the series (a hidden one is left out of the inspector and the area under it).
 fn cursor_name(h: &crate::series::SeriesView) -> String {
-    format!("Cursor ({}, {}){}", h.x, h.y, if h.exact { "" } else { " approx." })
+    format!("Cursor ({}, {}){}{}", h.x, h.y, h.suffix(), if h.exact { "" } else { " approx." })
 }
 
 fn pin_name(p: &crate::series::SeriesView) -> String {
-    format!("Pin {} ({}, {}){}", p.id, p.x, p.y, if p.exact { "" } else { " approx." })
+    format!("Pin {} ({}, {}){}{}", p.id, p.x, p.y, p.suffix(), if p.exact { "" } else { " approx." })
 }
 
 fn roi_name(r: &crate::series::RoiSeries) -> &'static str {
@@ -679,15 +878,23 @@ impl State {
         let info = &s.info;
         let sr = &self.series;
         let mut csv = String::from(if info.spectral { "wavelength_nm" } else { "date" });
+        // (a neighbourhood's mean says so: pin1_x_y_5x5_mean; no commas in a column's name)
+        let tail = |v: &crate::series::SeriesView| {
+            if v.window > 1 { format!("_{0}x{0}_mean", v.window) } else { String::new() }
+        };
         if let Some(h) = &sr.hover {
-            csv += &format!(",cursor_{}_{}", h.x, h.y);
+            csv += &format!(",cursor_{}_{}{}", h.x, h.y, tail(h));
         }
         for p in &sr.pins {
-            csv += &format!(",pin{}_{}_{}", p.id, p.x, p.y);
+            csv += &format!(",pin{}_{}_{}{}", p.id, p.x, p.y, tail(p));
         }
         let roi = !sr.roi.mean.is_empty();
         if roi {
             csv += ",roi_mean,roi_p10,roi_p90,roi_p25,roi_median,roi_p75"; // new columns at the end
+        }
+        let passes = !info.passes().is_empty();
+        if passes {
+            csv += ",pass";
         }
         csv += "\n";
         let add = |csv: &mut String, v: f32| {
@@ -713,6 +920,10 @@ impl State {
                 for v in [&r.mean, &r.p10, &r.p90, &r.p25, &r.p50, &r.p75] {
                     add(&mut csv, v[t]);
                 }
+            }
+            if passes {
+                csv.push(',');
+                csv += &info.layers[t].pass;
             }
             csv += "\n";
         }
@@ -745,6 +956,7 @@ impl State {
         if pl.categorical
             || pl.o.style > 1
             || pl.bars_look
+            || pl.passes.is_some()
             || vals.len() != pl.xs.len()
             || hidden.contains(&egui::Id::new(&name))
         {
@@ -792,6 +1004,9 @@ impl State {
             if vals.len() != pl.xs.len() || hidden.contains(&egui::Id::new(&name)) {
                 return;
             }
+            if pl.passes.as_ref().and_then(|of| of[ta]).is_some_and(|k| pl.hidden_passes[k]) {
+                return;
+            }
             let value = pl.shown(st, vals).series(pl.xs, vals)[ta];
             let note = pl.categorical.then(|| class_name(value)).flatten();
             let color = if pl.map != Affine::IDENTITY { pl.single_right.unwrap_or(color) } else { color };
@@ -831,7 +1046,11 @@ impl State {
                 let lxd = look.shift.as_ref().map_or_else(|| lx.clone(), |g| crate::chart_axis::shift_dates(&lx, g));
                 let lt = nearest_of(&lxd, x);
                 let values = if l.classes.on() { 0 } else { pl.o.values };
+                let off = pl.other_passes.get(&li).and_then(|of| of[lt]).is_some_and(|k| pl.hidden_passes[k]);
                 let mut other = |name: String, color: Color32, v: &[f32], st: &SeriesStats| {
+                    if off {
+                        return;
+                    }
                     let name = format!("{name}{suffix}");
                     let color = if on_right { pl.single_right.unwrap_or(color) } else { color };
                     if v.len() == lx.len() && !hidden.contains(&egui::Id::new(&name)) {
@@ -841,14 +1060,15 @@ impl State {
                 };
                 if let Some(h) = &l.series.hover {
                     other(
-                        format!("Cursor [{}]{}", l.name, if h.exact { "" } else { " approx." }),
+                        format!("Cursor [{}]{}{}", l.name, h.suffix(), if h.exact { "" } else { " approx." }),
                         h.color,
                         &h.values,
                         &h.stats,
                     );
                 }
                 for p in &l.series.pins {
-                    let name = format!("Pin {} [{}]{}", p.id, l.name, if p.exact { "" } else { " approx." });
+                    let approx = if p.exact { "" } else { " approx." };
+                    let name = format!("Pin {} [{}]{}{approx}", p.id, l.name, p.suffix());
                     other(name, p.color, &p.values, &p.stats);
                 }
                 let r = &l.series.roi;
@@ -899,7 +1119,10 @@ impl State {
         let body = egui::TextStyle::Body.resolve(ui.style());
         let small = egui::TextStyle::Small.resolve(ui.style());
         let strong = crate::theme::strong_font(body.size);
-        let date = if pl.dated || pl.spectral { s.info.layers[t].label.clone() } else { format!("date {}", t + 1) };
+        let mut date = if pl.dated || pl.spectral { s.info.layers[t].label.clone() } else { format!("date {}", t + 1) };
+        if !s.info.passes().is_empty() && !s.info.layers[t].pass.is_empty() {
+            date = format!("{date}  {}", s.info.layers[t].pass);
+        }
         let lay = |text: String, font: FontId, color: Color32| ui.painter().layout_no_wrap(text, font, color);
         let head = lay(date, strong, v.strong_text_color());
         let text = v.text_color();
@@ -981,11 +1204,11 @@ impl State {
             let Some(s) = &self.session else { return };
             let t = s.info.nearest_layer(x);
             if ys[t].is_finite() {
-                resp.on_hover_text_at_pointer(format!(
-                    "{}\n{}",
-                    s.info.layers[t].label,
-                    janus_cube::multidim::format_g(ys[t], 4)
-                ));
+                let mut date = s.info.layers[t].label.clone();
+                if !s.info.passes().is_empty() && !s.info.layers[t].pass.is_empty() {
+                    date = format!("{date}  {}", s.info.layers[t].pass);
+                }
+                resp.on_hover_text_at_pointer(format!("{}\n{}", date, janus_cube::multidim::format_g(ys[t], 4)));
             }
         }
     }
@@ -1191,10 +1414,17 @@ impl State {
         let axes_rows = (self.layers.len() > 1).then(|| self.axes_menu_rows(&chart, &info, categorical));
         let o = &mut chart;
         let mut chart_layers = self.series.chart_layers;
+        let mut window = self.series.window;
         let (n_layers, has_roi, has_pins) =
             (self.layers.len(), self.series.roi_rect.is_some(), !self.series.pins.is_empty());
         let (mut clear_pins, mut clear_roi, mut copy) = (false, false, false);
         let (mut open_classes, mut save_figure) = (false, false);
+        // a layer the chart draws has several passes
+        let has_passes = !info.passes().is_empty()
+            || chart_layers == 1
+                && self.layers.iter().enumerate().any(|(i, l)| {
+                    i != self.active && l.visible && l.session.as_ref().is_some_and(|s| !s.info.passes().is_empty())
+                });
         ui.horizontal_wrapped(|ui| {
             // a button moves to the next row whole, its text never wrapped in a sliver of the row's end
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -1255,6 +1485,27 @@ impl State {
                 )
                 .on_disabled_hover_text(FOR_CLASSES);
             });
+            crate::fit::wrap_before(ui, crate::fit::scaled(ui, 110.0));
+            ui.add_enabled_ui(!categorical, |ui| {
+                let k = if categorical { 0 } else { crate::series::WINDOWS.iter().position(|&w| w == window).unwrap_or(0) };
+                ComboBox::from_id_salt("series window")
+                    .width(crate::fit::scaled(ui, 110.0))
+                    .selected_text(crate::series::WINDOW_NAMES[k])
+                    .show_ui(ui, |ui| {
+                        for (&w, n) in crate::series::WINDOWS.iter().zip(crate::series::WINDOW_NAMES) {
+                            ui.selectable_value(&mut window, w, n);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "The cursor's and the pins' series: of their pixel, or the mean of the 3 x 3, 5 x 5 or 7 x 7\n\
+                         pixels around it (clipped at the image's edge, pixels without a value left out; decibels of\n\
+                         a power averaged as linear power). Radar's speckle falls with the window, and detail smaller\n\
+                         than it is lost. The pixels are the active layer's; another layer's series takes the same\n\
+                         number of its own.",
+                    )
+                    .on_disabled_hover_text(FOR_CLASSES);
+            });
             const TRENDS: [&str; 3] = ["No trend", "OLS trend", "Sen trend"];
             crate::fit::wrap_before(ui, crate::fit::scaled(ui, 110.0));
             ui.add_enabled_ui(!categorical, |ui| {
@@ -1292,6 +1543,16 @@ impl State {
                  ROI's, or the last pin's) as the map colours it; anomalies, z-scores and CUSUM in the map's anomaly \
                  colours, symmetric about 0",
             );
+            if has_passes {
+                crate::fit::wrap_before(ui, crate::fit::scaled(ui, 130.0));
+                ui.add_enabled(!categorical, egui::Checkbox::new(&mut o.per_pass, "One line per pass"))
+                    .on_hover_text(
+                        "A radar's passes (ascending or descending, the relative orbit) see the ground from different \
+                         sides and angles: each pass' dates are joined among themselves only, told apart by the \
+                         markers and line styles, so that the series does not zigzag between them",
+                    )
+                    .on_disabled_hover_text(FOR_CLASSES);
+            }
             if n_layers > 1 {
                 const LAYERS: [&str; 2] = ["Active layer", "All visible layers"];
                 crate::fit::wrap_before(ui, crate::fit::scaled(ui, 140.0));
@@ -1400,6 +1661,7 @@ impl State {
             );
         });
         self.chart = chart;
+        self.series.window = window;
         if copy {
             self.copy_csv(ui.ctx());
         }
@@ -1509,7 +1771,9 @@ impl State {
             + usize::from(!self.series.roi.mean.is_empty())
             + self.zeit.chart_tools().len()
             + 1;
-        if crate::fit::legend_fits(ui, ui.available_height(), entries) {
+        let room = ui.available_height();
+        let legend_on = crate::fit::legend_fits(ui, room, entries);
+        if legend_on {
             plot = plot.legend(
                 egui_plot::Legend::default()
                     .position(egui_plot::Corner::LeftTop)
@@ -1601,6 +1865,39 @@ impl State {
         let colormap = |m: janus_gpu::Mode| &janus_gpu::colormaps::all()[self.display.cmap[m as usize]];
         let rgb = |c: [u8; 4]| crate::theme::on_plot(Color32::from_rgb(c[0], c[1], c[2]));
         let anomaly_cmap = colormap(janus_gpu::Mode::Anomaly);
+        // a line per pass: the active layer's (not as bars, classes or a spectrum) and the other layers'
+        let split = o.per_pass && !info.spectral;
+        let mut pass_labels = Vec::new();
+        let passes = (split && !categorical && o.style != 5 && !(look.bars))
+            .then(|| pass_index(&info, &mut pass_labels))
+            .flatten();
+        let mut other_passes = std::collections::HashMap::new();
+        if split && self.series.chart_layers == 1 {
+            for (li, l) in self.layers.iter().enumerate() {
+                let Some(ls) = l.session.as_ref().filter(|_| li != self.active && l.visible) else { continue };
+                let same = ls.info.time_is_date == info.time_is_date && !ls.info.spectral;
+                if same
+                    && !l.classes.on()
+                    && !o.look(&l.name).bars
+                    && let Some(of) = pass_index(&ls.info, &mut pass_labels)
+                {
+                    other_passes.insert(li, of);
+                }
+            }
+        }
+        // a marker every 7 points at least (the chart's width less its Y axis)
+        let markers = (ui.available_width() - 60.0) / n.max(1) as f32 >= 7.0;
+        let unknown = passes.iter().chain(other_passes.values()).any(|of| of.contains(&None));
+        let style = if passes.is_some() { o.style } else { 1 };
+        let pass_legend_names = pass_names(
+            &pass_labels,
+            matches!(style, 0 | 1 | 4),
+            style == 2 || style == 3 || (style == 1 && markers),
+            unknown,
+        );
+        let pass_legend_names = if pass_labels.is_empty() { Vec::new() } else { pass_legend_names };
+        // the passes in the legend when it has room for them too, else in a line of their own on the chart
+        let passes_in_legend = legend_on && crate::fit::legend_fits(ui, room, entries + pass_legend_names.len());
         let pl = Plotted {
             xs: &xs,
             years: &years,
@@ -1614,8 +1911,7 @@ impl State {
                 + self.series.pins.len()
                 + usize::from(self.series.hover.is_some()),
             bar_slot: std::cell::Cell::new(0),
-            // a marker every 7 points at least (the chart's width less its Y axis)
-            markers: (ui.available_width() - 60.0) / n.max(1) as f32 >= 7.0,
+            markers,
             halo: if figure && crate::figure::active() {
                 Color32::WHITE
             } else if crate::theme::plot_fill() == Color32::TRANSPARENT {
@@ -1636,6 +1932,10 @@ impl State {
             suffix: look.suffix(right_on),
             right: dual.map(|d| d.map),
             single_right,
+            passes,
+            other_passes,
+            pass_legend: pass_legend_names,
+            hidden_passes: Vec::new(),
         };
         let t = self.display.t;
         let sr = &self.series;
@@ -1649,11 +1949,15 @@ impl State {
         let hidden_id = egui::Id::new("chart hidden series");
         let was_hidden: Vec<egui::Id> = ui.data(|d| d.get_temp(hidden_id)).unwrap_or_default();
         let off = |name: &str| was_hidden.contains(&egui::Id::new(name));
+        let mut pl = pl;
+        pl.hidden_passes = pl.pass_legend.iter().take(pass_labels.len()).map(|n| passes_in_legend && off(n)).collect();
+        let pl = pl;
         // (a tour of the guides may show a stretch of the years only)
         let stretch = self.shots.as_ref().and_then(|s| s.chart_years).map(|(a, b)| {
             let (a, b) = (info.x_from_decimal_year(a), info.x_from_decimal_year(b));
             a..=b
         });
+        let text_color = ui.visuals().text_color();
         let response = plot.show(ui, |plot| {
             if let Some(r) = stretch {
                 plot.set_plot_bounds_x(r);
@@ -1667,14 +1971,34 @@ impl State {
                 legend_colour(plot, name, roi_color, &pl.draw_xs, &sh.series(&xs, &roi.mean));
                 // the percentiles as the mean is shown (none with CUSUM)
                 let f = |v: &[f32]| -> Vec<f64> { xs.iter().zip(v).map(|(&x, &p)| sh.at(f64::from(p), x)).collect() };
+                // a line per pass: a band per pass too
+                let spread = |plot: &mut egui_plot::PlotUi, lo: &[f64], hi: &[f64], fill: Color32| {
+                    let Some(of) = &pl.passes else { return band(plot, name, &pl.draw_xs, lo, hi, &runs, fill) };
+                    for k in (0..pl.hidden_passes.len()).filter(|&k| !pl.hidden_passes[k]) {
+                        let own = |v: &[f64]| -> Vec<f64> {
+                            v.iter().zip(of).map(|(&y, &p)| if p == Some(k) { y } else { f64::NAN }).collect()
+                        };
+                        band(plot, name, &pl.draw_xs, &own(lo), &own(hi), &runs, fill);
+                    }
+                };
                 match o.roi_spread {
-                    1 => band(plot, name, &pl.draw_xs, &f(&roi.p10), &f(&roi.p90), &runs, yellow(46)),
+                    1 => spread(plot, &f(&roi.p10), &f(&roi.p90), yellow(46)),
                     3 => {
                         // a fan: the outer band, the inner one over it (darker), the median dashed
-                        band(plot, name, &pl.draw_xs, &f(&roi.p10), &f(&roi.p90), &runs, yellow(34));
-                        band(plot, name, &pl.draw_xs, &f(&roi.p25), &f(&roi.p75), &runs, yellow(58));
+                        spread(plot, &f(&roi.p10), &f(&roi.p90), yellow(34));
+                        spread(plot, &f(&roi.p25), &f(&roi.p75), yellow(58));
                         let median = crate::theme::on_plot(crate::series::ROI_COLOR);
-                        for piece in pieces(&pl.draw_xs, &f(&roi.p50), &runs) {
+                        let p50 = f(&roi.p50);
+                        let medians = match &pl.passes {
+                            Some(of) => split_passes(&pl.draw_xs, &p50, &runs, of, pl.hidden_passes.len())
+                                .into_iter()
+                                .zip(&pl.hidden_passes)
+                                .filter(|(_, off)| !**off)
+                                .flat_map(|(p, _)| p)
+                                .collect(),
+                            None => pieces(&pl.draw_xs, &p50, &runs),
+                        };
+                        for piece in medians {
                             plot.line(
                                 Line::new(name, PlotPoints::from(piece))
                                     .color(median.gamma_multiply(0.8))
@@ -1778,25 +2102,42 @@ impl State {
                             return;
                         }
                         let c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 217);
-                        for piece in pieces(&lxd, &ys, &lruns) {
-                            plot.line(Line::new(name, PlotPoints::from(piece)).color(c).width(width));
+                        // a line per pass: the pass' line style, the layer's markers still
+                        let of = pl.other_passes.get(&li);
+                        match of {
+                            Some(of) => {
+                                let split = split_passes(&lxd, &ys, &lruns, of, pl.hidden_passes.len());
+                                for (k, own) in split.into_iter().enumerate().filter(|(k, _)| !pl.hidden_passes[*k]) {
+                                    for piece in own {
+                                        let line = Line::new(name, PlotPoints::from(piece)).color(c).width(width);
+                                        plot.line(line.style(pass_style(k).0));
+                                    }
+                                }
+                            }
+                            None => {
+                                for piece in pieces(&lxd, &ys, &lruns) {
+                                    plot.line(Line::new(name, PlotPoints::from(piece)).color(c).width(width));
+                                }
+                            }
                         }
+                        let off = |t: usize| of.and_then(|of| of[t]).is_some_and(|k| pl.hidden_passes[k]);
                         let pts: Vec<[f64; 2]> =
-                            (0..lx.len()).filter(|&t| ys[t].is_finite()).map(|t| [lxd[t], ys[t]]).collect();
+                            (0..lx.len()).filter(|&t| ys[t].is_finite() && !off(t)).map(|t| [lxd[t], ys[t]]).collect();
                         plot.points(
                             Points::new(name, PlotPoints::from(pts)).color(color).radius(3.0).shape(layer_marker(li)),
                         );
                     };
                     for p in &l.series.pins {
-                        let name =
-                            format!("Pin {} [{}]{}{suffix}", p.id, l.name, if p.exact { "" } else { " approx." });
+                        let approx = if p.exact { "" } else { " approx." };
+                        let name = format!("Pin {} [{}]{}{approx}{suffix}", p.id, l.name, p.suffix());
                         let sh = shown(&p.stats, &p.values);
                         other(plot, &name, &p.values, &sh, p.color, 1.2);
                         let fits = self.zeit.fits_of(li_info.id, crate::zeit::Which::Pin(p.id), p.x, p.y);
                         crate::zeit::draw_fits(plot, off(&name), &fits, &sh, li_info);
                     }
                     if let Some(h) = &l.series.hover {
-                        let name = format!("Cursor [{}]{}{suffix}", l.name, if h.exact { "" } else { " approx." });
+                        let approx = if h.exact { "" } else { " approx." };
+                        let name = format!("Cursor [{}]{}{approx}{suffix}", l.name, h.suffix());
                         let sh = shown(&h.stats, &h.values);
                         other(plot, &name, &h.values, &sh, h.color, 1.6);
                         let fits = self.zeit.fits_of(li_info.id, crate::zeit::Which::Hover, h.x, h.y);
@@ -1817,6 +2158,15 @@ impl State {
                         }
                         other(plot, &name, &r.mean, &sh, crate::series::ROI_COLOR, 1.8);
                     }
+                }
+            }
+            if passes_in_legend
+                && !pl.pass_legend.is_empty()
+                && let Some((vals, st, _, _)) = self.main_series().filter(|m| m.0.len() == n)
+            {
+                let ys = pl.drawn(st, vals).series(&xs, vals);
+                if let Some(t) = ys.iter().position(|y| y.is_finite()) {
+                    pass_legend(plot, &pl.pass_legend, [pl.draw_xs[t], ys[t]], text_color);
                 }
             }
             // the date's line in a soft glow (after it: the legend takes the line's colour)
@@ -1844,6 +2194,9 @@ impl State {
             ui.painter().with_clip_rect(frame).set(density, egui::Shape::Vec(shapes));
         }
         ui.painter().with_clip_rect(frame).set(area, self.area_under(&pl, tr, &hidden));
+        if !passes_in_legend {
+            pass_key(ui, frame, &pl.pass_legend, egui::Align::RIGHT);
+        }
         let x = tr.position_from_point(&egui_plot::PlotPoint::new(xs[t], tr.bounds().min()[1])).x;
         if !figure && (frame.left()..=frame.right()).contains(&x) {
             // the date's tag at the foot of its line
@@ -1915,6 +2268,44 @@ mod tests {
         // undated: from the series' mean
         let u = AsShown::new(3, &st, &xs, &v, false).series(&xs, &v);
         assert_eq!(u[0], -st.mean);
+    }
+
+    #[test]
+    fn lines_per_pass() {
+        let xs: Vec<f64> = (0..10).map(f64::from).collect();
+        // two passes interleaved, a date of unknown pass (4), one without a value (6, of the first pass)
+        let ys: Vec<f64> = (0..10).map(|t| if t == 6 { f64::NAN } else { f64::from(t) * 10.0 }).collect();
+        let of: Vec<Option<usize>> = (0..10).map(|t| (t != 4).then_some(t % 2)).collect();
+        let xy = |piece: &Vec<[f64; 2]>| piece.iter().map(|p| p[0] as usize).collect::<Vec<_>>();
+        let split = split_passes(&xs, &ys, &[(0, 10)], &of, 2);
+        assert_eq!(split.len(), 2);
+        // the first pass (0, 2, 6, 8) is broken by its own missing date; 8 is alone and makes no line
+        assert_eq!(split[0].iter().map(xy).collect::<Vec<_>>(), [vec![0, 2]]);
+        // the second joins its dates over the others'
+        assert_eq!(split[1].iter().map(xy).collect::<Vec<_>>(), [vec![1, 3, 5, 7, 9]]);
+        // runs (a spectrum's pieces, a season's) break every pass
+        let split = split_passes(&xs, &ys, &[(0, 4), (4, 10)], &of, 2);
+        assert_eq!(split[1].iter().map(xy).collect::<Vec<_>>(), [vec![1, 3], vec![5, 7, 9]]);
+        assert_eq!(split_passes(&xs, &ys, &[(0, 10)], &of, 3)[2], Vec::<Vec<[f64; 2]>>::new());
+    }
+
+    #[test]
+    fn passes_of_the_layers() {
+        let info = |passes: &[&str]| janus_cube::CubeInfo {
+            layers: passes.iter().map(|p| janus_cube::Layer { pass: p.to_string(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let mut names = Vec::new();
+        assert_eq!(pass_index(&info(&["a", "a", ""]), &mut names), None);
+        assert_eq!(pass_index(&info(&["a", "d", "d", ""]), &mut names), Some(vec![Some(1), Some(0), Some(0), None]));
+        // another layer's passes: the same places for the same ones, the new ones after them
+        assert_eq!(pass_index(&info(&["o", "a"]), &mut names), Some(vec![Some(2), Some(1)]));
+        assert_eq!(names, ["d", "a", "o"]);
+        assert_eq!(
+            pass_names(&names[..2], true, true, true),
+            ["d (solid, circles)", "a (dashed, squares)", UNKNOWN_PASS]
+        );
+        assert_eq!(pass_names(&names[..1], false, true, false), ["d (circles)"]);
     }
 
     #[test]

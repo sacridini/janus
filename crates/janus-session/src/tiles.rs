@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
 use janus_cache::blocks::{BlockSampling, usable_ram};
-use janus_cache::{FullResCache, JobPool};
+use janus_cache::{Averaging, FullResCache, JobPool};
 use janus_cube::{CubeInfo, drop_thread_reader, interleaved_blocks, with_thread_reader};
 
 /// A place's tile of every date (dates x h x w), or None if it could not be read so (read date by date then).
@@ -195,6 +195,8 @@ pub struct TileManager<T> {
     full_res: Option<Arc<FullResCache>>,
     /// a pixel-interleaved file's tiles of every date
     pages: Option<Arc<Pages>>,
+    /// a radar series: the tiles of levels above 0 are cell means, as its overview (janus_cache::mean)
+    average: Option<Averaging>,
     overview_factor: f64,
     /// the coarsest level still finer than the overview (None: the overview is enough at every zoom)
     max_level: Option<u32>,
@@ -239,6 +241,7 @@ impl<T> TileManager<T> {
         let max_level = (overview_factor > 1.0001).then(|| (overview_factor.log2().ceil() as i64 - 1).max(0) as u32);
         TileManager {
             pages: Pages::new(&info).map(Arc::new),
+            average: Averaging::of(&info),
             info,
             full_res,
             overview_factor,
@@ -322,6 +325,7 @@ impl<T> TileManager<T> {
                 self.full_res.clone(),
                 self.pages.clone(),
             );
+            let average = self.average.filter(|_| level > 0);
             pool.submit(priority, move || {
                 {
                     let mut sh = shared.lock().unwrap();
@@ -339,11 +343,21 @@ impl<T> TileManager<T> {
                 let th = sh.div_ceil(1 << level).max(1);
                 let mut data = vec![0f32; tw * th];
                 let win = (x, y, sw, sh);
-                let ok = full.as_ref().is_some_and(|c| c.read_window(t, win, &mut data, (tw, th)))
-                    || pages
-                        .as_ref()
-                        .is_some_and(|p| p.read(&info, make_key(0, level, tx, ty), t, win, (tw, th), &mut data))
-                    || with_thread_reader(&info, |r| r.read_window(t, win, &mut data, (tw, th)));
+                let ok = if let Some(a) = average {
+                    // (never a pixel-interleaved file: no pages)
+                    let size = (tw, th);
+                    full.as_ref().is_some_and(|c| {
+                        a.read(win, size, 0..th, &mut data, |win, buf, size| c.read_window(t, win, buf, size))
+                    }) || with_thread_reader(&info, |r| {
+                        a.read(win, size, 0..th, &mut data, |win, buf, size| r.read_window(t, win, buf, size))
+                    })
+                } else {
+                    full.as_ref().is_some_and(|c| c.read_window(t, win, &mut data, (tw, th)))
+                        || pages
+                            .as_ref()
+                            .is_some_and(|p| p.read(&info, make_key(0, level, tx, ty), t, win, (tw, th), &mut data))
+                        || with_thread_reader(&info, |r| r.read_window(t, win, &mut data, (tw, th)))
+                };
                 if !ok {
                     data.fill(f32::NAN);
                 }

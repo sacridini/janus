@@ -71,8 +71,12 @@ type Pending = (Arc<Mutex<JobStatus>>, Arc<Mutex<Option<ZonalTable>>>, ZonalMeta
 /// The maps, their grid, the names and colours of their values, the title and the window.
 type Sources = (ZonalMaps, Grid, ZonalMeta, Option<[usize; 4]>);
 
-/// What a zonal statistic of the series measures at date `t`, e.g. "VVdB" or "ND(nir, red), QA fmask".
-fn quantity(info: &janus_cube::CubeInfo, t: usize) -> String {
+/// `quantity` of a series of one band per file, shown as it is.
+const PLAIN: &str = "the files' band";
+
+/// What a zonal statistic (or an area count, or polygons) of the series measures at date `t`, e.g. "VVdB" or
+/// "ND(nir, red), QA fmask".
+pub(crate) fn quantity(info: &janus_cube::CubeInfo, t: usize) -> String {
     let shown = info.selection_text();
     if !shown.is_empty() {
         shown
@@ -81,8 +85,19 @@ fn quantity(info: &janus_cube::CubeInfo, t: usize) -> String {
     } else if info.stack {
         info.layers[t].label.clone()
     } else {
-        "the files' band".into()
+        PLAIN.into()
     }
+}
+
+/// The quantity in a title: " (VVdB)", nothing for a run's map or a plain band.
+pub(crate) fn in_title(quantity: &str) -> String {
+    if quantity.is_empty() || quantity == PLAIN { String::new() } else { format!(" ({quantity})") }
+}
+
+/// Whether the series shows values computed from its bands (an expression or a normalized difference), which the
+/// files' class names are not of.
+pub(crate) fn derived(info: &janus_cube::CubeInfo) -> bool {
+    info.expr.is_some() || info.sel.nd_band > 0
 }
 
 #[derive(Default)]
@@ -418,9 +433,7 @@ impl State {
         let z = &self.zonal;
         let name = if z.name.trim().is_empty() { format!("{vname} zonal") } else { z.name.trim().into() };
         meta.title = format!("{vname} on {}", meta.title);
-        if !meta.quantity.is_empty() {
-            meta.title += &format!(" ({})", meta.quantity);
-        }
+        meta.title += &in_title(&meta.quantity);
         meta.vector = vid;
         let stem = janus_cube::stac_vrt::sanitize(&name);
         let folder = self.results_dir().join("zonal").join(format!("{stem}_{}", crate::zeit::timestamp()));

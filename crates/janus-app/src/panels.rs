@@ -1189,7 +1189,7 @@ impl State {
         let mut cols: Vec<Col> = Vec::new();
         let t = self.display.t;
         if let Some(h) = &sr.hover {
-            let name = if h.exact { "Cursor" } else { "Cursor*" }.to_string();
+            let name = format!("Cursor{}{}", h.suffix(), if h.exact { "" } else { "*" });
             cols.push(Col {
                 name,
                 st: &h.stats,
@@ -1204,7 +1204,7 @@ impl State {
             });
         }
         for p in &sr.pins {
-            let name = format!("Pin {}{}", p.id, if p.exact { "" } else { "*" });
+            let name = format!("Pin {}{}{}", p.id, p.suffix(), if p.exact { "" } else { "*" });
             cols.push(Col {
                 name,
                 st: &p.stats,
@@ -1238,7 +1238,7 @@ impl State {
                 let Some(ls) = l.session.as_ref().filter(|_| i != self.active && l.visible) else { continue };
                 let lc = l.classes.on().then_some(&l.classes);
                 if let Some(h) = &l.series.hover {
-                    let name = format!("Cursor [{}]{}", l.name, if h.exact { "" } else { "*" });
+                    let name = format!("Cursor [{}]{}{}", l.name, h.suffix(), if h.exact { "" } else { "*" });
                     cols.push(Col {
                         name,
                         st: &h.stats,
@@ -1253,7 +1253,7 @@ impl State {
                     });
                 }
                 for p in &l.series.pins {
-                    let name = format!("Pin {} [{}]{}", p.id, l.name, if p.exact { "" } else { "*" });
+                    let name = format!("Pin {} [{}]{}{}", p.id, l.name, p.suffix(), if p.exact { "" } else { "*" });
                     cols.push(Col {
                         name,
                         st: &p.stats,
@@ -1423,10 +1423,13 @@ impl State {
                                     egui::RichText::new(&tool.name).strong(),
                                 );
                             });
-                            for f in &fits {
+                            for (f, c) in fits.iter().zip(&cols) {
                                 match f {
                                     Some(Err(e)) => ui.weak("error").on_hover_text(e),
                                     None => ui.weak("..."),
+                                    Some(Ok(_)) if c.fits.get(k).is_some_and(|f| f.alone) => {
+                                        ui.weak("the pixel alone").on_hover_text(crate::zeit::ALONE_NOTE)
+                                    }
                                     Some(Ok(_)) => ui.label(""),
                                 };
                             }
@@ -1514,7 +1517,8 @@ impl State {
             ui.label(format!("Open (metadata): {:.0} ms", s.open_ms));
             section(ui, "Overview (GPU)");
             let ov = &s.s.overview;
-            ui.label(format!("{} x {} x {} dates (1:{:.1})", ov.w, ov.h, ov.t, ov.factor));
+            let mean = if ov.averaged() { ", mean" } else { "" };
+            ui.label(format!("{} x {} x {} dates (1:{:.1}{mean})", ov.w, ov.h, ov.t, ov.factor));
             let bytes = s.cube.as_ref().map_or(0, |c| c.bytes());
             ui.label(format!("Memory: {:.0} MB (cube + statistics)", bytes as f64 / mb));
             let secs = ov.build_seconds().unwrap_or(0.0);
@@ -1554,7 +1558,7 @@ impl State {
                 t.inflight()
             ));
             ui.label(format!("Average tile: {:.1} ms", t.avg_load_ms()));
-            let last = self.series.hover.as_ref().and_then(|h| s.exact(h.x, h.y)).map(|r| r.ms);
+            let last = self.series.hover.as_ref().and_then(|h| s.exact(h.x, h.y, h.window)).map(|r| r.ms);
             ui.label(format!(
                 "Exact series ({} dates): {}",
                 s.info.t(),

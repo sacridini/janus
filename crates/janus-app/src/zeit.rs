@@ -38,6 +38,8 @@ type Version = (u64, u64);
 
 /// A fit asked for or done: of the series at (x, y) with the tool's settings of `version`.
 pub struct Fit {
+    /// of the pixel alone while the series is a neighbourhood's mean
+    alone: bool,
     x: usize,
     y: usize,
     version: Version,
@@ -107,11 +109,17 @@ pub(crate) fn remove_dir_soon(dir: String) -> std::thread::JoinHandle<()> {
     })
 }
 
+/// What a fit drawn over a neighbourhood's mean says when the tool reads the bands of the pixel.
+pub(crate) const ALONE_NOTE: &str = "This tool reads the pixel's bands from the files: its fit is of the pixel \
+                                     alone, not of the mean the series on the chart is";
+
 /// The bands a multiband fit reads for its pixel (in the worker).
 struct BandRead {
     info: Arc<CubeInfo>,
     roles: Vec<(String, i32)>,
     qa_band: i32,
+    /// the series is a neighbourhood's mean: the pixel's own is read too, so that the fit is of one pixel
+    alone: bool,
 }
 
 struct Request {
@@ -214,6 +222,12 @@ fn worker(rx: Receiver<Request>, tx: Sender<Reply>, ctx: egui::Context) {
                 r.input.bands = b.roles.iter().map(|(role, band)| (role.clone(), read(*band, false))).collect();
                 if b.qa_band > 0 {
                     r.input.qa = Some(read(b.qa_band, true));
+                }
+                if b.alone {
+                    r.input.values = (0..n)
+                        .map(|t| reader.read_pixel(t, r.x, r.y).map_or(f64::NAN, f64::from))
+                        .map(|v| if v.is_finite() { v } else { f64::NAN })
+                        .collect();
                 }
             }
             let result = run_pixel(&r.tool, &r.params, &r.input);
@@ -523,9 +537,17 @@ pub struct ToolFit<'a> {
     pub tool: &'static Tool,
     pub style: FitStyle,
     pub result: Option<&'a Result<PixelResult, String>>,
+    /// of the pixel alone, over a series that is a neighbourhood's mean
+    pub alone: bool,
 }
 
 impl ZeitUi {
+    /// The fits of the cursor and the pins dropped (their series are read with another window): made again from the
+    /// new values. The ROI's stay.
+    pub(crate) fn forget_pixel_fits(&mut self) {
+        self.fits.retain(|key, _| key.which == Which::Roi);
+    }
+
     /// Whether the tool is fitted on the chart.
     pub fn fitted(&self, id: &str) -> bool {
         self.pixel_tools.iter().any(|t| t == id)
@@ -595,7 +617,11 @@ impl ZeitUi {
     pub fn fits_of(&self, cube: u64, which: Which, x: usize, y: usize) -> Vec<ToolFit<'_>> {
         self.chart_tools()
             .into_iter()
-            .map(|(tool, style)| ToolFit { tool, style, result: self.fit_of(&tool.id, cube, which, x, y) })
+            .map(|(tool, style)| {
+                let key = FitKey { cube, which, tool: tool_index(&tool.id) };
+                let alone = self.fits.get(&key).is_some_and(|f| f.alone);
+                ToolFit { tool, style, result: self.fit_of(&tool.id, cube, which, x, y), alone }
+            })
             .collect()
     }
 
@@ -613,7 +639,8 @@ impl ZeitUi {
             self.tx = Some(tx);
             self.rx = Some(rrx);
         }
-        self.fits.insert(r.key, Fit { x: r.x, y: r.y, version: r.version, result: None });
+        let alone = r.bands.as_ref().is_some_and(|b| b.alone);
+        self.fits.insert(r.key, Fit { alone, x: r.x, y: r.y, version: r.version, result: None });
         if let Some(tx) = &self.tx {
             let _ = tx.send(r);
         }
@@ -702,6 +729,7 @@ impl State {
                 info: info.clone(),
                 roles: tool_bands(tool, &info, &roles),
                 qa_band: info.sel.qa_band,
+                alone: false,
             })
         };
         let mut requests = vec![];
@@ -723,7 +751,7 @@ impl State {
                     tool: id.clone(),
                     params: params.clone(),
                     input: placed(pixel_input(cube, &id, &view.values, t, &roles), cube, &id, &params, view.x, view.y),
-                    bands: b,
+                    bands: b.map(|b| BandRead { alone: view.window > 1, ..b }),
                 });
             }
         };
@@ -1110,8 +1138,8 @@ impl State {
 
     fn params_form(&mut self, ui: &mut Ui, tool: &Tool, lists: bool) -> bool {
         let mut changed = false;
-        let pins: Vec<(u32, usize, usize, bool, Vec<f32>)> =
-            self.series.pins.iter().map(|p| (p.id, p.x, p.y, p.exact, p.values.clone())).collect();
+        let pins: Vec<PinChoice> =
+            self.series.pins.iter().map(|p| (p.id, p.x, p.y, p.exact, p.values.clone(), p.window)).collect();
         let roi = self.series.roi.complete().then(|| self.series.roi.mean.clone()).filter(|m| !m.is_empty());
         let info = self.session.as_ref().map(|s| s.info.clone());
         let results: Vec<(String, String, String)> = self.zeit_result_maps();
@@ -1434,13 +1462,17 @@ fn series_param_ui(ui: &mut Ui, p: &janus_zeit::Param, v: &mut Value, others: &[
     changed
 }
 
+/// A pin as the parameters' lists of series choose it: number, column, row, whether its series is read, the series
+/// and the side of the neighbourhood it is the mean of.
+type PinChoice = (u32, usize, usize, bool, Vec<f32>, usize);
+
 /// A "patterns" parameter (TWDTW's classes): reference series from the pins or the ROI mean, each named.
 /// Value: [{"name", "from", "years", "days", "values"}].
 fn patterns_ui(
     ui: &mut Ui,
     p: &janus_zeit::Param,
     v: &mut Value,
-    pins: &[(u32, usize, usize, bool, Vec<f32>)],
+    pins: &[PinChoice],
     roi: Option<&[f32]>,
     info: Option<&CubeInfo>,
 ) -> bool {
@@ -1486,10 +1518,11 @@ fn patterns_ui(
             changed = true;
         };
         ComboBox::from_id_salt(("add pattern", &p.id)).width(crate::fit::scaled(ui, 260.0)).selected_text("Add a pattern from...").show_ui(ui, |ui| {
-            for (id, x, y, exact, values) in pins {
-                let label = format!("Pin {id} ({x}, {y}){}", if *exact { "" } else { " - reading..." });
+            for (id, x, y, exact, values, window) in pins {
+                let suffix = crate::series::window_suffix(*window);
+                let label = format!("Pin {id} ({x}, {y}){suffix}{}", if *exact { "" } else { " - reading..." });
                 if ui.add_enabled(*exact, egui::Button::selectable(false, label)).clicked() {
-                    add(format!("pin {id}"), values);
+                    add(format!("pin {id}{suffix}"), values);
                 }
             }
             if ui.add_enabled(roi.is_some(), egui::Button::selectable(false, "ROI mean")).clicked()
@@ -1512,7 +1545,7 @@ fn endmembers_ui(
     ui: &mut Ui,
     p: &janus_zeit::Param,
     v: &mut Value,
-    pins: &[(u32, usize, usize, bool, Vec<f32>)],
+    pins: &[PinChoice],
     roi: Option<&[f32]>,
     info: Option<&Arc<CubeInfo>>,
     t: usize,
@@ -1560,11 +1593,17 @@ fn endmembers_ui(
         let date = info.layers.get(t).map(|l| l.label.clone()).unwrap_or_default();
         let text = if info.spectral { "Add an endmember from...".to_string() } else { format!("Add one from {date}...") };
         ComboBox::from_id_salt(("add endmember", &p.id)).width(crate::fit::scaled(ui, 260.0)).selected_text(text).show_ui(ui, |ui| {
-            for (id, x, y, exact, values) in pins {
-                let label = format!("Pin {id} ({x}, {y}){}", if *exact { "" } else { " - reading..." });
+            for (id, x, y, exact, values, window) in pins {
+                // a scene's pin gives its series (the mean, if chosen), a series' one the bands of the pixel alone
+                let suffix = if info.spectral {
+                    crate::series::window_suffix(*window)
+                } else {
+                    crate::series::alone_suffix(*window).to_string()
+                };
+                let label = format!("Pin {id} ({x}, {y}){suffix}{}", if *exact { "" } else { " - reading..." });
                 if ui.add_enabled(*exact, egui::Button::selectable(false, label)).clicked() {
                     if info.spectral {
-                        add(format!("pin {id}"), values.iter().map(|&v| f64::from(v)).collect());
+                        add(format!("pin {id}{suffix}"), values.iter().map(|&v| f64::from(v)).collect());
                     } else {
                         // the pin's bands at the date shown; the quality band none (left out of the unmixing)
                         let mut reader = CubeReader::new(info.clone());
@@ -1576,7 +1615,7 @@ fn endmembers_ui(
                                 reader.read_band_pixel(t, b, *x, *y, false).map_or(f64::NAN, f64::from)
                             })
                             .collect();
-                        add(format!("pin {id}, {date}"), bands);
+                        add(format!("pin {id}, {date}{suffix}"), bands);
                     }
                 }
             }
@@ -1653,7 +1692,8 @@ pub(crate) fn draw_fits(
     }
     for f in fits {
         let Some(Ok(r)) = f.result else { continue };
-        draw_fit(plot, &f.tool.name, f.style, r, shown, info);
+        let name = if f.alone { format!("{} (the pixel alone)", f.tool.name) } else { f.tool.name.clone() };
+        draw_fit(plot, &name, f.style, r, shown, info);
     }
 }
 

@@ -5,8 +5,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::QaRule;
@@ -189,11 +190,11 @@ pub fn bdc_token_required_now() -> bool {
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     #[cfg(test)]
     if let Some(vars) = FAKE_ENV.lock().unwrap().as_ref() {
         return vars.get(name).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     }
+    std::env::var(name).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// Resolves the BDC personal token from an explicit override or `BDC_ACCESS_KEY`.
@@ -821,11 +822,40 @@ pub struct Orbit {
 impl Orbit {
     /// "descending 83"
     pub fn label(&self) -> String {
-        match self.relative {
-            Some(r) => format!("{} {r}", self.state),
-            None => self.state.clone(),
-        }
+        pass_label(&self.state, self.relative)
     }
+}
+
+fn pass_label(state: &str, relative: Option<i64>) -> String {
+    match relative {
+        Some(r) => format!("{state} {r}"),
+        None => state.to_string(),
+    }
+}
+
+/// The pass all of the items `which` share ("descending 83"): None when they differ or one has none.
+pub fn common_pass(items: &[Item], which: &[usize]) -> Option<String> {
+    let of = |i: usize| items[i].orbit_state.as_deref().map(|st| (st, items[i].relative_orbit));
+    let first = of(*which.first()?)?;
+    which.iter().all(|&i| of(i) == Some(first)).then(|| pass_label(first.0, first.1))
+}
+
+/// The pass told by a Sentinel-1 product's name in a path ("orbit 83"; the name does not say the direction): the
+/// relative orbit from the absolute one by ESA's formulas, of S1A and S1B only (the offsets of S1C and S1D are not
+/// confirmed).
+pub fn orbit_from_name(path: &str) -> Option<String> {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|[^a-z0-9])s1([ab])[-_](?:iw|ew|wv|s[1-6])[-_][a-z0-9_-]*?",
+            r"[0-9]{8}t[0-9]{6}[-_][0-9]{8}t[0-9]{6}[-_]([0-9]{6})[-_][0-9a-f]{6}"
+        ))
+        .unwrap()
+    });
+    let lower = path.to_ascii_lowercase();
+    let c = NAME.captures(&lower)?;
+    let absolute: i64 = c[2].parse().ok()?;
+    let offset = if &c[1] == "a" { 73 } else { 27 };
+    Some(format!("orbit {}", (absolute - offset).rem_euclid(175) + 1))
 }
 
 /// The passes of the items that have one (sat:orbit_state), the most items first; empty when none has.
@@ -1074,6 +1104,8 @@ pub fn asset_path_with_auth(href: &str, planetary: bool, bdc_token: Option<&str>
 pub const SUN_ZENITH_METADATA: &str = "STAC_SUN_ZENITH";
 pub const SUN_AZIMUTH_METADATA: &str = "STAC_SUN_AZIMUTH";
 pub const DATETIME_METADATA: &str = "STAC_DATETIME";
+/// The metadata item of a date's VRT with the radar's pass of its items ("descending 83"), when all share one.
+pub const ORBIT_METADATA: &str = "JANUS_ORBIT";
 
 /// The mean of angles in degrees on the circle, in [0, 360) (the mean of 359 and 1 is 0).
 pub fn circular_mean_deg(angles: &[f64]) -> Option<f64> {

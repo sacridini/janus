@@ -17,8 +17,9 @@ use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
 
 use crate::QaRule;
 use crate::stac::{
-    Asset, BandChoice, CDSE_METADATA, DATETIME_METADATA, GRANULE_METADATA, Item, SAS_METADATA, SUN_AZIMUTH_METADATA,
-    SUN_ZENITH_METADATA, asset_path_with_auth, azure_blob, circular_mean_deg, granule_href, group_by_day, iso_time,
+    Asset, BandChoice, CDSE_METADATA, DATETIME_METADATA, GRANULE_METADATA, Item, ORBIT_METADATA, SAS_METADATA,
+    SUN_AZIMUTH_METADATA, SUN_ZENITH_METADATA, asset_path_with_auth, azure_blob, circular_mean_deg, common_pass,
+    granule_href, group_by_day, iso_time,
 };
 
 /// The grid of one asset: its CRS ("EPSG:n" or WKT), geotransform, size, data type, nodata.
@@ -444,6 +445,10 @@ pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool
         }
         if let Some(&i) = order.first() {
             let _ = writeln!(x, "    <MDI key=\"{DATETIME_METADATA}\">{}</MDI>", iso_time(spec.items[i].time));
+        }
+        // a radar's pass, when every item of the date saw the ground the same way
+        if let Some(p) = common_pass(&spec.items, &g.items) {
+            let _ = writeln!(x, "    <MDI key=\"{ORBIT_METADATA}\">{}</MDI>", xml_escape(&p));
         }
         // Sentinel-2's angles come from the granules' metadata: their hrefs, as the items give them
         let granules: Vec<&str> = order.iter().filter_map(|&i| granule_href(&spec.items[i])).collect();
@@ -886,6 +891,53 @@ mod tests {
         assert!(first.metadata_item(DATETIME_METADATA, "").unwrap().starts_with("2023-07-23T13:53:20"));
         assert_eq!(second.metadata_item(SUN_ZENITH_METADATA, ""), None);
         assert!(second.metadata_item(DATETIME_METADATA, "").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A date's VRT records the radar's pass its items share, none when they differ, and the downloaded copy keeps
+    /// it.
+    #[test]
+    fn a_date_records_the_pass_of_its_items() {
+        let dir = std::env::temp_dir().join(format!("janus-cube-test-orbit-vrt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("vv.tif");
+        let gt = [200000.0, 10.0, 0.0, 8300000.0, 0.0, -10.0];
+        {
+            let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+            let mut d = drv.create_with_band_type::<u16, _>(&source, 100, 100, 1).unwrap();
+            d.set_geo_transform(&gt).unwrap();
+            d.set_spatial_ref(&gdal::spatial_ref::SpatialRef::from_epsg(32723).unwrap()).unwrap();
+        }
+        let item = |id: &str, day: i64, state: &str, relative: i64| {
+            let mut it = s2_item(id, day, 0.0, None);
+            it.assets.get_mut("red").unwrap().href = source.to_string_lossy().into_owned();
+            (it.orbit_state, it.relative_orbit) = (Some(state.into()), Some(relative));
+            it
+        };
+        let day = 19561;
+        let items = vec![
+            item("a", day, "descending", 83),
+            item("b", day, "descending", 83),
+            item("c", day + 5, "descending", 83),
+            item("d", day + 5, "ascending", 90),
+        ];
+        let band = BandChoice { key: "red".into(), label: "VV".into(), wavelength_nm: None, quality: QaRule::None };
+        let spec = BuildSpec {
+            items,
+            bands: vec![band],
+            bbox: [-46.4, -21.9, -46.3, -21.8],
+            res: None,
+            dir: dir.join("series"),
+            ..Default::default()
+        };
+        let built = build(&spec, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        let pass = |f: &str| gdal::Dataset::open(f).unwrap().metadata_item(ORBIT_METADATA, "");
+        assert_eq!(pass(&built.files[0]).as_deref(), Some("descending 83"));
+        assert_eq!(pass(&built.files[1]), None);
+        let copies = download(&built.files, &dir.join("copies"), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(pass(&copies[0]).as_deref(), Some("descending 83"));
+        assert_eq!(pass(&copies[1]), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -612,18 +612,41 @@ impl CubeReader {
         }
         if ok && sel.qa_band > 0 && sel.qa_rule != QaRule::None {
             match raw(self, sel.qa_band, &mut tmp[..n]) {
-                Some(_) => {
-                    for (v, &q) in buf[..n].iter_mut().zip(&tmp) {
-                        if q.is_nan() || q < 0.0 || !sel.qa_rule.usable_with(q as u32, sel.qa_mask) {
-                            *v = f32::NAN;
-                        }
-                    }
-                }
+                Some(_) => mask_quality(&sel, &tmp[..n], &mut buf[..n]),
                 None => ok = false,
             }
         }
         self.tmp = tmp;
         ok
+    }
+
+    /// Source bands of a date (1..=bands_per_date) over a window, read as `read_band_window` reads each, one after
+    /// the other in `out` (bw x bh values a band), the observations the quality band masks NaN as in `read_window`.
+    pub fn read_bands_masked(
+        &mut self,
+        layer: usize,
+        bands: &[i32],
+        win: (usize, usize, usize, usize),
+        out: &mut [f32],
+        size: (usize, usize),
+    ) -> bool {
+        let n = size.0 * size.1;
+        for (&b, part) in bands.iter().zip(out.chunks_mut(n)) {
+            if !self.read_band_window(layer, b, win, part, size) {
+                return false;
+            }
+        }
+        let sel = self.info.sel;
+        if sel.qa_band > 0 && sel.qa_rule != QaRule::None {
+            let mut q = vec![0f32; n];
+            if self.read_raw(layer, sel.qa_band, win, &mut q, size).is_none() {
+                return false;
+            }
+            for part in out.chunks_mut(n).take(bands.len()) {
+                mask_quality(&sel, &q, part);
+            }
+        }
+        true
     }
 
     pub fn read_pixel(&mut self, layer: usize, x: usize, y: usize) -> Option<f32> {
@@ -654,6 +677,15 @@ impl CubeReader {
         let Some(meta) = self.read_raw(layer, b.max(1), win, buf, size) else { return false };
         post_process(&meta, &mut buf[..size.0 * size.1]);
         true
+    }
+}
+
+/// The observations whose quality code `q` is not usable made NaN.
+fn mask_quality(sel: &crate::BandSelection, q: &[f32], values: &mut [f32]) {
+    for (v, &q) in values.iter_mut().zip(q) {
+        if q.is_nan() || q < 0.0 || !sel.qa_rule.usable_with(q as u32, sel.qa_mask) {
+            *v = f32::NAN;
+        }
     }
 }
 

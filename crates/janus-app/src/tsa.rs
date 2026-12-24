@@ -860,6 +860,9 @@ impl State {
             ui.weak("Hover the map to see a pixel.");
             return;
         };
+        if self.series.window > 1 {
+            ui.weak("The pixel alone, read from the files: not the mean the chart's series are.");
+        }
         let steps = self.tsa_steps();
         if steps.is_empty() {
             ui.weak("Turn a step on to see what it does to the pixel.");

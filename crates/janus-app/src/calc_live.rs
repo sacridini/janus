@@ -435,6 +435,9 @@ impl State {
         if !l.chart_note.is_empty() {
             ui.weak(&l.chart_note);
         }
+        if self.series.window > 1 {
+            ui.weak("The values of the pixel alone, not of the mean the Time series panel's series are.");
+        }
         if l.lines.is_empty() {
             ui.weak("Move the cursor over the map: the expression's values there (select a part of the text to see it too).");
             return;

@@ -253,7 +253,7 @@ pub struct AnalysisUi {
     /// brought to the front (a button elsewhere opened one of its tabs)
     pub focus: bool,
     /// 0 seasonal, 1 classes, 2 scatter, 3 the trend test, 4 areas (areas_ui.rs), 5 zonal, 6 bands (bands_time.rs),
-    /// 7 cycles (cycles.rs), 9 atlas (atlas.rs), 11 modes (modes.rs)
+    /// 7 cycles (cycles.rs), 9 atlas (atlas.rs), 11 modes (modes.rs), 12 radar (radar_time.rs)
     pub tab: usize,
     seasonal_source: String,
     /// 0 years overlaid, 1 the heatmap
@@ -327,6 +327,9 @@ impl State {
             10 if info.t() < 2 => Some("needs two dates or more"),
             9 if info.t() < 3 || self.classes.on() => Some("needs a series of values of 3 dates or more"),
             6 if info.stack || info.spectral || info.bands_per_date < 2 => Some("needs several bands a date"),
+            12 if crate::composite::radar_bands(info).is_none() => {
+                Some("needs a radar series of two polarizations (VV and VH, or HH and HV)")
+            }
             1 if !self.classes.on() || self.classes.list.is_empty() => Some("for categorical layers"),
             2 if info.t() < 2 && self.layers.len() < 2 => Some("needs two dates or two layers"),
             3 if !values(s, self.classes.on())
@@ -408,6 +411,7 @@ impl State {
             9 => self.atlas_tab(ui),
             10 => self.mosaic_tab(ui),
             11 => self.modes_tab(ui),
+            12 => self.radar_tab(ui),
             _ => self.zonal_tab(ui),
         }
     }
@@ -424,15 +428,16 @@ impl State {
 }
 
 /// The tabs that have Save figure (their plots (Modes: the components and the lag charts); the Trend test is a table, the Atlas and Dates are maps).
-pub(crate) const FIGURE_TABS: [usize; 8] = [0, 1, 2, 4, 5, 6, 7, 11];
+pub(crate) const FIGURE_TABS: [usize; 9] = [0, 1, 2, 4, 5, 6, 7, 11, 12];
 
 /// Analysis' tabs in the order shown (a tab's number is kept: --analysis, the tests).
-pub(crate) const ANALYSIS_TABS: [(usize, &str); 11] = [
+pub(crate) const ANALYSIS_TABS: [(usize, &str); 12] = [
     (0, "Seasonal"),
     (10, "Dates"),
     (7, "Cycles"),
     (9, "Atlas"),
     (6, "Bands"),
+    (12, "Radar"),
     (1, "Classes"),
     (2, "Scatter"),
     (3, "Trend test"),
@@ -459,10 +464,11 @@ impl State {
         // the series: the cursor, a pin or the ROI mean, as in the chart
         let mut sources: Vec<(String, String, Vec<f32>)> = Vec::new();
         if let Some(h) = &self.series.hover {
-            sources.push(("cursor".into(), format!("Cursor ({}, {})", h.x, h.y), h.values.clone()));
+            sources.push(("cursor".into(), format!("Cursor ({}, {}){}", h.x, h.y, h.suffix()), h.values.clone()));
         }
         for p in &self.series.pins {
-            sources.push((format!("pin{}", p.id), format!("Pin {} ({}, {})", p.id, p.x, p.y), p.values.clone()));
+            let name = format!("Pin {} ({}, {}){}", p.id, p.x, p.y, p.suffix());
+            sources.push((format!("pin{}", p.id), name, p.values.clone()));
         }
         if !self.series.roi.mean.is_empty() {
             sources.push(("roi".into(), "ROI mean".into(), self.series.roi.mean.clone()));

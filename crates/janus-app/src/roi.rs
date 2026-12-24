@@ -29,10 +29,21 @@ pub struct PolygonDraft {
 /// The ROI's statistics on a session: its bounding box, the pixels whose centres are inside the polygon (none: the
 /// whole box).
 pub(crate) fn start_roi(s: &Session, r: [usize; 4], poly: &Polygon) -> Arc<RoiData> {
-    let mask = |x0: usize, y0: usize, w: usize, h: usize, bw: usize, bh: usize| {
-        plane::mask(poly, x0 as f64, y0 as f64, w as f64, h as f64, bw, bh)
-    };
+    let mask = pixel_mask(poly);
     s.s.start_roi((r[0], r[1], r[2], r[3]), if poly.is_empty() { None } else { Some(&mask) })
+}
+
+/// The pixels of `start_roi`'s grid whose centres are inside `poly` (not empty).
+pub(crate) fn pixel_mask(poly: &Polygon) -> impl Fn(usize, usize, usize, usize, usize, usize) -> Vec<bool> + '_ {
+    |x0, y0, w, h, bw, bh| plane::mask(poly, x0 as f64, y0 as f64, w as f64, h as f64, bw, bh)
+}
+
+/// The window, size and mask `start_roi` reads for this ROI on a width x height image, for what reads the ROI's pixels
+/// itself.
+pub(crate) fn roi_grid(width: usize, height: usize, r: [usize; 4], poly: &Polygon) -> janus_session::RoiGrid {
+    let mask = pixel_mask(poly);
+    let mask_of = if poly.is_empty() { None } else { Some(&mask as janus_session::MaskOf<'_>) };
+    janus_session::roi_grid(width, height, (r[0], r[1], r[2], r[3]), mask_of)
 }
 
 impl State {

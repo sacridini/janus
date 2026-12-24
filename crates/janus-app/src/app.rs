@@ -560,6 +560,8 @@ pub struct State {
     pub sim_scale_for: Option<(u64, usize)>,
     /// Analysis > Bands: a multiband series' bands over time
     pub bands: crate::bands_time::BandsUi,
+    /// Analysis > Radar: the two polarizations and their ratio over time
+    pub radar_time: crate::radar_time::RadarTimeUi,
     /// Analysis > Cycles: a series' wavelet scalogram
     pub cycles: crate::cycles::CyclesUi,
     /// Analysis > Atlas: every pixel's behaviour in a UMAP plane
@@ -1019,6 +1021,7 @@ impl JanusApp {
                 analysis: crate::analysis::AnalysisUi::shown(),
                 sim_scale_for: None,
                 bands: Default::default(),
+                radar_time: Default::default(),
                 cycles: Default::default(),
                 atlas: Default::default(),
                 show_embeddings: false,
@@ -1832,6 +1835,12 @@ impl State {
                     self.bands.scale = 1;
                 } else if view.contains(&"zscore") {
                     self.bands.scale = 2;
+                }
+                // radar,vhvv or radar,rvi: the lower plot
+                if view.contains(&"vhvv") {
+                    self.radar_time.lower = 1;
+                } else if view.contains(&"rvi") {
+                    self.radar_time.lower = 2;
                 }
                 // cycles,trend: the trend kept
                 if view.contains(&"trend") {
@@ -2889,6 +2898,8 @@ impl State {
             let ml_ready = !self.ml.open || self.ml.check.settled() && self.ml.method_settled();
             let waits = [
                 ("the series", self.session.as_ref().is_some_and(|s| s.ready_ms.is_some())),
+                ("the project", !self.project.restoring()),
+                ("the composite", self.composite_settled()),
                 ("the layers", layers_ready),
                 ("--embedding-view", self.opts.embedding_view.is_none()),
                 ("the basemap", basemap_ready),
@@ -2902,6 +2913,7 @@ impl State {
                 ("the trend test", self.trend_test_settled()),
                 ("the vector layers", self.vectors_settled()),
                 ("the bands", self.bands_settled()),
+                ("the radar series", self.radar_time_settled()),
                 ("the atlas", self.atlas_settled()),
                 ("--stac", stac_ready),
                 ("--calc-run", calc_ready),

@@ -74,10 +74,10 @@ impl State {
     pub(crate) fn trajectory_sources(&self) -> Vec<(String, String)> {
         let mut v = vec![("off".to_string(), "Off".to_string())];
         if let Some(h) = &self.series.hover {
-            v.push(("cursor".into(), format!("Cursor ({}, {})", h.x, h.y)));
+            v.push(("cursor".into(), format!("Cursor ({}, {}){}", h.x, h.y, h.suffix())));
         }
         for p in &self.series.pins {
-            v.push((format!("pin{}", p.id), format!("Pin {} ({}, {})", p.id, p.x, p.y)));
+            v.push((format!("pin{}", p.id), format!("Pin {} ({}, {}){}", p.id, p.x, p.y, p.suffix())));
         }
         if !self.series.roi.mean.is_empty() {
             v.push(("roi".into(), "ROI mean".into()));

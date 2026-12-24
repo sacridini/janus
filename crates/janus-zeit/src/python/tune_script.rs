@@ -134,7 +134,7 @@ fn read_point_code(spec: &TuneScriptSpec, params: &Params, tool_code: &str) -> R
         info: spec.info,
         version: spec.version,
         name: spec.name,
-        target: Target::Pin { id: 1, col: 0, row: 0 },
+        target: Target::Pin { id: 1, col: 0, row: 0, window: 1 },
         roles: spec.roles,
         tools: &tools,
         path: spec.path,

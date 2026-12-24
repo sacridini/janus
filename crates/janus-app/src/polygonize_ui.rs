@@ -7,20 +7,60 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use egui::{Ui, vec2};
-use janus_zeit::polygonize::{PolyOptions, polygonize};
+use janus_cube::calc::Program;
+use janus_cube::calc::program::{BinFn, Op, Opnd, TernFn, UnFn};
+use janus_zeit::areas::AreaSource;
+use janus_zeit::polygonize::{PolyOptions, polygonize_map};
+use janus_zeit::zonal::ZonalMaps;
 
 use crate::app::State;
 use crate::contents::Sel;
 use crate::zeit::{Job, JobLog, JobState, JobStatus};
 
-/// The map polygonized: its file, band, name, class names, whether its values are years, its grid's size.
+/// The map polygonized: what is read, its file, band, name, class names, whether its values are years, its grid's
+/// size.
 struct Source {
+    map: ZonalMaps,
     path: String,
     band: usize,
     name: String,
     classes: Vec<(i64, String)>,
     years: bool,
     size: (usize, usize),
+    /// what a series' values are (empty: a run's map)
+    quantity: String,
+    /// computed values that are neither a class nor a condition: nearly every pixel a polygon
+    continuous: bool,
+}
+
+/// Whether an expression's result is classes or a condition: its last operation compares, combines conditions,
+/// rounds or chooses between whole numbers.
+fn discrete(p: &Program) -> bool {
+    let Some(last) = p.code.iter().rev().find(|i| Opnd::Reg(i.dst) == p.out) else { return false };
+    let whole = |o: Opnd| matches!(o, Opnd::Const(v) if v.fract() == 0.0);
+    match last.op {
+        Op::Bin(f) => matches!(
+            f,
+            BinFn::Lt | BinFn::Le | BinFn::Gt | BinFn::Ge | BinFn::Eq | BinFn::Ne | BinFn::And | BinFn::Or | BinFn::Bit
+        ),
+        Op::Un(f) => matches!(
+            f,
+            UnFn::Not | UnFn::IsNan | UnFn::IsValid | UnFn::Floor | UnFn::Ceil | UnFn::Round | UnFn::Trunc | UnFn::Sign
+        ),
+        Op::Tern(f) => f == TernFn::Bits || (f == TernFn::Where && whole(last.b) && whole(last.c)),
+    }
+}
+
+/// Whether what the series shows is a continuous quantity computed from its bands.
+fn continuous(info: &janus_cube::CubeInfo) -> bool {
+    match &info.expr {
+        // a band by itself: as the file's type
+        Some(e) if !e.program.code.iter().any(|i| Opnd::Reg(i.dst) == e.program.out) => {
+            info.data_type.starts_with("Float")
+        }
+        Some(e) => !discrete(&e.program),
+        None => info.sel.nd_band > 0,
+    }
 }
 
 #[derive(Default)]
@@ -51,6 +91,9 @@ impl State {
                     // a date column for dates ("year"), not for lengths of time ("years")
                     years: r.unit == "year",
                     size: (r.w, r.h),
+                    quantity: String::new(),
+                    continuous: false,
+                    map: ZonalMaps::Files(vec![AreaSource { path: r.path.clone(), band: 1, label: r.name.clone() }]),
                 })
             }
             Sel::Series(id) => {
@@ -65,7 +108,8 @@ impl State {
                 } else {
                     (self.layers[i].session.as_ref().map(|s| s.info.clone())?, self.layers[i].disp.t)
                 };
-                let l = info.layers.get(t.min(info.t().saturating_sub(1)))?;
+                let t = t.min(info.t().saturating_sub(1));
+                let l = info.layers.get(t)?;
                 if info.multidim || info.remote || info.encoding.is_some() {
                     return None;
                 }
@@ -78,9 +122,18 @@ impl State {
                     path: l.path.clone(),
                     band: l.band.max(1) as usize,
                     name,
-                    classes: info.class_names.iter().map(|(k, n)| (*k as i64, n.clone())).collect(),
+                    // the files' classes are not of what is computed from their values
+                    classes: info
+                        .class_names
+                        .iter()
+                        .filter(|_| !crate::zonal_ui::derived(&info))
+                        .map(|(k, n)| (*k as i64, n.clone()))
+                        .collect(),
                     years: false,
                     size: (info.width, info.height),
+                    quantity: crate::zonal_ui::quantity(&info, t),
+                    continuous: continuous(&info),
+                    map: ZonalMaps::Series { info: info.clone(), dates: vec![t] },
                 })
             }
             Sel::Vector(_) => None,
@@ -144,7 +197,14 @@ impl State {
             .map(|r| (r.id, r.name.clone()))
             .collect();
         let p = &mut self.poly;
-        ui.label(format!("{}: {} x {} px", src.name, src.size.0, src.size.1));
+        let values = if src.quantity.is_empty() { String::new() } else { format!(", values: {}", src.quantity) };
+        ui.label(format!("{}: {} x {} px{values}", src.name, src.size.0, src.size.1));
+        if src.continuous {
+            ui.weak(
+                "A continuous quantity makes nearly every pixel a polygon: polygonize a class or a condition (e.g. \
+                 VVdB < -15) instead.",
+            );
+        }
         if !src.classes.is_empty() {
             ui.weak(format!("{} classes named", src.classes.len()));
         }
@@ -238,13 +298,15 @@ impl State {
             mean_of,
             layer: stem.clone(),
         };
-        let title = format!("Polygonize {}", src.name);
+        let quantity = crate::zonal_ui::in_title(&src.quantity);
+        let title = format!("Polygonize {}{quantity}", src.name);
         let log = JobLog { path: folder.join("job.log"), t0: Instant::now() };
         log.write(&format!(
-            "=== Polygonize: {name}\n{}\nmap: {} (band {})\noptions: {opts:?}\noutput: {}\n",
+            "=== Polygonize: {name}{quantity}\n{}\nmap: {} (band {})\n{}options: {opts:?}\noutput: {}\n",
             crate::zeit::timestamp_text(),
             src.path,
             src.band,
+            if src.quantity.is_empty() { String::new() } else { format!("values: {}\n", src.quantity) },
             gpkg.display()
         ));
         {
@@ -258,8 +320,11 @@ impl State {
             ] {
                 p.params.insert(k.into(), v);
             }
+            if !src.quantity.is_empty() {
+                p.params.insert("quantity".into(), serde_json::json!(src.quantity));
+            }
             p.python_note = "gdal_polygonize / rasterio.features.shapes, then the areas with pyproj's Geod".into();
-            let code = crate::scripts::polygonize(&src.path, &opts, &format!("{stem}.gpkg"), &folder);
+            let code = crate::scripts::polygonize(&src.map, &opts, &format!("{stem}.gpkg"), &folder);
             crate::scripts::attach(&folder, &mut p, code);
             self.begin_provenance(&folder, p);
         }
@@ -272,7 +337,7 @@ impl State {
             seconds: 0.0,
         }));
         let cancel = Arc::new(AtomicBool::new(false));
-        let (st, cn, c, out, path) = (status.clone(), cancel.clone(), ctx.clone(), gpkg.clone(), src.path.clone());
+        let (st, cn, c, out, map) = (status.clone(), cancel.clone(), ctx.clone(), gpkg.clone(), src.map);
         std::thread::Builder::new()
             .name("polygonize".into())
             .spawn(move || {
@@ -284,7 +349,7 @@ impl State {
                     }
                     c.request_repaint();
                 };
-                let r = polygonize(&path, &opts, &out, &progress, &cn);
+                let r = polygonize_map(&map, &opts, &out, &progress, &cn);
                 let mut s = st.lock().unwrap();
                 s.seconds = t0.elapsed().as_secs_f64();
                 match r {
@@ -330,5 +395,23 @@ impl State {
         self.poly.pending.push((status, gpkg.clone()));
         self.poly.status = format!("\"{name}\" under way: it opens as a vector layer when ready ({gpkg})");
         Some(gpkg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Classes and conditions are not warned of, quantities are.
+    #[test]
+    fn classes_and_conditions_are_discrete() {
+        let names = janus_cube::calc::BandNames::new(vec!["VV".into(), "VH".into()], &[]);
+        let is = |text: &str| discrete(&janus_cube::calc::LayerExpr::compile(text, &names).unwrap().program);
+        for yes in ["10 * log10(VV) < -15", "VV > 0.1 && VH < 0.02", "round(10 * log10(VV))", "where(VV > 0.1, 1, 2)"] {
+            assert!(is(yes), "{yes}");
+        }
+        for no in ["10 * log10(VV)", "VV - VH", "where(VV > 0.1, VV, 0)", "where(VV > 0.1, 1, 0.5)"] {
+            assert!(!is(no), "{no}");
+        }
     }
 }

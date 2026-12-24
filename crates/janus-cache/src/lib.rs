@@ -4,9 +4,11 @@
 pub mod blocks;
 pub mod disk;
 pub mod fullres;
+pub mod mean;
 pub mod overview;
 pub mod pool;
 
 pub use fullres::FullResCache;
+pub use mean::Averaging;
 pub use overview::{Overview, OverviewOptions};
 pub use pool::JobPool;

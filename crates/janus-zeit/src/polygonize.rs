@@ -10,6 +10,10 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gdal::Dataset;
+use janus_cube::drop_thread_reader;
+
+use crate::areas::AreaSource;
+use crate::zonal::{ZonalMaps, plain_files};
 
 /// What a polygon's value is besides a number.
 #[derive(Clone, Debug, Default)]
@@ -265,11 +269,59 @@ pub fn polygonize(
     progress: &dyn Fn(f64, &str),
     cancel: &AtomicBool,
 ) -> Result<Polygonized, String> {
-    let ds = Dataset::open(src).map_err(|e| format!("{src}: {e}"))?;
-    let gt = ds.geo_transform().unwrap_or([0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-    let wkt = ds.projection();
+    let file = AreaSource { path: src.into(), band: opts.band.max(1), label: String::new() };
+    polygonize_map(&ZonalMaps::Files(vec![file]), opts, out, progress, cancel)
+}
+
+/// A series' date read whole as it shows it, in blocks of rows.
+fn read_shown(map: &ZonalMaps, w: usize, h: usize, cancel: &AtomicBool) -> Result<Vec<f64>, String> {
+    let rows = (8_000_000 / w.max(1)).clamp(16, 1024);
+    let mut open = Default::default();
+    let mut values = Vec::with_capacity(w * h);
+    let r = (0..h).step_by(rows).try_for_each(|y| {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+        values.extend(map.read_rows(&mut open, 0, [0, y, w, rows.min(h - y)], (w, h))?);
+        Ok(())
+    });
+    drop_thread_reader();
+    r.map(|()| values)
+}
+
+/// `polygonize` of one map: a file's band (its own; `opts.band` is not read) or a series' date as it shows it.
+pub fn polygonize_map(
+    map: &ZonalMaps,
+    opts: &PolyOptions,
+    out: &Path,
+    progress: &dyn Fn(f64, &str),
+    cancel: &AtomicBool,
+) -> Result<Polygonized, String> {
+    if map.len() != 1 {
+        return Err(format!("one map is polygonized, not {}", map.len()));
+    }
+    // a series shown as its files' bands: read from the file (no code of a wide type rounded)
+    let stored = match map {
+        ZonalMaps::Series { info, dates } => plain_files(info, dates).map(ZonalMaps::Files),
+        ZonalMaps::Files(_) => None,
+    };
+    let map = stored.as_ref().unwrap_or(map);
+    let identity = [0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     progress(0.0, "reading the map");
-    let (mut values, w, h) = read_band(&ds, opts.band.max(1))?;
+    let (gt, wkt, mut values, w, h) = match map {
+        ZonalMaps::Files(f) => {
+            let src = &f[0].path;
+            let ds = Dataset::open(src).map_err(|e| format!("{src}: {e}"))?;
+            let gt = ds.geo_transform().unwrap_or(identity);
+            let (values, w, h) = read_band(&ds, f[0].band.max(1))?;
+            (gt, ds.projection(), values, w, h)
+        }
+        ZonalMaps::Series { info, .. } => {
+            let (w, h) = (info.width, info.height);
+            let values = read_shown(map, w, h, cancel)?;
+            (info.geo_transform.unwrap_or(identity), info.crs_wkt.clone(), values, w, h)
+        }
+    };
     let px_area = pixel_area(&gt, &wkt, w, h);
     let min_pixels = if opts.min_area_ha > 0.0 { (opts.min_area_ha * 1e4 / px_area).ceil() as usize } else { 0 };
     if min_pixels >= 2 {

@@ -92,7 +92,7 @@ fn run(case: &Case) -> Result<Value, String> {
         info: &info,
         version: env!("CARGO_PKG_VERSION"),
         name: &name,
-        target: Target::Pin { id: 1, col, row },
+        target: Target::Pin { id: 1, col, row, window: 1 },
         roles: &roles,
         tools: &tools,
         path: &path,

@@ -217,17 +217,62 @@ impl Session {
         self.stats_job = None;
     }
 
-    /// Asks for the exact series of the cursor's source pixel (an older request not yet read is dropped).
-    pub fn request_hover(&self, x: usize, y: usize) {
-        self.s.request_series(x, y, true);
+    /// Asks for the exact series of the cursor's source pixel, the mean of a window x window neighbourhood above 1
+    /// (an older request not yet read is dropped).
+    pub fn request_hover(&self, x: usize, y: usize, window: usize) {
+        self.s.request_series(x, y, window, true);
     }
 
-    pub fn request_pin(&self, x: usize, y: usize) {
-        self.s.request_series(x, y, false);
+    pub fn request_pin(&self, x: usize, y: usize, window: usize) {
+        self.s.request_series(x, y, window, false);
     }
 
-    /// The exact series of a source pixel, if read.
-    pub fn exact(&self, x: usize, y: usize) -> Option<SeriesResult> {
-        self.series.lock().unwrap().iter().rev().find(|r| r.x == x && r.y == y).cloned()
+    /// The exact series of a source pixel read with this window, if read.
+    pub fn exact(&self, x: usize, y: usize, window: usize) -> Option<SeriesResult> {
+        self.series.lock().unwrap().iter().rev().find(|r| r.x == x && r.y == y && r.window == window).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An exact series is found by its pixel and its window: a pixel's is never taken for its neighbourhood's mean.
+    #[test]
+    fn exact_does_not_mix_windows() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("janus-exact-window-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+        for k in 0..2 {
+            let d = drv.create_with_band_type::<f32, _>(dir.join(format!("2020-0{}-15.tif", k + 1)), 5, 5, 1).unwrap();
+            let v: Vec<f32> = (0..25).map(|i| (k * 100 + i) as f32).collect();
+            d.rasterband(1).unwrap().write((0, 0), (5, 5), &mut gdal::raster::Buffer::new((5, 5), v)).unwrap();
+        }
+        let info = janus_cube::open_cube(&[dir.to_string_lossy().into_owned()], &Default::default()).unwrap();
+        let settings = SessionSettings { cache_dir: dir.join("cache"), ..Default::default() };
+        let ctx = egui::Context::default();
+        let opening = Opening::start(vec![], false, &ctx);
+        let s = Session::new(info, &opening, &settings, &ctx);
+        let wait = |window: usize| {
+            let start = Instant::now();
+            loop {
+                s.collect_series();
+                if let Some(r) = s.exact(1, 1, window) {
+                    return r.values;
+                }
+                assert!(start.elapsed().as_secs() < 60, "the series never read");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        s.request_pin(1, 1, 1);
+        assert_eq!(wait(1), [6.0, 106.0]);
+        assert!(s.exact(1, 1, 3).is_none());
+        // 5 x 5 around (1, 1), clipped: columns and rows 0 to 3
+        s.request_pin(1, 1, 5);
+        assert_eq!(wait(5), [9.0, 109.0]);
+        assert_eq!(wait(1), [6.0, 106.0]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -11,7 +11,7 @@ const POLARIZATIONS: [&str; 4] = ["VV", "VH", "HH", "HV"];
 
 /// The radar role (names.rs) of a band by its name: None for one that names two polarizations (a ratio: "VH/VV",
 /// "VVVH"), an incidence angle or a quality band.
-fn polarization(name: &str) -> Option<&'static str> {
+pub fn polarization(name: &str) -> Option<&'static str> {
     let l = name.to_ascii_lowercase();
     if l.contains("angle") || l.contains("qa") {
         return None;
@@ -27,15 +27,22 @@ fn polarization(name: &str) -> Option<&'static str> {
     POLARIZATIONS.into_iter().find(|p| names.role_band(p) == Some(1))
 }
 
+/// The co- and cross-polarized bands (1-based) of a dual-polarization series, found by the band names: VV and VH,
+/// else HH and HV.
+pub fn dual_pol(names: &[String]) -> Option<[i32; 2]> {
+    let band = |pol: &str| names.iter().position(|n| polarization(n) == Some(pol)).map(|b| b as i32 + 1);
+    [["VV", "VH"], ["HH", "HV"]].into_iter().find_map(|[co, cross]| Some([band(co)?, band(cross)?]))
+}
+
 /// The scale a sample of backscatter is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scale {
+pub enum Scale {
     Decibels,
     Linear,
 }
 
 /// The scale of values without no data or zeros (usually fill); None when they are too few or neither.
-fn scale_of(mut v: Vec<f32>) -> Option<Scale> {
+pub fn scale_of(mut v: Vec<f32>) -> Option<Scale> {
     let n = v.len();
     if n < 50 {
         return None;
@@ -169,6 +176,19 @@ mod tests {
         ] {
             assert_eq!(polarization(name), want, "{name}");
         }
+    }
+
+    #[test]
+    fn dual_polarization_pairs() {
+        let pair = |names: &[&str]| dual_pol(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(pair(&["VV", "VH"]), Some([1, 2]));
+        assert_eq!(pair(&["VH", "VV", "angle"]), Some([2, 1]));
+        assert_eq!(pair(&["sigma0_HH", "sigma0_HV"]), Some([1, 2]));
+        assert_eq!(pair(&["HH", "HV", "VV", "VH"]), Some([3, 4]));
+        assert_eq!(pair(&["VV"]), None);
+        assert_eq!(pair(&["VV", "HV"]), None);
+        assert_eq!(pair(&["VV", "VV_VH_ratio"]), None);
+        assert_eq!(pair(&["Blue", "Green", "Red", "NIR"]), None);
     }
 
     #[test]

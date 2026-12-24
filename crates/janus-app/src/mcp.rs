@@ -332,7 +332,7 @@ fn catalogue() -> Vec<Value> {
             "pixel_series",
             "Values of places through time",
             "The series' values at places (pixels, coordinates or longitude and latitude): one value a date each, with the dates.",
-            json!({ "series": series_schema(), "places": { "type": "array", "items": place_schema() }, "bands": { "type": "array", "items": { "type": "integer" }, "description": "also these bands of each date (raw)" } }),
+            json!({ "series": series_schema(), "places": { "type": "array", "items": place_schema() }, "bands": { "type": "array", "items": { "type": "integer" }, "description": "also these bands of each date (raw)" }, "window": { "type": "integer", "enum": [1, 3, 5, 7], "description": "each value the mean of the window x window pixels around the place (default 1: the pixel alone), clipped at the image's edges, pixels without a value left out; decibels of a power are averaged as linear power. Radar speckle falls with it; detail smaller than the window is lost." } }),
             &["series", "places"],
             true,
         ),
@@ -979,21 +979,58 @@ impl Server {
                 inputs.push(InputBand::source(&info, b as i32));
             }
         }
-        let s = janus_ml::data::read_points(&info, &inputs, &px);
+        let window = match &a["window"] {
+            Value::Null => 1,
+            v => v
+                .as_u64()
+                .map(|w| w as usize)
+                .filter(|w| crate::series::WINDOWS.contains(w))
+                .ok_or("window: 1, 3, 5 or 7")?,
+        };
+        if window > 1 && (info.file_categorical || info.stack) {
+            return Err("window: class codes and stacks of different variables have no mean; use 1".into());
+        }
+        // each place's pixels (the place's alone, or its neighbourhood's), all read in one go
+        let mut all = Vec::new();
+        let spans: Vec<std::ops::Range<usize>> = px
+            .iter()
+            .map(|&(c, r)| {
+                let from = all.len();
+                let (x0, y0, w, h) = janus_session::window_rect(c, r, window, info.width, info.height);
+                all.extend((y0..y0 + h).flat_map(|y| (x0..x0 + w).map(move |x| (x, y))));
+                from..all.len()
+            })
+            .collect();
+        let s = janus_ml::data::read_points(&info, &inputs, &all);
         let (t, b) = (s.t, s.b);
+        // decibels of a power are averaged as linear power: the shown quantity's, and a radar band's of the series
+        let power_db: Vec<bool> = inputs
+            .iter()
+            .map(|i| match i.band {
+                0 => info.power_db(),
+                _ => info.band_db && janus_cube::radar::polarization(&i.name).is_some(),
+            })
+            .collect();
         let out: Vec<Value> = px
             .iter()
-            .enumerate()
-            .map(|(i, &(c, r))| {
-                let v = s.pixel(i);
+            .zip(spans)
+            .map(|(&(c, r), span)| {
                 let mut o = json!({ "col": c, "row": r });
                 for (k, inp) in inputs.iter().enumerate() {
-                    o[&inp.name] = json!((0..t).map(|d| num(v[d * b + k])).collect::<Vec<_>>());
+                    let value = |d: usize| match span.len() {
+                        1 => s.pixel(span.start)[d * b + k],
+                        _ => {
+                            let v: Vec<f32> = span.clone().map(|i| s.pixel(i)[d * b + k]).collect();
+                            janus_session::window_mean(&v, power_db[k])
+                        }
+                    };
+                    o[&inp.name] = json!((0..t).map(|d| num(value(d))).collect::<Vec<_>>());
                 }
                 o
             })
             .collect();
         Ok(json!({
+            "window": window,
             "values": inputs.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
             "dates": info.layers.iter().map(|l| l.label.clone()).collect::<Vec<_>>(),
             "decimal_years": (0..t).map(|d| (info.decimal_year(d) * 1e4).round() / 1e4).collect::<Vec<_>>(),
@@ -2216,6 +2253,20 @@ mod tests {
         assert_eq!(v(0), json!([3.0, 13.0, 23.0]));
         assert_eq!(v(1), json!([2.0, 12.0, 22.0]));
         assert!(s.pixel_series(&json!({ "series": path, "places": [{ "col": 9, "row": 0 }] })).is_err());
+        // the mean of a neighbourhood (date * 10 + col): 3 x 3 around col 1, row 1 is cols 0 to 2; at the corner
+        // (col 3, row 0) cols 2 and 3, rows 0 and 1
+        let m = s
+            .pixel_series(
+                &json!({ "series": path, "window": 3, "places": [{ "col": 1, "row": 1 }, { "col": 3, "row": 0 }] }),
+            )
+            .unwrap();
+        let w = |i: usize| {
+            m["places"][i].as_object().unwrap().iter().find(|(k, _)| *k != "col" && *k != "row").unwrap().1.clone()
+        };
+        assert_eq!(m["window"], 3);
+        assert_eq!(w(0), json!([1.0, 11.0, 21.0]));
+        assert_eq!(w(1), json!([2.5, 12.5, 22.5]));
+        assert!(s.pixel_series(&json!({ "series": path, "window": 4, "places": [{ "col": 1, "row": 1 }] })).is_err());
         let r = s.region_series(&json!({ "series": path, "window": [0, 0, 2, 3] })).unwrap();
         assert_eq!(r["dates"][1]["mean"], json!(10.5));
         assert_eq!(r["dates"][1]["valid"], 6);

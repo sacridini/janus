@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gdal::Dataset;
 use gdal::spatial_ref::SpatialRef;
+use janus_cube::drop_thread_reader;
+
+use crate::zonal::{ZonalMaps, plain_files};
 
 /// How a pixel's area is known.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -246,22 +249,47 @@ pub fn areas(
     progress: &(dyn Fn(f64, &str) + Sync),
     cancel: &AtomicBool,
 ) -> Result<AreaTable, String> {
-    let first = sources.first().ok_or("no map to count")?;
-    let ds = Dataset::open(&first.path).map_err(|e| format!("{}: {e}", first.path))?;
-    let (gw, gh) = ds.raster_size();
-    let gt = ds.geo_transform().unwrap_or([0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    areas_maps(&ZonalMaps::Files(sources.to_vec()), opts, progress, cancel)
+}
+
+/// `areas` of files' bands or of a series' shown quantity (ZonalMaps).
+pub fn areas_maps(
+    maps: &ZonalMaps,
+    opts: &AreaOptions,
+    progress: &(dyn Fn(f64, &str) + Sync),
+    cancel: &AtomicBool,
+) -> Result<AreaTable, String> {
+    // a series shown as its files' bands: read from the files (no code of a wide type rounded)
+    let stored = match maps {
+        ZonalMaps::Series { info, dates } => plain_files(info, dates).map(ZonalMaps::Files),
+        ZonalMaps::Files(_) => None,
+    };
+    let maps = stored.as_ref().unwrap_or(maps);
+    if maps.is_empty() {
+        return Err("no map to count".into());
+    }
+    let identity = [0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let (gw, gh, gt, wkt) = match maps {
+        ZonalMaps::Files(f) => {
+            let ds = Dataset::open(&f[0].path).map_err(|e| format!("{}: {e}", f[0].path))?;
+            let (w, h) = ds.raster_size();
+            (w, h, ds.geo_transform().unwrap_or(identity), ds.projection())
+        }
+        ZonalMaps::Series { info, .. } => {
+            (info.width, info.height, info.geo_transform.unwrap_or(identity), info.crs_wkt.clone())
+        }
+    };
+    let count = maps.len();
     let [x0, y0, x1, y1] = opts.window.unwrap_or([0, 0, gw, gh]);
     if x1 <= x0 || y1 <= y0 || x1 > gw || y1 > gh {
         return Err(format!("the window {x0}, {y0} to {x1}, {y1} is not in the map's {gw} x {gh}"));
     }
     let (w, h) = (x1 - x0, y1 - y0);
     progress(0.0, "the pixels' areas");
-    let pa = PixelAreas::new(&gt, &ds.projection(), x0, y0, w, h);
-    drop(ds);
+    let pa = PixelAreas::new(&gt, &wkt, x0, y0, w, h);
     // blocks of rows of every source, taken by the threads in turn
     let rows = (8_000_000 / w).clamp(16, 1024).min(h);
-    let blocks: Vec<(usize, usize)> =
-        (0..sources.len()).flat_map(|s| (0..h).step_by(rows).map(move |y| (s, y))).collect();
+    let blocks: Vec<(usize, usize)> = (0..count).flat_map(|s| (0..h).step_by(rows).map(move |y| (s, y))).collect();
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     type Counts = HashMap<i64, (u64, f64)>;
@@ -271,40 +299,23 @@ pub fn areas(
         for _ in 0..opts.threads.clamp(1, blocks.len().max(1)) {
             sc.spawn(|| {
                 let mut open: HashMap<usize, Dataset> = HashMap::new();
-                let (mut v, mut area, mut dense) = (Vec::new(), vec![0.0; w], Vec::new());
+                let (mut area, mut dense) = (vec![0.0; w], Vec::new());
                 loop {
                     let b = next.fetch_add(1, Ordering::Relaxed);
                     if b >= blocks.len() || cancel.load(Ordering::Relaxed) || error.lock().unwrap().is_some() {
-                        return;
+                        break;
                     }
                     let (s, by) = blocks[b];
                     let n = rows.min(h - by);
-                    let src = &sources[s];
                     let r = (|| -> Result<Counts, String> {
-                        let d = match open.entry(s) {
-                            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                            std::collections::hash_map::Entry::Vacant(e) => {
-                                let d = Dataset::open(&src.path).map_err(|e| format!("{}: {e}", src.path))?;
-                                if d.raster_size() != (gw, gh) {
-                                    return Err(format!("{} is not the size of {}", src.path, first.path));
-                                }
-                                e.insert(d)
-                            }
-                        };
-                        let band = d.rasterband(src.band.max(1)).map_err(|e| format!("{}: {e}", src.path))?;
-                        let nd = band.no_data_value().filter(|x| !x.is_nan());
-                        v = band
-                            .read_as::<f64>(((x0) as isize, (y0 + by) as isize), (w, n), (w, n), None)
-                            .map_err(|e| format!("{}: {e}", src.path))?
-                            .into_shape_and_vec()
-                            .1;
+                        let v = maps.read_rows(&mut open, s, [x0, y0 + by, w, n], (gw, gh))?;
                         // values 0 to 65535 (classes, years) in arrays, the others in a map
                         dense.resize(DENSE, (0, 0.0));
                         let mut c: Counts = HashMap::new();
                         for (r, row) in v.chunks(w).enumerate() {
                             pa.row(by + r, &mut area);
                             for (&x, &a) in row.iter().zip(&area) {
-                                if x.is_nan() || nd == Some(x) {
+                                if x.is_nan() {
                                     continue;
                                 }
                                 let k = key(x, opts.floor);
@@ -324,12 +335,14 @@ pub fn areas(
                         Ok(c) => *results[b].lock().unwrap() = Some(c),
                         Err(e) => {
                             error.lock().unwrap().get_or_insert(e);
-                            return;
+                            break;
                         }
                     }
                     let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                     progress(d as f64 / blocks.len() as f64, &format!("{} of {} blocks of rows", d, blocks.len()));
                 }
+                // a series' files closed with their buffers
+                drop_thread_reader();
             });
         }
     });
@@ -340,7 +353,7 @@ pub fn areas(
         return Err("cancelled".into());
     }
     // the blocks added in their order (the same sums every run)
-    let mut per: Vec<Counts> = vec![HashMap::new(); sources.len()];
+    let mut per: Vec<Counts> = vec![HashMap::new(); count];
     for (b, r) in blocks.iter().zip(results) {
         for (k, (p, a)) in r.into_inner().unwrap().unwrap_or_default() {
             let e = per[b.0].entry(k).or_insert((0, 0.0));
@@ -352,7 +365,7 @@ pub fn areas(
     values.dedup();
     let get = |c: &Counts, v: i64| c.get(&v).copied().unwrap_or((0, 0.0));
     Ok(AreaTable {
-        labels: sources.iter().map(|s| s.label.clone()).collect(),
+        labels: maps.labels(),
         pixels: per.iter().map(|c| values.iter().map(|&v| get(c, v).0).collect()).collect(),
         m2: per.iter().map(|c| values.iter().map(|&v| get(c, v).1).collect()).collect(),
         values,

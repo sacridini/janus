@@ -33,11 +33,13 @@ pub struct Roi {
 /// What the script is about.
 #[derive(Clone, Debug)]
 pub enum Target {
-    /// the pin `id`, on the column and row of the files
+    /// the pin `id`, on the column and row of the files; `window` above 1: its series is the mean of the window x
+    /// window pixels around it, clipped at the edges
     Pin {
         id: u32,
         col: i64,
         row: i64,
+        window: usize,
     },
     Roi(Roi),
     /// a raster run: the whole window of the files' pixels (the end exclusive), no pin or mean out of it; the maps
@@ -323,7 +325,19 @@ fn window(spec: &Spec) -> Result<Window, String> {
             let clip = (!by_pixels && !whole).then(|| bounds(x0 + 0.4, y0 + 0.4, x1 - 0.4, y1 - 0.4));
             Window { clip, polygon: None, note, pixel: None, cells }
         }
-        Target::Pin { id, col, row } => {
+        Target::Pin { id, col, row, window } if *window > 1 => {
+            let (x, y, half) = ((*col).max(0) as usize, (*row).max(0) as usize, window / 2);
+            let (x0, y0) = (x.saturating_sub(half), y.saturating_sub(half));
+            let (x1, y1) = ((x + half + 1).min(info.width), (y + half + 1).min(info.height));
+            let note = format!(
+                "Pin {id}: the mean of {window} x {window} pixels around column {col}, row {row} of the files (x {x0}..{x1}, y {y0}..{y1})"
+            );
+            let cells = by_pixels.then_some([x0, y0, x1, y1]);
+            let (x0, y0, x1, y1) = (x0 as f64, y0 as f64, x1 as f64, y1 as f64);
+            let clip = (!by_pixels).then(|| bounds(x0 + 0.4, y0 + 0.4, x1 - 0.4, y1 - 0.4));
+            Window { clip, polygon: None, note, pixel: None, cells }
+        }
+        Target::Pin { id, col, row, .. } => {
             let (cx, cy) = at(*col as f64 + 0.5, *row as f64 + 0.5);
             let mut note = format!("Pin {id}: column {col}, row {row} of the files");
             if info.geo_transform.is_some() {
@@ -430,6 +444,11 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
         ..Default::default()
     };
     let (run, roi) = (matches!(spec.target, Target::Run { .. }), matches!(spec.target, Target::Roi(_)));
+    // the side of a pin's neighbourhood (1: the pixel)
+    let side = match spec.target {
+        Target::Pin { window, .. } => window.max(1),
+        _ => 1,
+    };
     // the Zeit calls, their position among the chain's steps (`sequence`: a call, or the note of a step left out)
     let mut calls: Vec<(String, Params, ToolCall)> = vec![];
     let mut sequence: Vec<Result<usize, String>> = vec![];
@@ -465,6 +484,10 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
             // the bands of a date are one pixel's: an ROI has the mean of its series only
             Some(c) if roi && c.inputs != ["series"] => {
                 format!("# {}: its bands are a pin's, not the ROI's mean", tool.name)
+            }
+            // a neighbourhood's mean: the tools of bands read a pixel, and postprocessing wants a map
+            Some(c) if side > 1 && (c.inputs != ["series"] || c.tool == "postproc") => {
+                format!("# {}: it reads the pixel's bands, not the mean of {side} x {side} pixels", tool.name)
             }
             // the two series ImproPhe reads, and the driver series of a lagged correlation, are a run's
             Some(c) if (c.inputs.contains(&"improphe_cubes") || c.inputs.contains(&"other_cube")) && !run => {
@@ -989,7 +1012,18 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
             names.push("bands_all");
         }
         // ---- the pin or the ROI out of the window
-        if let Target::Pin { col, row, .. } = spec.target
+        if side > 1 {
+            let compute = if lazy { ".compute()" } else { "" };
+            if info.power_db() {
+                body.line(format!(
+                    "series = 10 * np.log10((10 ** (series / 10)).mean([\"y\", \"x\"])){compute}  # decibels of a power: the mean of the {side} x {side} pixels taken on the linear power"
+                ));
+            } else {
+                body.line(format!(
+                    "series = series.mean([\"y\", \"x\"]){compute}  # the mean of the {side} x {side} pixels, those without a value left out"
+                ));
+            }
+        } else if let Target::Pin { col, row, .. } = spec.target
             && win.pixel.is_none()
         {
             let (cx, cy) = {
@@ -1279,6 +1313,7 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
     let (y, m, d) = crate::numeric::civil(now.div_euclid(86400));
     let what = match &spec.target {
+        Target::Pin { id, window, .. } if *window > 1 => format!("pin {id}, {window} x {window} mean"),
         Target::Pin { id, .. } => format!("pin {id}"),
         Target::Roi(r) if r.rings.is_empty() => "the ROI (a rectangle)".to_string(),
         Target::Roi(_) => "the ROI (a polygon)".to_string(),

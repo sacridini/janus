@@ -24,11 +24,11 @@ impl State {
         let sr = &self.series;
         let (values, text): (Option<&[f32]>, String) = match sim.kind {
             0 => match &sr.hover {
-                Some(h) => (Some(&h.values[..]), format!("the cursor ({}, {})", h.x, h.y)),
+                Some(h) => (Some(&h.values[..]), format!("the cursor ({}, {}){}", h.x, h.y, h.suffix())),
                 None => (None, String::new()),
             },
             1 => match sr.pins.iter().find(|p| p.id == sim.pin).or(sr.pins.first()) {
-                Some(p) => (Some(&p.values[..]), format!("pin {}", p.id)),
+                Some(p) => (Some(&p.values[..]), format!("pin {}{}", p.id, p.suffix())),
                 None => (None, String::new()),
             },
             _ => (Some(&sr.roi.mean[..]), "the ROI's mean".to_string()),

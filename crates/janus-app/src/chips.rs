@@ -416,6 +416,7 @@ pub(crate) fn card_view_input(ui: &Ui, resp: &egui::Response, size: f32, v: View
 }
 
 use crate::app::State;
+use crate::composite::Channels;
 use crate::validation::Job;
 
 /// The window read around a feature: [t][band][y][x], 1 or 3 bands.
@@ -426,7 +427,7 @@ pub(crate) struct ChipSet {
     w: usize,
     t_n: usize,
     /// the bands read (1 or 3 bands a date): None, the shown quantity
-    bands: Option<[i32; 3]>,
+    bands: Option<Channels>,
     rgb: bool,
     /// the stretch of the three bands over every date, if asked for (a combination of the Chips' own)
     stretch: Option<([f32; 3], [f32; 3])>,
@@ -517,7 +518,7 @@ fn read_chips(
     cx: usize,
     cy: usize,
     r: i64,
-    bands: Option<[i32; 3]>,
+    bands: Option<Channels>,
     stretch: bool,
 ) -> Arc<ChipSet> {
     let w = (2 * r + 1) as usize;
@@ -545,9 +546,9 @@ fn read_chips(
     let mut buf = vec![0f32; bw * bh];
     janus_cube::with_thread_reader(&info, |rd| {
         for t in 0..c.t_n {
-            for b in 0..nb {
+            for b in 0..bands.map_or(1, |c| Channels::read_count(c.radar.is_some())) {
                 let ok = match bands {
-                    Some(bs) => rd.read_band_window(t, bs[b], (x0, y0, bw, bh), &mut buf, (bw, bh)),
+                    Some(c) => rd.read_band_window(t, c.bands[b], (x0, y0, bw, bh), &mut buf, (bw, bh)),
                     None => rd.read_window(t, (x0, y0, bw, bh), &mut buf, (bw, bh)),
                 };
                 if !ok {
@@ -561,6 +562,9 @@ fn read_chips(
                     }
                 }
             }
+            if let Some(ch) = bands {
+                ch.apply(&mut c.v[t * nb * w * w..(t + 1) * nb * w * w]);
+            }
         }
     });
     if stretch && bands.is_some() {
@@ -572,9 +576,11 @@ fn read_chips(
 impl State {
     /// The bands the cards are read with: those of the chosen combination, else the active layer's composite if it
     /// is drawn as one, else none (the layer's quantity).
-    fn chip_bands(&self) -> Option<[i32; 3]> {
+    fn chip_bands(&self) -> Option<Channels> {
         let c = &self.val.chips;
-        c.bands_of(c.active_combo()).or_else(|| self.composite.as_ref().filter(|c| c.on).map(|c| c.bands))
+        c.bands_of(c.active_combo())
+            .map(|bands| Channels { bands, radar: None })
+            .or_else(|| self.composite.as_ref().filter(|c| c.on).and_then(|c| c.channels()))
     }
 
     /// The bands of the combinations of the cube open (found once for each cube).
@@ -638,9 +644,11 @@ impl State {
         let key_of = |cx: usize, cy: usize| {
             let mut k = info.id.wrapping_mul(1000003) ^ (((cx as u64) << 32) | cy as u64);
             k = k.wrapping_mul(31).wrapping_add(r as u64 * 2 + u64::from(stretch));
-            for b in bands.unwrap_or([0; 3]) {
+            for b in bands.map_or([0; 3], |c| c.bands) {
                 k = k.wrapping_mul(131).wrapping_add(b as u64);
             }
+            // radar's channels, in the scale its composite found
+            k = k.wrapping_mul(131).wrapping_add(bands.and_then(|c| c.radar).map_or(0, |s| s as u64 + 1));
             k
         };
         // the current feature and the next two

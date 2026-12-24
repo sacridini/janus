@@ -10,7 +10,7 @@ pub mod dates;
 mod grouped;
 pub mod inputs;
 pub mod multidim;
-mod radar;
+pub mod radar;
 mod raw_blocks;
 mod reader;
 pub mod remote;
@@ -342,6 +342,8 @@ pub struct Layer {
     pub meta: BandMeta,
     /// of the normalized difference's second band, if any
     pub nd_meta: BandMeta,
+    /// a radar's pass of the date ("descending 83", or "orbit 83" from a product's name); empty: unknown
+    pub pass: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -434,6 +436,21 @@ impl CubeInfo {
         } else {
             format!("{}", t.round() as i64 + 1)
         }
+    }
+
+    /// The passes of a radar series (Layer::pass), each with its dates, the most dates first; empty with fewer than
+    /// two different ones known.
+    pub fn passes(&self) -> Vec<(String, Vec<usize>)> {
+        let mut by: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (t, l) in self.layers.iter().enumerate().filter(|(_, l)| !l.pass.is_empty()) {
+            by.entry(&l.pass).or_default().push(t);
+        }
+        if by.len() < 2 {
+            return Vec::new();
+        }
+        let mut v: Vec<(String, Vec<usize>)> = by.into_iter().map(|(p, t)| (p.to_string(), t)).collect();
+        v.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        v
     }
 
     /// Decimal year of layer t (e.g. 2003.5); the index when there are no dates.
@@ -1127,6 +1144,14 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
             };
             let label = display_name(f);
             time_texts.push(label.clone());
+            // what a catalog's series wrote in the date's file, else what a radar product's name tells. (Not of a
+            // remote file: its metadata may look for a side-car, a request more.)
+            let pass = (!is_remote_path(f))
+                .then(|| ds.metadata_item(stac::ORBIT_METADATA, ""))
+                .flatten()
+                .filter(|p| !p.is_empty())
+                .or_else(|| stac::orbit_from_name(f))
+                .unwrap_or_default();
             // a compact file's codes are decoded when read: no nodata or scale of the file's own
             let (meta, nd_meta) =
                 if encoding.is_some() { (BandMeta::default(), BandMeta::default()) } else { (band_meta(&rb), nd_meta) };
@@ -1137,6 +1162,7 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
                 label,
                 meta,
                 nd_meta,
+                pass,
                 ..Default::default()
             });
         }

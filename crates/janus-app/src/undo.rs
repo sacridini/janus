@@ -162,6 +162,9 @@ fn describe(a: &Snap, b: &Snap) -> String {
         if x.name != y.name {
             return format!("Rename {}", x.name);
         }
+        if x.composite != y.composite {
+            return format!("RGB composite of {}", y.name);
+        }
         if x.style != y.style {
             let st = |t: &str| match crate::style::LayerStyle::from_text(t) {
                 Some(crate::style::LayerStyle::Series(s)) => Some(*s),
@@ -248,8 +251,14 @@ impl State {
         let vectors = self.vectors.iter().map(|v| v.id).collect();
         let results =
             self.zeit.results.iter().filter(|r| !r.preview && series.contains(&r.cube)).map(|r| r.id).collect();
+        // a composite's stretch taken from its first image comes later by itself: not a change
+        for c in p.series.iter_mut().filter_map(|e| e.composite.as_mut()).filter(|c| !c.manual) {
+            c.stretch = None;
+        }
         let dates = p.series.iter_mut().map(|e| (std::mem::take(&mut e.date), std::mem::take(&mut e.t))).collect();
         p.view.clear();
+        // (an option of the chart, as its others: not a step of undo)
+        p.series_window = None;
         (p.swipe, p.map_views, p.basemap, p.saved_views, p.season) =
             (None, vec![], Default::default(), vec![], (false, 0, 0));
         Snap { p, series, vectors, results, dates }
@@ -563,6 +572,9 @@ impl State {
                 && let Some(st) = crate::style::LayerStyle::from_text(&e.style)
             {
                 self.apply_style(sel, &st);
+            }
+            if cur.p.series.iter().zip(&cur.series).any(|(c, &id)| id == t.series[k] && c.composite != e.composite) {
+                self.apply_composite(i, e.composite.as_ref());
             }
             let l = &mut self.layers[i];
             (l.name, l.visible) = (e.name.clone(), e.visible);

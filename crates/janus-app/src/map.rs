@@ -607,6 +607,17 @@ impl State {
             .flatten()
             .unwrap_or_default();
         for pin in &self.series.pins {
+            // the neighbourhood its series is the mean of, once it is larger than the marker's centre
+            if pin.window > 1
+                && raster
+                && let Some(s) = &self.session
+            {
+                let (x0, y0, w, h) = janus_session::window_rect(pin.x, pin.y, pin.window, s.info.width, s.info.height);
+                let r = Rect::from_two_pos(at(x0 as f64, y0 as f64), at((x0 + w) as f64, (y0 + h) as f64));
+                if r.width().max(r.height()) > 6.0 {
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.5, pin.color), egui::StrokeKind::Middle);
+                }
+            }
             // a dark ring and a white one: visible over any colormap
             let c = at(pin.x as f64 + 0.5, pin.y as f64 + 0.5);
             if suspects.contains(&pin.id) {
@@ -921,7 +932,7 @@ impl State {
         let mut zoom_text = format!("zoom {:.1}%", zoom * 100.0);
         zoom_text += &match detail_level {
             Some(l) => format!(" (detail 1:{})", 1u32 << l),
-            None => format!(" (overview 1:{:.1})", ov.factor),
+            None => format!(" (overview 1:{:.1}{})", ov.factor, if ov.averaged() { ", mean" } else { "" }),
         };
         let mut status = String::new();
         let mut pixel = None;
@@ -932,12 +943,14 @@ impl State {
             pixel = Some((x, y));
             let p = (y * ov.h / info.height).min(ov.h - 1) * ov.w + (x * ov.w / info.width).min(ov.w - 1);
             let hover = self.series.hover.as_ref().filter(|h| h.x == x && h.y == y && d.t < h.values.len());
-            let approx = |h: &crate::series::SeriesView| if h.exact { "" } else { "(approx.)" };
+            // the cursor's series is a neighbourhood's mean when chosen: said after its value
+            let approx =
+                |h: &crate::series::SeriesView| format!("{}{}", h.suffix(), if h.exact { "" } else { "(approx.)" });
             let g = |v: f64| format_g(v, 6);
             if !active_shown {
                 // hidden: the maps over it say what is there
             } else if let Some(c) = composite {
-                status += &c.status_at(x as f64 + 0.5, y as f64 + 0.5, d.t, n);
+                status += &c.status_at(info, x as f64 + 0.5, y as f64 + 0.5, d.t);
             } else if d.mode == Mode::Composite {
                 let (t0, t1) = d.temporal_window(info, d.t);
                 status += &format!("  |  composite {} (overview)", g(f64::from(d.composite_at(s, p, t0, t1))));
@@ -972,7 +985,9 @@ impl State {
                 };
                 if d.mode == Mode::Anomaly {
                     if let Some(h) = hover {
-                        status += &format!("  |  anomaly {}", g(f64::from(h.values[d.t] - a[0])));
+                        // (a neighbourhood's mean against its own mean, not the pixel's)
+                        let mean = if h.window > 1 { h.stats.mean as f32 } else { a[0] };
+                        status += &format!("  |  anomaly {}{}", g(f64::from(h.values[d.t] - mean)), h.suffix());
                     }
                 } else if d.mode == Mode::DropDate {
                     let at = st.s2[p];

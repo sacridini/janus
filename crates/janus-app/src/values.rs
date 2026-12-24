@@ -248,6 +248,15 @@ impl State {
         }
     }
 
+    /// What a column's name ends with: the neighbourhood its series' values are the mean of.
+    fn window_of(&self, at: At) -> String {
+        let v = match at {
+            At::Cursor => self.series.hover.as_ref(),
+            At::Pin(id) => self.series.pins.iter().find(|p| p.id == id),
+        };
+        v.map_or_else(String::new, |v| v.suffix())
+    }
+
     /// A row's value there, and whether it is exact (a series' value is approximated from its overview until read).
     fn row_value(&self, row: &ValueRow, at: At) -> (f32, bool) {
         match row.src {
@@ -379,7 +388,8 @@ impl State {
                 let key =
                     SummaryKey { sel: row.sel, data: (data.as_ptr() as usize, data.len()), t, done: ov.layers_done() };
                 let scale = (s.info.width * s.info.height) as f64 / (ov.w * ov.h).max(1) as f64;
-                let note = if scale > 1.0 { format!("its overview, 1:{:.1}", ov.factor) } else { String::new() };
+                let mean = if ov.averaged() { ", mean" } else { "" };
+                let note = if scale > 1.0 { format!("its overview, 1:{:.1}{mean}", ov.factor) } else { String::new() };
                 let info = &s.info;
                 (key, Box::new(move || summarize(data, scale, hectares_per_pixel(info), note)))
             }
@@ -417,9 +427,9 @@ impl State {
         }
         let focus = self.focused_row(&rows).map(|r| r.sel);
         if copy {
-            let mut text = String::from("Layer\tCursor");
+            let mut text = format!("Layer\tCursor{}", self.window_of(At::Cursor));
             for (id, _) in &pins {
-                text += &format!("\tPin {id}");
+                text += &format!("\tPin {id}{}", self.window_of(At::Pin(*id)));
             }
             for r in &rows {
                 text += &format!("\n{}", r.name);
@@ -480,9 +490,18 @@ impl State {
             ui,
             |ui| {
                 ui.strong("Layer");
-                ui.colored_label(theme::on_window(theme::cursor_series()), RichText::new("Cursor").strong());
+                const MEANS: &str = "The series' values are the mean of the pixels around (the Time series panel's \
+                                     choice); a result map's are the pixel's own";
+                let head = |ui: &mut Ui, color, name: String, suffix: String| {
+                    let l = ui.colored_label(color, RichText::new(format!("{name}{suffix}")).strong());
+                    if !suffix.is_empty() {
+                        l.on_hover_text(MEANS);
+                    }
+                };
+                let cursor = theme::on_window(theme::cursor_series());
+                head(ui, cursor, "Cursor".into(), self.window_of(At::Cursor));
                 for (id, c) in pins {
-                    ui.colored_label(theme::on_window(*c), RichText::new(format!("Pin {id}")).strong());
+                    head(ui, theme::on_window(*c), format!("Pin {id}"), self.window_of(At::Pin(*id)));
                 }
                 ui.end_row();
                 for r in rows {
@@ -506,6 +525,10 @@ impl State {
                         let mut text = RichText::new(&r.name);
                         if !r.detail.is_empty() {
                             text = RichText::new(format!("{} [{}]", r.name, r.detail));
+                        }
+                        // a map's value is the pixel's, not the mean the series beside it are
+                        if matches!(r.src, Src::Result(_)) && self.series.window > 1 {
+                            text = RichText::new(format!("{}, the pixel alone", text.text()));
                         }
                         if ui
                             .selectable_label(focus == Some(r.sel), text)
