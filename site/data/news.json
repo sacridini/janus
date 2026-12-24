@@ -1,5 +1,21 @@
 [
   {
+    "tag": "v1.35.1",
+    "version": "1.35.1",
+    "date": "2026-12-24",
+    "blocks": [
+      {
+        "ul": [
+          "Janus no longer freezes on Windows while it reads remote images (a composite or a download of a STAC catalog, for one: a deadlock with the network library of the installers, 1.35.0's too)",
+          "each tool's window has its progress in its own title bar, collapsed too, so that several runs are seen at once, and the bar at the foot shows the last thing run",
+          "the main buttons (Run, Search, Download, Export...) are coloured",
+          "every tool and dialog is a window of its own, beside the main one or on another screen",
+          "composites, downloads and grid reads stop when cancelled, and Janus closes with work under way"
+        ]
+      }
+    ]
+  },
+  {
     "tag": "v1.35.0",
     "version": "1.35.0",
     "date": "2026-12-24",
