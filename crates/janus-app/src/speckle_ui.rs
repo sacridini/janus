@@ -153,7 +153,10 @@ impl State {
         self.threads_ui(ui, &mut own);
         self.speckle.threads = own;
         ui.add_space(4.0);
-        if ui.add_enabled(!quegan || info.t() >= 2, egui::Button::new("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
+        if ui
+            .add_enabled(!quegan || info.t() >= 2, crate::theme::primary_button("▶ Run").min_size(vec2(110.0, 0.0)))
+            .clicked()
+        {
             self.speckle_run(ui.ctx());
         }
         if !self.speckle.status.is_empty() {
@@ -215,7 +218,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, out) = (status.clone(), cancel.clone(), ctx.clone(), folder.clone());
         let (info2, opts2) = (info.clone(), opts.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("speckle".into())
             .spawn(move || {
                 let t0 = Instant::now();

@@ -101,7 +101,7 @@ pub fn embedding_meta(info: &CubeInfo) -> EmbeddingMeta {
 
 /// A pool of `threads` threads for the views.
 pub fn thread_pool(threads: usize) -> ThreadPool {
-    rayon::ThreadPoolBuilder::new()
+    janus_gdal::thread::pool()
         .num_threads(threads.max(1))
         .thread_name(|i| format!("embeddings-{i}"))
         .build()

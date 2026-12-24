@@ -960,7 +960,7 @@ pub fn sign_planetary(collection: &str, account: &str, container: &str) -> Resul
     sas.push(Sas { collection: collection.into(), account: account.into(), container: container.into(), expiry });
     drop(sas);
     RENEWER.get_or_init(|| {
-        let _ = std::thread::Builder::new().name("stac tokens".into()).spawn(|| {
+        let _ = janus_gdal::thread::Builder::new().name("stac tokens".into()).spawn(|| {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
                 let due: Vec<(String, String, String)> = SAS

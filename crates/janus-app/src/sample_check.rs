@@ -750,7 +750,7 @@ impl State {
             let (info, inputs, sites, classes, cache, out) =
                 (info.clone(), inputs.to_vec(), sites.to_vec(), classes.to_vec(), c.cache.clone(), pending.clone());
             let ctx2 = ctx.clone();
-            let spawned = std::thread::Builder::new().name("sample-check".into()).spawn(move || {
+            let spawned = janus_gdal::thread::Builder::new().name("sample-check".into()).spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     analyse(&info, &inputs, &sites, &classes, min_valid, &cache, key)
                 }))

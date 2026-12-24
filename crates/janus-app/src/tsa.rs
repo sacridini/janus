@@ -706,7 +706,7 @@ impl PixelChart {
         }
         let pending: PixelPending = Arc::new(Mutex::new(None));
         let (out, ctx2) = (pending.clone(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("tsa-pixel".into()).spawn(move || {
+        let spawned = janus_gdal::thread::Builder::new().name("tsa-pixel".into()).spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| Err("the pixel could not be computed".into()));
             *out.lock().unwrap() = Some(r);
@@ -1061,7 +1061,10 @@ impl State {
             self.tsa_blocked(info)
         };
         if ui
-            .add_enabled(blocked.is_none(), egui::Button::new("Run").min_size(egui::vec2(ui.available_width(), 0.0)))
+            .add_enabled(
+                blocked.is_none(),
+                crate::theme::primary_button("Run").min_size(egui::vec2(ui.available_width(), 0.0)),
+            )
             .clicked()
         {
             self.tsa_run(&ui.ctx().clone());

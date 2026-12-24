@@ -730,6 +730,28 @@ pub fn accent() -> Color32 {
     status().accent.color()
 }
 
+/// The fill of a window's main button and of a run's progress: the theme's accent, solid.
+pub fn primary() -> Color32 {
+    let id = current();
+    if is_modern(id) { shade(id).accent.color() } else { accent() }
+}
+
+/// White on `fill` where it reads, else near black.
+pub fn text_on(fill: Color32) -> Color32 {
+    if ratio(C(1.0, 1.0, 1.0, 1.0), C::of(fill)) >= 3.2 { Color32::WHITE } else { Color32::from_rgb(16, 16, 18) }
+}
+
+/// A tool window's title bar (opaque: it is the window's edge over whatever is behind).
+pub fn title_fill() -> Color32 {
+    palette(current()).title_bg_active.over(background()).color()
+}
+
+/// A window's main button (Run, Download, Export...): filled with the accent, told from the others at a glance.
+pub fn primary_button(text: &str) -> egui::Button<'static> {
+    let fill = primary();
+    egui::Button::new(egui::RichText::new(text.to_string()).strong().color(text_on(fill))).fill(fill)
+}
+
 pub fn warning() -> Color32 {
     status().warning.color()
 }
@@ -1241,9 +1263,28 @@ fn modern_dock_style(style: &egui::Style) -> egui_dock::Style {
 mod tests {
     use super::*;
 
+    /// The theme and the face in use are the process's: the tests that change them run one at a time.
+    static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn main_buttons_read_and_stand_out_on_every_theme() {
+        let _one = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let was = current();
+        for id in (0..=MATRIX).chain(MODERN..MODERN + MODERN_NAMES.len()) {
+            CURRENT.store(id, Ordering::Relaxed);
+            let (fill, plain) = (primary(), palette(id).button.over(background()).color());
+            let k = contrast(text_on(fill), fill);
+            assert!(k >= 3.2, "theme {id}: the button's text {k:.2}");
+            let apart: i32 = (0..3).map(|c| (i32::from(fill[c]) - i32::from(plain[c])).abs()).sum();
+            assert!(apart > 60, "theme {id}: {fill:?} too near an ordinary button {plain:?}");
+        }
+        CURRENT.store(was, Ordering::Relaxed);
+    }
+
     /// The default font draws ProggyClean's 7 × 13 px cells, as ImGui does at 13 px.
     #[test]
     fn imgui_font_size() {
+        let _one = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = egui::Context::default();
         // the fonts loaded into this context whatever another test left as the face in use
         FACE.store(-1, Ordering::Relaxed);
@@ -1273,6 +1314,7 @@ mod tests {
     /// the dark theme draws the data colours as they are (theme.cpp's self-test).
     #[test]
     fn legible_themes() {
+        let _one = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         let data = [
             Color32::from_rgb(255, 209, 61),
             Color32::from_rgb(255, 153, 51),

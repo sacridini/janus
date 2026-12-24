@@ -14,7 +14,7 @@ fn main() {
     let bytes = std::fs::read(path).expect("the points");
     let x: Vec<f64> = bytes.as_chunks::<8>().0.iter().map(|b| f64::from_le_bytes(*b)).collect();
     assert_eq!(x.len(), n * p, "n x p values");
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+    let pool = janus_gdal::thread::pool().num_threads(threads).build().unwrap();
     let mut best = f64::INFINITY;
     let mut km = None;
     for _ in 0..runs.max(1) {

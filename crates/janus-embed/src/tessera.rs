@@ -394,7 +394,7 @@ fn read_cells(
     let first_error: Mutex<Option<String>> = Mutex::new(None);
     let next = AtomicUsize::new(0);
     let per_row = sw / iw; // inner chunks across a shard
-    std::thread::scope(|s| {
+    janus_gdal::thread::scope(|s| {
         for _ in 0..16.min(tasks.len()) {
             s.spawn(|| {
                 loop {

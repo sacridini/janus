@@ -32,7 +32,7 @@ fn main() {
             .map(|(x, y)| (x, y, TILE_SIZE.min(info.width - x), TILE_SIZE.min(info.height - y)))
             .collect()
     };
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let pool = janus_gdal::thread::pool().num_threads(4).build().unwrap();
     let old: Vec<f64> = dates
         .iter()
         .take(3)

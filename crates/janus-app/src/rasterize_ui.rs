@@ -111,7 +111,7 @@ impl State {
         });
         ui.weak("Opens as a layer; a Zeit tool can then run only where it is not 0 (Only where..., under its scope).");
         ui.add_space(4.0);
-        if ui.add(egui::Button::new("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
+        if ui.add(crate::theme::primary_button("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
             self.rasterize_run(ui.ctx());
         }
         if !self.raster.status.is_empty() {
@@ -180,7 +180,7 @@ impl State {
         }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c) = (status.clone(), cancel.clone(), ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("rasterize".into())
             .spawn(move || {
                 let t0 = Instant::now();

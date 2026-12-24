@@ -468,7 +468,7 @@ fn read_cells(
         }
     }
     let next = AtomicUsize::new(0);
-    std::thread::scope(|sc| {
+    janus_gdal::thread::scope(|sc| {
         for _ in 0..16.min(tasks.len()) {
             sc.spawn(|| {
                 let mut open: Option<(usize, Dataset)> = None;

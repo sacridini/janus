@@ -108,7 +108,7 @@ impl State {
         if !self.inbox.started {
             self.inbox.started = true;
             let c = ctx.clone();
-            let _ = std::thread::Builder::new().name("inbox".into()).spawn(move || watch(c));
+            let _ = janus_gdal::thread::Builder::new().name("inbox".into()).spawn(move || watch(c));
         }
         if self.inbox.checked.is_none_or(|t| t.elapsed() >= Duration::from_millis(400)) {
             self.inbox.checked = Some(Instant::now());

@@ -107,7 +107,7 @@ impl WebMap {
     fn retire(&mut self) {
         if let Some(mut b) = self.b.take() {
             b.release_gpu();
-            std::thread::spawn(move || drop(b));
+            janus_gdal::thread::spawn(move || drop(b));
         }
     }
 
@@ -375,7 +375,7 @@ impl State {
         let (url, service) = (u.url.trim().to_string(), u.service);
         let (tx, rx) = channel();
         let c = ctx.clone();
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("ogc-capabilities".into())
             .spawn(move || {
                 let _ = tx.send(ogc::capabilities(&url, service));
@@ -444,7 +444,7 @@ impl State {
         let result = Arc::new(Mutex::new(None));
         let (st, cn, c, res, r2, lp) =
             (status.clone(), cancel.clone(), ctx.clone(), result.clone(), req.clone(), log.path.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("ogc-features".into())
             .spawn(move || {
                 let log = JobLog { path: lp, t0: Instant::now() };
@@ -627,7 +627,7 @@ impl State {
         let (tx, rx) = channel();
         for (k, (_, spec)) in maps.iter().enumerate() {
             let (tx, spec, c) = (tx.clone(), spec.clone(), ctx.clone());
-            std::thread::Builder::new()
+            janus_gdal::thread::Builder::new()
                 .name("ogc-info".into())
                 .spawn(move || {
                     let _ = tx.send((k, ogc::feature_info(&spec, at.0, at.1, metres)));
@@ -1009,7 +1009,7 @@ impl State {
                     let (tx, rx) = channel();
                     let (url, name, c) = (caps.url.clone(), caps.layers[k].name.clone(), ctx.clone());
                     let raw = caps.raw_caps();
-                    std::thread::Builder::new()
+                    janus_gdal::thread::Builder::new()
                         .name("ogc-fields".into())
                         .spawn(move || {
                             let _ = tx.send(ogc::layer_fields_with(service, &url, &name, raw));

@@ -216,7 +216,7 @@ fn read_series(
     if info.network_sources && n > 1 {
         let next = AtomicUsize::new(0);
         let (tx, rx) = channel();
-        std::thread::scope(|sc| {
+        janus_gdal::thread::scope(|sc| {
             for _ in 0..n.min(NETWORK_THREADS) {
                 let (tx, next, grid) = (tx.clone(), &next, &grid);
                 sc.spawn(move || {
@@ -384,7 +384,7 @@ impl State {
             let (tx, rx) = channel();
             let (rtx, rrx) = channel();
             let (latest, c) = (r.latest.clone(), ctx.clone());
-            std::thread::Builder::new().name("radar".into()).spawn(move || worker(rx, rtx, latest, c)).ok();
+            janus_gdal::thread::Builder::new().name("radar".into()).spawn(move || worker(rx, rtx, latest, c)).ok();
             (r.tx, r.rx) = (Some(tx), Some(rrx));
         }
         if let Some(tx) = &r.tx {

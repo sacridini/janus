@@ -749,7 +749,7 @@ mod tests {
         assert_eq!(back, f.forest);
         assert!(Forest::from_bytes(&f.forest.to_bytes()[..100]).is_err());
         // the same forest whatever the threads
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool = janus_gdal::thread::pool().num_threads(1).build().unwrap();
         let one = pool.install(|| train(&x, &y, 3, &h, &tr, &va, 7, &mut |_| {}, &AtomicBool::new(false)).unwrap());
         assert_eq!(one.forest, f.forest);
         assert!(f.permutation.is_empty() && f.summary(&h, 0.25, 7, &[]).get("permutation_importance").is_none());
@@ -771,7 +771,7 @@ mod tests {
         assert!(d[0].max(d[2]) > 0.1 && d[1].abs() < 0.02 && d[3].abs() < 0.02, "{d:?}");
         assert!(f.summary(&h, 0.0, 7, &[])["permutation_importance"].as_array().is_some_and(|a| a.len() == 4));
         // the same drops whatever the threads
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool = janus_gdal::thread::pool().num_threads(1).build().unwrap();
         let one = pool.install(|| train(&x, &y, 3, &h, &all, &[], 7, &mut |_| {}, &AtomicBool::new(false)).unwrap());
         assert_eq!(one.permutation, f.permutation);
         // a tree's drops by hand: its out-of-bag samples, value 0 shuffled

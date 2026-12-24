@@ -222,7 +222,7 @@ pub fn speckle(
             let next = AtomicUsize::new(0);
             let chunks: Vec<std::sync::Mutex<&mut [f32]>> =
                 values.chunks_mut(bands * m).map(std::sync::Mutex::new).collect();
-            std::thread::scope(|s| {
+            janus_gdal::thread::scope(|s| {
                 for _ in 0..threads.min(t_n) {
                     s.spawn(|| {
                         loop {
@@ -250,7 +250,7 @@ pub fn speckle(
             let next = AtomicUsize::new(0);
             let chunks: Vec<std::sync::Mutex<&mut [f32]>> = out.chunks_mut(n).map(std::sync::Mutex::new).collect();
             let values = &values;
-            std::thread::scope(|s| {
+            janus_gdal::thread::scope(|s| {
                 for _ in 0..threads.min(planes) {
                     s.spawn(|| {
                         let mut var = vec![0f32; n];
@@ -281,7 +281,7 @@ pub fn speckle(
             let next = AtomicUsize::new(0);
             let out_ptr = SendPtr(out.as_mut_ptr());
             let values = &values;
-            std::thread::scope(|s| {
+            janus_gdal::thread::scope(|s| {
                 for _ in 0..threads {
                     s.spawn(|| {
                         let out_ptr = &out_ptr;

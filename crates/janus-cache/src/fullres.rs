@@ -217,7 +217,7 @@ impl Prefetcher {
             then: Mutex::new((None, false)),
         });
         let (q, path) = (p.clone(), path.to_string());
-        std::thread::Builder::new().name("fullres prefetch".into()).spawn(move || q.run(&path)).expect("thread");
+        janus_gdal::thread::Builder::new().name("fullres prefetch".into()).spawn(move || q.run(&path)).expect("thread");
         p
     }
 
@@ -940,7 +940,7 @@ impl FullResCache {
                 }
             }
         };
-        std::thread::scope(|s| {
+        janus_gdal::thread::scope(|s| {
             for _ in 1..threads {
                 s.spawn(work);
             }

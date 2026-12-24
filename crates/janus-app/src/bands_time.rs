@@ -371,7 +371,7 @@ impl State {
             let (tx, rx) = channel();
             let (rtx, rrx) = channel();
             let c = ctx.clone();
-            std::thread::Builder::new().name("bands".into()).spawn(move || worker(rx, rtx, c)).ok();
+            janus_gdal::thread::Builder::new().name("bands".into()).spawn(move || worker(rx, rtx, c)).ok();
             (b.tx, b.rx) = (Some(tx), Some(rrx));
         }
         if let Some(tx) = &b.tx {

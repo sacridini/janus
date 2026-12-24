@@ -977,6 +977,8 @@ impl Gpu {
         }
         let device = self.device.clone();
         let (w, h) = (c.w as usize, c.h as usize);
+        // (never uses GDAL: no need of janus_gdal::thread)
+        #[allow(clippy::disallowed_methods)]
         std::thread::Builder::new()
             .name("statistics".into())
             .spawn(move || {

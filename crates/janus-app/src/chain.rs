@@ -216,7 +216,7 @@ pub(crate) fn spawn_job(
     }));
     let cancel = Arc::new(AtomicBool::new(false));
     let (st, cn, ctx) = (status.clone(), cancel.clone(), ctx.clone());
-    std::thread::Builder::new()
+    janus_gdal::thread::Builder::new()
         .name(thread.into())
         .spawn(move || {
             let t0 = Instant::now();

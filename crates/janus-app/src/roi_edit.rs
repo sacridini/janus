@@ -493,8 +493,9 @@ impl State {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                go =
-                    ui.add_enabled(folder_ok && ext_ok, egui::Button::new("Save").min_size(vec2(120.0, 0.0))).clicked();
+                go = ui
+                    .add_enabled(folder_ok && ext_ok, crate::theme::primary_button("Save").min_size(vec2(120.0, 0.0)))
+                    .clicked();
                 cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 0.0))).clicked()
                     || ui.input(|i| i.key_pressed(egui::Key::Escape));
             });

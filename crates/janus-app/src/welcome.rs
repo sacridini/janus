@@ -631,7 +631,7 @@ impl State {
         *self.welcome.manifest.lock().unwrap() = ManifestState::Loading;
         let (state, ctx) = (self.welcome.manifest.clone(), ctx.clone());
         let (source, dir) = (manifest_source(), samples_dir());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("samples list".into())
             .spawn(move || {
                 let r = load_manifest(&source, &dir);
@@ -666,7 +666,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, s, d) = (status.clone(), cancel.clone(), ctx.clone(), sample.clone(), dir.clone());
         let log_path = log.path.to_string_lossy().into_owned();
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("sample download".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -929,7 +929,9 @@ impl State {
                 });
             }
             _ => {
-                let r = ui.button("Download and open").on_hover_text(format!("Into {}", root.join(&s.id).display()));
+                let r = ui
+                    .add(crate::theme::primary_button("Download and open"))
+                    .on_hover_text(format!("Into {}", root.join(&s.id).display()));
                 if clicked(&r, &format!("download:{}", s.id)) {
                     *act = Some(Act::Download(s.clone()));
                 }

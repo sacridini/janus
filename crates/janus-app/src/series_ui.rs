@@ -93,7 +93,7 @@ impl State {
         self.build.plan = None;
         let out: Planning = Arc::new(Mutex::new(None));
         let o = out.clone();
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("build plan".into())
             .spawn(move || {
                 *o.lock().unwrap() = Some(plan(&files));
@@ -255,7 +255,7 @@ impl State {
         let status = running();
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, out) = (status.clone(), cancel.clone(), ctx.clone(), folder.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("build series".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -359,7 +359,7 @@ impl State {
         ui.weak("Reprojected or clipped by polygons: Tools > Data preparation > Reproject, resample, clip first.");
         ui.checkbox(&mut sv.dont_open, "Don't open it when saved");
         ui.add_space(4.0);
-        if ui.add(egui::Button::new("Save as...").min_size(vec2(110.0, 0.0))).clicked() {
+        if ui.add(crate::theme::primary_button("Save as...").min_size(vec2(110.0, 0.0))).clicked() {
             let ext = sv.ext();
             let file = format!("{}.{ext}", janus_cube::stac_vrt::sanitize(&layer));
             if let Some(p) = rfd::FileDialog::new().add_filter(ext, &[ext]).set_file_name(file).save_file() {
@@ -416,7 +416,7 @@ impl State {
         let status = running();
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, o) = (status.clone(), cancel.clone(), ctx.clone(), out.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("save series".into())
             .spawn(move || {
                 let t0 = Instant::now();

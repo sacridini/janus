@@ -420,7 +420,7 @@ fn http_get_with(url: &str, timeout: u32, connect: u32, retries: u32) -> Result<
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let out: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::new());
-    std::thread::scope(|s| {
+    janus_gdal::thread::scope(|s| {
         for _ in 0..CONNECTIONS.min(items.len()) {
             s.spawn(|| {
                 loop {

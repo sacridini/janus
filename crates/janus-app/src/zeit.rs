@@ -99,7 +99,7 @@ pub struct Preview {
 /// A preview's folder removed on a thread: a run being cancelled may still write for a moment, so it is tried again
 /// for ten seconds.
 pub(crate) fn remove_dir_soon(dir: String) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+    janus_gdal::thread::spawn(move || {
         for _ in 0..50 {
             if std::fs::remove_dir_all(&dir).is_ok() || !std::path::Path::new(&dir).exists() {
                 return;
@@ -635,7 +635,7 @@ impl ZeitUi {
             let (tx, rx) = channel();
             let (rtx, rrx) = channel();
             let c = ctx.clone();
-            std::thread::Builder::new().name("zeit-fits".into()).spawn(move || worker(rx, rtx, c)).ok();
+            janus_gdal::thread::Builder::new().name("zeit-fits".into()).spawn(move || worker(rx, rtx, c)).ok();
             self.tx = Some(tx);
             self.rx = Some(rrx);
         }
@@ -2144,7 +2144,10 @@ impl State {
             ui.weak("On the grid of the first map checked; the results go under its series.");
             self.output_folder_ui(ui);
             if ui
-                .add_enabled(maps >= 2, egui::Button::new("Run").min_size(egui::vec2(ui.available_width(), 0.0)))
+                .add_enabled(
+                    maps >= 2,
+                    crate::theme::primary_button("Run").min_size(egui::vec2(ui.available_width(), 0.0)),
+                )
                 .clicked()
             {
                 self.run_tool(tool, &ui.ctx().clone());
@@ -2214,7 +2217,10 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
         let threads = self.threads_ui(ui, &mut own);
         self.zeit.tools.entry(tool.id.clone()).or_default().threads = own;
         if ui
-            .add_enabled(!unavailable, egui::Button::new("Run").min_size(egui::vec2(ui.available_width(), 0.0)))
+            .add_enabled(
+                !unavailable,
+                crate::theme::primary_button("Run").min_size(egui::vec2(ui.available_width(), 0.0)),
+            )
             .clicked()
         {
             self.run_tool(tool, &ui.ctx().clone());
@@ -2239,7 +2245,10 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
         let mut own = self.zeit.tools.get(&tool.id).and_then(|u| u.threads);
         let threads = self.threads_ui(ui, &mut own);
         self.zeit.tools.entry(tool.id.clone()).or_default().threads = own;
-        if ui.add_enabled(ready, egui::Button::new("Run").min_size(egui::vec2(ui.available_width(), 0.0))).clicked() {
+        if ui
+            .add_enabled(ready, crate::theme::primary_button("Run").min_size(egui::vec2(ui.available_width(), 0.0)))
+            .clicked()
+        {
             self.run_tool(tool, &ui.ctx().clone());
         }
         if ready {
@@ -2618,7 +2627,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (st, cn) = (status.clone(), cancel.clone());
         let ctx = ctx.clone();
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("zeit-job".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -2895,7 +2904,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
                 let loaded = self.zeit.loaded.clone();
                 self.zeit.pending_loads += 1;
                 let c = ctx.clone();
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     let r = load_result(&layer.path, 4096).map(|(data, tw, th)| {
                         (layer.data, layer.tw, layer.th) = (data, tw, th);
                         layer.auto_range();
@@ -2953,7 +2962,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
         let loaded = self.zeit.loaded.clone();
         self.zeit.pending_loads += 1;
         let c = ctx.clone();
-        std::thread::spawn(move || {
+        janus_gdal::thread::spawn(move || {
             let r = load_result(&layer.path, 4096).map(|(data, tw, th)| {
                 (layer.data, layer.tw, layer.th) = (data, tw, th);
                 if auto {
@@ -2974,7 +2983,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
             if r.visible && !r.upgrading && (r.tw < r.w || r.th < r.h) && r.w.max(r.h) <= max && !r.data.is_empty() {
                 r.upgrading = true;
                 let (path, done, c) = (r.path.clone(), self.zeit.upgraded.clone(), ctx.clone());
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     if let Ok((data, tw, th)) = load_result(&path, max) {
                         done.lock().unwrap().push((path, data, tw, th));
                         c.request_repaint();
@@ -3365,7 +3374,7 @@ impl State {
             Ok((spec, ..)) => {
                 let (tx, rx) = channel();
                 let c = ctx.clone();
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     let _ = tx.send(janus_zeit::job::estimate(&spec));
                     c.request_repaint();
                 });

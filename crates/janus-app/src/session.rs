@@ -37,7 +37,7 @@ impl Opening {
     pub fn start_with(inputs: Vec<String>, add: bool, sel: janus_cube::BandSelection, ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
         let (i, ctx) = (inputs.clone(), ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("open".into())
             .spawn(move || {
                 let _ = tx.send(crate::open::open(i, &sel));

@@ -207,7 +207,7 @@ impl State {
             o.md_vars.clear();
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = ctx.clone();
-            std::thread::spawn(move || {
+            janus_gdal::thread::spawn(move || {
                 let _ = tx.send(janus_cube::multidim::list_variables(&container));
                 ctx.request_repaint();
             });

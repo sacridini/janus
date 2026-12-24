@@ -907,5 +907,5 @@ impl State {
 /// Drops what a closed layer held on a thread of its own: a series' readers finish the read under way first (the
 /// overview of a reduction over 41 dates of 7318 × 7329 in strips held the interface for minutes when closed).
 pub(crate) fn drop_later<T: Send + 'static>(x: T) {
-    let _ = std::thread::Builder::new().name("closing".into()).spawn(move || drop(x));
+    let _ = janus_gdal::thread::Builder::new().name("closing".into()).spawn(move || drop(x));
 }

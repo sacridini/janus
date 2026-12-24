@@ -213,7 +213,7 @@ impl Server {
         let done_sets = AtomicUsize::new(0);
         let stop = c.stop.clone();
         let t_run = Instant::now();
-        let res = std::thread::scope(|s| {
+        let res = janus_gdal::thread::scope(|s| {
             let worker = s.spawn(|| tune::run(&cfg, &prep.ctx, &prep.points, &stop, &done_sets));
             while !worker.is_finished() {
                 let d = done_sets.load(Ordering::Relaxed);

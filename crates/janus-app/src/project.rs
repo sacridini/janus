@@ -1143,7 +1143,7 @@ impl State {
             .show(ctx, |ui| {
                 ui.label(format!("{name} has changes not saved."));
                 ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                    if ui.add(crate::theme::primary_button("Save")).clicked() {
                         choice = Some(0);
                     }
                     if ui.button("Discard").clicked() {

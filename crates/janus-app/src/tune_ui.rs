@@ -621,7 +621,7 @@ pub(crate) fn read_points(w: Wanted) -> Result<Prepared, String> {
         return Err("none of the points falls on the series".into());
     }
     // the series, in parallel (a reader for each thread)
-    let pool = rayon::ThreadPoolBuilder::new()
+    let pool = janus_gdal::thread::pool()
         .num_threads(w.threads.max(1))
         .build()
         .map_err(|e| format!("cannot start the threads: {e}"))?;
@@ -952,7 +952,7 @@ impl State {
         };
         let out: Slot<Prepared> = Arc::new(Mutex::new(None));
         let (o, c) = (out.clone(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("tune-read".into()).spawn(move || {
+        let spawned = janus_gdal::thread::Builder::new().name("tune-read".into()).spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_points(wanted)))
                 .unwrap_or_else(|_| Err("the points could not be read".into()));
             *o.lock().unwrap() = Some(r);
@@ -1022,7 +1022,7 @@ impl State {
         let (pts, pctx, prep2) = (prep.points.clone(), prep.ctx.clone(), prep.clone());
         let (st, o, pr, cn, c, cfg2) =
             (status.clone(), out.clone(), progress.clone(), cancel.clone(), ctx.clone(), cfg.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("tune".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -1482,7 +1482,7 @@ impl State {
         }
         ui.horizontal_wrapped(|ui| {
             let ready = estimate.is_some() && problem.is_none() && t.running.is_none() && t.rows.iter().any(|r| r.on);
-            if ui.add_enabled(ready, egui::Button::new("Run")).clicked() {
+            if ui.add_enabled(ready, crate::theme::primary_button("Run")).clicked() {
                 self.tune_start_run(t, tool, ctx);
             }
             if let Some((s, threads)) = estimate {

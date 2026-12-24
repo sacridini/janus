@@ -1100,7 +1100,7 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
         let mut pre: Vec<Option<Dataset>> = (0..files.len()).map(|_| None).collect();
         if info.remote && files.len() > 1 {
             for chunk in (0..files.len()).collect::<Vec<_>>().chunks(16) {
-                let opened: Vec<(usize, Result<Dataset, String>)> = std::thread::scope(|s| {
+                let opened: Vec<(usize, Result<Dataset, String>)> = janus_gdal::thread::scope(|s| {
                     let hs: Vec<_> = chunk
                         .iter()
                         .map(|&i| {

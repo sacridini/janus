@@ -697,7 +697,7 @@ impl State {
         );
         let (tx, rx) = channel();
         let (info, c) = (info.clone(), ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("ml-folds".into())
             .spawn(move || {
                 let notes = Mutex::new(vec![]);

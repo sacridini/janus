@@ -638,7 +638,7 @@ pub fn zonal_maps(
             };
         }
     };
-    std::thread::scope(|sc| {
+    janus_gdal::thread::scope(|sc| {
         for _ in 0..opts.threads.clamp(1, blocks.max(1)) {
             sc.spawn(|| {
                 let mut open: HashMap<usize, Dataset> = HashMap::new();

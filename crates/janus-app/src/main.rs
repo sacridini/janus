@@ -116,6 +116,7 @@ mod stac;
 mod status;
 mod style;
 mod theme;
+mod title_bar;
 mod topocorr_ui;
 mod tour;
 mod trajectory;

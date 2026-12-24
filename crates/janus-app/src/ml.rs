@@ -854,7 +854,7 @@ impl State {
         if ui
             .add_enabled(
                 can_train && !training,
-                egui::Button::new("Train").min_size(egui::vec2(ui.available_width(), 0.0)),
+                crate::theme::primary_button("Train").min_size(egui::vec2(ui.available_width(), 0.0)),
             )
             .clicked()
         {
@@ -1501,7 +1501,7 @@ impl State {
         });
         self.zeit.show_tasks = true;
         let (info, c) = (info.clone(), ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("ml-train".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -1952,7 +1952,7 @@ impl State {
             aoa: (self.ml.aoa || only) && header.applicability.is_some(),
             lpd: (self.ml.aoa || only) && self.ml.lpd,
         };
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("ml-apply".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -2778,7 +2778,7 @@ impl State {
         });
         self.zeit.show_tasks = true;
         let (gpu, c) = (self.ml.gpu, ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("presto".into())
             .spawn(move || {
                 let t0 = Instant::now();

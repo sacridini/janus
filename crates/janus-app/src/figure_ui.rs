@@ -318,7 +318,7 @@ impl State {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                save = ui.add_enabled(can, egui::Button::new("Save").min_size(egui::vec2(100.0, 0.0))).clicked()
+                save = ui.add_enabled(can, crate::theme::primary_button("Save").min_size(egui::vec2(100.0, 0.0))).clicked()
                     || (enter && can);
                 copy = ui
                     .add_enabled(

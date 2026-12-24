@@ -149,7 +149,7 @@ impl MethodCheck {
             let run = job();
             let pending: Pending = Arc::new(Mutex::new(None));
             let (out, ctx2) = (pending.clone(), ctx.clone());
-            let spawned = std::thread::Builder::new().name("method-check".into()).spawn(move || {
+            let spawned = janus_gdal::thread::Builder::new().name("method-check".into()).spawn(move || {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
                     .unwrap_or_else(|_| Err("the estimate failed".into()));
                 *out.lock().unwrap() = Some(r);
@@ -711,7 +711,7 @@ impl State {
                 ui.label(format!("{}. {c}", k + 1));
             }
         }
-        if ui.button("Run it (Apply)").clicked() {
+        if ui.add(crate::theme::primary_button("Run it (Apply)")).clicked() {
             self.ml.tab = 2;
         }
     }

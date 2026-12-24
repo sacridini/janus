@@ -25,7 +25,7 @@ impl EmbeddingEngine {
     pub fn new(threads: usize, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let s = shared.clone();
-        let thread = std::thread::Builder::new()
+        let thread = janus_gdal::thread::Builder::new()
             .name("embedding engine".into())
             .spawn(move || {
                 let pool = crate::thread_pool(threads);

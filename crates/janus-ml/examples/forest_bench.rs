@@ -42,7 +42,7 @@ fn main() {
     let h = ForestHyper { trees, ..Default::default() };
     let runs = if n * trees > 5_000_000 { 1 } else { 3 };
     for threads in [1, 4] {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let pool = janus_gdal::thread::pool().num_threads(threads).build().unwrap();
         for seed in 0..seeds {
             let mut f = None;
             let t_fit = pool.install(|| {
@@ -68,7 +68,7 @@ fn main() {
     }
     let hp = ForestHyper { permutation: true, ..h.clone() };
     for threads in [1, 4] {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let pool = janus_gdal::thread::pool().num_threads(threads).build().unwrap();
         let t = Instant::now();
         let f = pool.install(|| train(&x, &ytr, k, &hp, &all, &[], 0, &mut |_| {}, &AtomicBool::new(false)).unwrap());
         let ms = t.elapsed().as_secs_f64() * 1000.0;

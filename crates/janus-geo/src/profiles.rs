@@ -261,7 +261,7 @@ pub fn profiles(
         .collect();
     (out.pixels, out.windows) = (pix.len(), windows.len());
     // each date read on a thread of its own
-    let pool = rayon::ThreadPoolBuilder::new()
+    let pool = janus_gdal::thread::pool()
         .num_threads(opts.threads.max(1))
         .thread_name(|i| format!("profiles-{i}"))
         .build()

@@ -286,7 +286,7 @@ impl State {
             }
             let (tx, rx) = channel();
             let c = ctx.clone();
-            std::thread::spawn(move || {
+            janus_gdal::thread::spawn(move || {
                 // the geometries alone: the fields' values are read when asked (attributes.rs)
                 let read = load_vector_geometry(&path, MAX_VERTICES);
                 give_back();
@@ -367,7 +367,7 @@ impl State {
             let (tx, rx) = channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let (data, stop, c) = (v.data.clone(), cancel.clone(), ctx.clone());
-            std::thread::Builder::new()
+            janus_gdal::thread::Builder::new()
                 .name("vector-place".into())
                 .spawn(move || {
                     let placed = place(&data, info.as_deref(), &stop);
@@ -974,7 +974,10 @@ impl State {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 go = ui
-                    .add_enabled(folder_ok && !deferred, egui::Button::new("Extract").min_size(vec2(120.0, 0.0)))
+                    .add_enabled(
+                        folder_ok && !deferred,
+                        crate::theme::primary_button("Extract").min_size(vec2(120.0, 0.0)),
+                    )
                     .clicked();
                 cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 0.0))).clicked()
                     || ui.input(|i| i.key_pressed(egui::Key::Escape));

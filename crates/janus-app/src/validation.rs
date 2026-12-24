@@ -154,7 +154,7 @@ impl<T: Send + 'static> Job<T> {
     pub fn start(f: impl FnOnce() -> T + Send + 'static, ctx: &egui::Context) -> Job<T> {
         let (tx, rx) = channel();
         let c = ctx.clone();
-        std::thread::spawn(move || {
+        janus_gdal::thread::spawn(move || {
             let _ = tx.send(f());
             c.request_repaint();
         });

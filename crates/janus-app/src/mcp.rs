@@ -69,7 +69,7 @@ struct Server {
 /// Serves until the input ends; the exit code.
 pub fn serve(threads: usize) -> i32 {
     let threads = threads.max(1);
-    let _ = rayon::ThreadPoolBuilder::new().num_threads(threads).build_global();
+    let _ = janus_gdal::thread::pool().num_threads(threads).build_global();
     janus_cube::calc::eval::set_threads(threads.min(8));
     let server = Arc::new(Server { threads, ..Default::default() });
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
@@ -103,7 +103,7 @@ pub fn serve(threads: usize) -> i32 {
                 let key = m["id"].to_string();
                 let stop = Arc::new(AtomicBool::new(false));
                 calls.lock().unwrap().insert(key.clone(), stop.clone());
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     let token = m["params"]["_meta"]["progressToken"].clone();
                     let ctx = Call { out: out.clone(), token, sent: Mutex::new((0, Instant::now())), stop };
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.call(&m["params"], &ctx)))

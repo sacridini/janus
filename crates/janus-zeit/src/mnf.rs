@@ -165,7 +165,7 @@ fn gather(
             }
             data.push((ti, r0, rows, x, (halo == 1).then_some(hl)));
         }
-        let parts: Vec<MnfStats> = std::thread::scope(|s| {
+        let parts: Vec<MnfStats> = janus_gdal::thread::scope(|s| {
             let running: Vec<_> = data
                 .iter()
                 .map(|(ti, r0, rows, x, hl)| {

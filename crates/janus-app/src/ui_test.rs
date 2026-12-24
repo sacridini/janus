@@ -1113,6 +1113,7 @@ impl State {
             407..=409 => return self.test_omnibus(st, t0, ctx),
             410..=412 | 420 => return self.test_menus(st, t0, ctx),
             413..=419 => return self.test_detach_geom(st, t0, ctx),
+            430..=433 => return self.test_title_bar(st, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),

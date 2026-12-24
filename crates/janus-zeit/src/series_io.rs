@@ -536,7 +536,7 @@ pub fn save_series(
         let next = AtomicUsize::new(0);
         let chunks: Vec<std::sync::Mutex<&mut [f32]>> =
             values.chunks_mut(bands * n).map(std::sync::Mutex::new).collect();
-        std::thread::scope(|s| {
+        janus_gdal::thread::scope(|s| {
             for _ in 0..threads.min(t_n) {
                 s.spawn(|| {
                     loop {

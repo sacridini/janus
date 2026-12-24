@@ -282,7 +282,7 @@ impl State {
             cancel: AtomicBool::new(false),
         });
         let (j, ctx) = (job.clone(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("trend-test".into()).spawn(move || {
+        let spawned = janus_gdal::thread::Builder::new().name("trend-test".into()).spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(req, &j, &ctx)))
                 .unwrap_or_else(|_| Err("the test failed (a panic: see the log)".into()));
             *j.done.lock().unwrap() = Some(r);
@@ -422,7 +422,7 @@ impl State {
                 }
             } else {
                 start = ui
-                    .button("Run the test")
+                    .add(crate::theme::primary_button("Run the test"))
                     .on_hover_text(
                         "PARTS (Ives et al. 2021): each pixel's AR(1) trend, the spatial correlation of the pixels, \
                          then a GLS of the trends in random partitions of the pixels, combined into tests that \

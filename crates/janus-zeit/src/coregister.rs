@@ -1200,7 +1200,7 @@ pub(crate) fn run(
                 }
             }
         } else if !read.is_empty() {
-            let joined: Vec<Result<(Outcome, bool), String>> = std::thread::scope(|s| {
+            let joined: Vec<Result<(Outcome, bool), String>> = janus_gdal::thread::scope(|s| {
                 let running: Vec<_> = read
                     .iter()
                     .map(|(_, img, _)| {

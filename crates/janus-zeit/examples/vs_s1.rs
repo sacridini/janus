@@ -79,7 +79,7 @@ fn main() {
         let mut v = vec![f32::NAN; t_n * per];
         let next = std::sync::atomic::AtomicUsize::new(0);
         let chunks: Vec<std::sync::Mutex<&mut [f32]>> = v.chunks_mut(per).map(std::sync::Mutex::new).collect();
-        std::thread::scope(|s| {
+        janus_gdal::thread::scope(|s| {
             for _ in 0..threads.min(t_n) {
                 s.spawn(|| {
                     loop {

@@ -1,0 +1,8 @@
+# Threads are made by janus_gdal::thread: they free what GDAL keeps for them before they end (its docs say why: on
+# Windows the whole process could hang)
+disallowed-methods = [
+    { path = "std::thread::spawn", replacement = "janus_gdal::thread::spawn" },
+    { path = "std::thread::scope", replacement = "janus_gdal::thread::scope" },
+    { path = "std::thread::Builder::spawn", replacement = "janus_gdal::thread::Builder::spawn" },
+    { path = "rayon::ThreadPoolBuilder::new", replacement = "janus_gdal::thread::pool" },
+]

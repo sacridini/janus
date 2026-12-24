@@ -58,7 +58,7 @@ impl OneReader {
     fn start(data: Arc<VectorData>) -> OneReader {
         let (tx, asks) = channel::<(usize, i64)>();
         let (back, rx) = channel();
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("vector-attributes".into())
             .spawn(move || {
                 let mut reader = FeatureReader::open(&data);
@@ -169,7 +169,7 @@ impl VectorLayer {
         let (tx, rx) = channel();
         let (done, cancel) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         let (data, d, c) = (self.data.clone(), done.clone(), cancel.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("vector-table".into())
             .spawn(move || {
                 let _ = tx.send(read_attributes(&data, &d, &c));

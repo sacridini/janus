@@ -377,7 +377,7 @@ fn a_reduction_computed_by_chunks() {
     let want: Vec<Vec<f32>> =
         lazy.files.iter().map(|f| janus_cube::calc::vrt::with_block_reads(true, || read(f).0)).collect();
     let rinfo = Arc::new(open_cube(&done.files, &BandSelection::default()).unwrap());
-    std::thread::scope(|sc| {
+    janus_gdal::thread::scope(|sc| {
         for k in 0..4 {
             let (rinfo, want) = (&rinfo, &want);
             sc.spawn(move || {

@@ -101,7 +101,7 @@ pub(crate) fn pool() -> Arc<rayon::ThreadPool> {
         return pool.clone();
     }
     let pool = Arc::new(
-        rayon::ThreadPoolBuilder::new()
+        janus_gdal::thread::pool()
             .num_threads(n)
             .thread_name(|i| format!("calculator reader {i}"))
             .build()
@@ -489,6 +489,7 @@ pub fn close_files_under(dir: &std::path::Path) {
 
 /// `f` over this thread's dataset of a source's file (opened as GDAL's VRT opens it: no GDAL_FORCE_CACHING).
 fn with_source<R>(s: &Src, f: impl FnOnce(&Dataset) -> Result<R, Miss>) -> Result<R, Miss> {
+    crate::reader::close_at_thread_end();
     HANDLES.with_borrow_mut(|h| {
         h.clock += 1;
         let now = h.clock;

@@ -40,6 +40,10 @@ impl ExportJob {
         self.outcome.lock().unwrap().state
     }
 
+    pub fn started(&self) -> Instant {
+        self.started
+    }
+
     pub fn error(&self) -> String {
         self.outcome.lock().unwrap().error.clone()
     }
@@ -90,7 +94,7 @@ pub fn start_export_job(
         ctx: ctx.clone(),
     });
     let j = job.clone();
-    let handle = std::thread::Builder::new()
+    let handle = janus_gdal::thread::Builder::new()
         .name("export".into())
         .spawn(move || {
             let r = work(&j);

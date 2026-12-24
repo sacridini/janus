@@ -350,7 +350,7 @@ impl Session {
                     // dates, 4.6 s a date one at a time)
                     let (next, gone) = (AtomicUsize::new(0), AtomicBool::new(false));
                     let read: Vec<AtomicU32> = todo.iter().map(|_| AtomicU32::new(f32::NAN.to_bits())).collect();
-                    std::thread::scope(|sc| {
+                    janus_gdal::thread::scope(|sc| {
                         for _ in 0..todo.len().min(12) {
                             sc.spawn(|| {
                                 loop {
@@ -551,7 +551,7 @@ fn window_series(
     if info.network_sources && todo.len() > 1 {
         let (next, gone) = (AtomicUsize::new(0), AtomicBool::new(false));
         let read: Vec<AtomicU32> = todo.iter().map(|_| AtomicU32::new(f32::NAN.to_bits())).collect();
-        std::thread::scope(|sc| {
+        janus_gdal::thread::scope(|sc| {
             for _ in 0..todo.len().min(12) {
                 sc.spawn(|| {
                     let mut buf = vec![f32::NAN; n];
@@ -683,7 +683,7 @@ fn roi_group_work(roi: &RoiData, info: &Arc<CubeInfo>, grp: &RoiGroup, sampling:
                     }
                 }
             };
-            std::thread::scope(|sc| {
+            janus_gdal::thread::scope(|sc| {
                 for _ in 1..grp.threads.min(grp.dates.len()) {
                     sc.spawn(stats);
                 }

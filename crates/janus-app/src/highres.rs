@@ -1100,7 +1100,7 @@ impl HighRes {
                 let busy = self.dl.is_some();
                 let can = !busy && !self.offline && self.total_points > 0;
                 if ui
-                    .add_enabled(can, egui::Button::new("Download all points"))
+                    .add_enabled(can, crate::theme::primary_button("Download all points"))
                     .on_hover_text(
                         "Fetches, in the background and one point at a time, the listing and the tiles of the cards \
                          (one image a year, in the months chosen) of every point of the layer being interpreted, so \

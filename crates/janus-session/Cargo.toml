@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+janus-gdal = { path = "../janus-gdal" }
 janus-cache = { path = "../janus-cache" }
 janus-cube = { path = "../janus-cube" }
 

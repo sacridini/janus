@@ -149,14 +149,14 @@ impl MockServer {
         let stop = Arc::new(AtomicBool::new(false));
         let ctx = Arc::new(Ctx { features: data.features(), data: data.clone(), port, log: log.clone() });
         let st = stop.clone();
-        std::thread::Builder::new().name("ogc-mock".into()).spawn(move || {
+        janus_gdal::thread::Builder::new().name("ogc-mock".into()).spawn(move || {
             for s in l.incoming() {
                 if st.load(Ordering::Relaxed) {
                     break;
                 }
                 let Ok(s) = s else { continue };
                 let c = ctx.clone();
-                let _ = std::thread::Builder::new().name("ogc-mock-conn".into()).spawn(move || serve(s, &c));
+                let _ = janus_gdal::thread::Builder::new().name("ogc-mock-conn".into()).spawn(move || serve(s, &c));
             }
         })?;
         Ok(MockServer { port, data, log, stop })

@@ -417,7 +417,7 @@ impl StyleState {
                         let (tx, rx) = channel();
                         let cancel = Arc::new(AtomicBool::new(false));
                         let (d, c, ctx) = (data.clone(), cancel.clone(), ctx.clone());
-                        std::thread::Builder::new()
+                        janus_gdal::thread::Builder::new()
                             .name("vector-style".into())
                             .spawn(move || {
                                 let _ = tx.send(janus_geo::vectors::read_field(&d, k, &c));

@@ -161,7 +161,7 @@ impl Server {
         let threads = (0..8)
             .map(|_| {
                 let (l, cfg, stop) = (listener.try_clone().unwrap(), cfg.clone(), stop.clone());
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     while let Ok((s, _)) = l.accept() {
                         if stop.load(Ordering::Relaxed) {
                             break;

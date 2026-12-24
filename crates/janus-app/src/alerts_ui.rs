@@ -361,7 +361,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, o, cn, c, dir) = (status.clone(), out.clone(), cancel.clone(), ctx.clone(), folder.clone());
         let (mn, an) = (map_name.clone(), alerts_name.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("alerts".into())
             .spawn(move || {
                 let t0 = Instant::now();

@@ -94,11 +94,14 @@ pub fn turn(status: &Arc<Mutex<JobStatus>>, cancel: &AtomicBool) -> Result<Turn,
         }
         // ahead of it: those waiting before it, and the downloads transferring when it is first
         let ahead = pos + if pos == 0 { l.running } else { 0 };
-        if ahead != said {
+        // (the status only tried: the interface may hold it while it asks for the line, held here; the next turn of
+        // this loop says it)
+        if ahead != said
+            && let Ok(mut s) = status.try_lock()
+        {
             said = ahead;
-            if let Ok(mut s) = status.lock() {
-                s.message = waiting_text(pos, l.running);
-            }
+            s.message = waiting_text(pos, l.running);
+            drop(s);
             if let Some(c) = &l.ctx {
                 c.request_repaint();
             }
@@ -182,13 +185,13 @@ mod tests {
         let (c2, d2) = (c.clone(), d.clone());
         let cancel_c = Arc::new(AtomicBool::new(false));
         let cc = cancel_c.clone();
-        let hc = std::thread::spawn(move || turn(&c2, &cc).map(|_| ()));
+        let hc = janus_gdal::thread::spawn(move || turn(&c2, &cc).map(|_| ()));
         while place(&c).is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
         let got = Arc::new(Mutex::new(Vec::new()));
         let g = got.clone();
-        let hd = std::thread::spawn(move || {
+        let hd = janus_gdal::thread::spawn(move || {
             let t = turn(&d2, &AtomicBool::new(false));
             g.lock().unwrap().push("d");
             drop(t);

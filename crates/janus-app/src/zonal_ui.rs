@@ -364,7 +364,7 @@ impl State {
         self.zonal.threads = own;
         ui.add_space(4.0);
         let busy = self.zonal.pending.is_some();
-        if ui.add_enabled(!busy, egui::Button::new("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
+        if ui.add_enabled(!busy, crate::theme::primary_button("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
             self.zonal_run(ui.ctx());
         }
         if !self.zonal.status.is_empty() {
@@ -503,7 +503,7 @@ impl State {
             (status.clone(), out.clone(), cancel.clone(), ctx.clone(), folder.clone(), gpkg.clone());
         let names = meta.names.clone();
         let (vpath, vlayer) = (path.clone(), layer.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("zonal".into())
             .spawn(move || {
                 let t0 = Instant::now();

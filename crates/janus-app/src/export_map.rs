@@ -1461,7 +1461,7 @@ impl State {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                save = ui.add_enabled(can, egui::Button::new("Export").min_size(vec2(120.0, 0.0))).clicked() || (enter && can);
+                save = ui.add_enabled(can, crate::theme::primary_button("Export").min_size(vec2(120.0, 0.0))).clicked() || (enter && can);
                 cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 0.0))).clicked();
             });
             target
@@ -1557,7 +1557,8 @@ impl State {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                save = ui.add_enabled(ok, egui::Button::new("Save all").min_size(vec2(120.0, 0.0))).clicked();
+                save =
+                    ui.add_enabled(ok, crate::theme::primary_button("Save all").min_size(vec2(120.0, 0.0))).clicked();
                 cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 0.0))).clicked();
             });
             if let Some(s) = self.export.save_run.as_mut() {

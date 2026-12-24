@@ -298,7 +298,7 @@ impl State {
                 self.threads_ui(ui, &mut own);
                 self.warp.threads = own;
                 ui.add_space(4.0);
-                if ui.add(egui::Button::new("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
+                if ui.add(crate::theme::primary_button("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
                     self.warp_run(ui.ctx());
                 }
             }
@@ -446,7 +446,7 @@ impl State {
         }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, out) = (status.clone(), cancel.clone(), ctx.clone(), folder.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("warp".into())
             .spawn(move || {
                 let t0 = Instant::now();

@@ -203,7 +203,7 @@ impl State {
         }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c) = (status.clone(), cancel.clone(), ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("embeddings download".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -321,14 +321,13 @@ impl State {
         }
     }
 
-    /// The downloads' progress, top right of the map.
-    pub(crate) fn draw_download_notes(&self, painter: &egui::Painter, rect: Rect, y0: f32) {
-        let mut y = y0;
+    /// The progress of the last download or tool run, top right of the map (each tool's window shows its own).
+    pub(crate) fn draw_download_notes(&self, painter: &egui::Painter, rect: Rect, y: f32) {
         // as wide and tall as the font asks
         let bw = 300.0 * crate::fit::scale_of(painter.ctx());
         let font = body_font(painter);
         let h = font.size + 5.0;
-        for d in &self.emb_downloads {
+        for d in self.emb_downloads.iter().rev() {
             // waiting its turn (read before its status is locked: the line locks it)
             let waiting = crate::downloads::place(&d.status).is_some();
             let cancelling = self
@@ -374,7 +373,7 @@ impl State {
                 font.clone(),
                 Color32::WHITE,
             );
-            y += h + 6.0;
+            break;
         }
     }
 
@@ -464,7 +463,10 @@ impl State {
             }
         }
         let go = ui
-            .add_enabled(block.is_none(), egui::Button::new("Add embeddings").min_size(vec2(ui.available_width(), 0.0)))
+            .add_enabled(
+                block.is_none(),
+                theme::primary_button("Add embeddings").min_size(vec2(ui.available_width(), 0.0)),
+            )
             .on_hover_text(format!(
                 "Downloads in the background (progress on the map and in Tools > Tasks);\n\
                  the layer is added on top when it is ready. Saved under {}",

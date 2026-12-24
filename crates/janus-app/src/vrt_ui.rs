@@ -150,7 +150,7 @@ impl VrtUi {
         let progress = Arc::new(Mutex::new((0.0, String::new())));
         let cancel = Arc::new(AtomicBool::new(false));
         let (o, p, c, ctx) = (out.clone(), progress.clone(), cancel.clone(), ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("vrt headers".into())
             .spawn(move || {
                 let n = files.len();
@@ -357,7 +357,7 @@ impl State {
         ui.checkbox(&mut v.dont_open, "Don't open it when written");
         let ok = v.plan.as_ref().is_some_and(|p| p.grid.is_some()) && v.reading.is_none();
         let first = v.plan.as_ref().and_then(|p| p.files.first()).cloned();
-        if ui.add_enabled(ok, egui::Button::new("Save VRT as...").min_size(vec2(130.0, 0.0))).clicked() {
+        if ui.add_enabled(ok, crate::theme::primary_button("Save VRT as...").min_size(vec2(130.0, 0.0))).clicked() {
             let (dir, name) = default_target(first.as_deref());
             let mut d = rfd::FileDialog::new().add_filter("vrt", &["vrt"]).set_file_name(name);
             if let Some(dir) = dir {
@@ -444,7 +444,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, c, o) = (status.clone(), ctx.clone(), out.clone());
         let plan_run = p;
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("build vrt".into())
             .spawn(move || {
                 let t0 = Instant::now();

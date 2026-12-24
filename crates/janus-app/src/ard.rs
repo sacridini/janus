@@ -1085,7 +1085,10 @@ impl State {
             self.ard_blocked(info)
         };
         if ui
-            .add_enabled(blocked.is_none(), egui::Button::new("Run").min_size(egui::vec2(ui.available_width(), 0.0)))
+            .add_enabled(
+                blocked.is_none(),
+                crate::theme::primary_button("Run").min_size(egui::vec2(ui.available_width(), 0.0)),
+            )
             .clicked()
         {
             self.ard_run(&ui.ctx().clone());

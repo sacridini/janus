@@ -493,7 +493,7 @@ impl State {
                 let (window, _) = self.run_window(self.fields.scope);
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (inf, b, half, c) = (info.clone(), bands.clone(), self.fields.half, ui.ctx().clone());
-                std::thread::Builder::new()
+                janus_gdal::thread::Builder::new()
                     .name("find the season".into())
                     .spawn(move || {
                         let _ = tx.send(fields::find_season(&inf, &b, window, None, half));
@@ -506,7 +506,7 @@ impl State {
             if finding {
                 ui.spinner();
             }
-            if ui.add(egui::Button::new("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
+            if ui.add(crate::theme::primary_button("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
                 let _ = self.fields_run(ui.ctx());
             }
         });
@@ -574,7 +574,7 @@ impl State {
         if !roi {
             ui.colored_label(ui.visuals().warn_fg_color, "No ROI: the area whose fields are all drawn");
         }
-        if ui.add_enabled(ok, egui::Button::new("▶ Train")).clicked() {
+        if ui.add_enabled(ok, crate::theme::primary_button("▶ Train")).clicked() {
             let _ = self.fields_train_run(ui.ctx());
         }
     }
@@ -611,7 +611,7 @@ impl State {
         });
         self.zeit.show_tasks = true;
         let (st, c) = (status, ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("fields".into())
             .spawn(move || {
                 let t0 = Instant::now();

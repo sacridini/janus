@@ -663,7 +663,7 @@ fn run_cached(
     if threads <= 1 {
         work();
     } else {
-        std::thread::scope(|sc| {
+        janus_gdal::thread::scope(|sc| {
             for _ in 0..threads {
                 sc.spawn(work);
             }

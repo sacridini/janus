@@ -128,7 +128,7 @@ impl BasemapState {
     fn retire(&mut self) -> bool {
         let Some(mut b) = self.b.take() else { return false };
         b.release_gpu();
-        std::thread::spawn(move || drop(b));
+        janus_gdal::thread::spawn(move || drop(b));
         true
     }
 }

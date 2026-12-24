@@ -141,7 +141,7 @@ impl JobPool {
             let index = s.workers;
             s.workers += 1;
             let shared = self.shared.clone();
-            let h = std::thread::Builder::new()
+            let h = janus_gdal::thread::Builder::new()
                 .name(format!("{} {index}", shared.name))
                 .spawn(move || worker(&shared, index))
                 .expect("thread");

@@ -550,6 +550,8 @@ pub struct State {
     /// files written in the background (Exports window)
     pub exports: Vec<std::sync::Arc<crate::exports::ExportJob>>,
     pub show_exports: bool,
+    /// when the runs that ended did, by their status (the title bars' progress)
+    pub run_ends: std::collections::HashMap<usize, Instant>,
     /// the dock to be arranged for interpreting (Validation > Interpretation layout; once, on the first
     /// interpretation of a run)
     pub(crate) want_interp_layout: bool,
@@ -1007,6 +1009,7 @@ impl JanusApp {
                 labels: Default::default(),
                 exports: Vec::new(),
                 show_exports: false,
+                run_ends: Default::default(),
                 want_interp_layout: false,
                 interp_layout_done: false,
                 chips_in_dock: false,
@@ -1917,7 +1920,7 @@ impl State {
             let (tx, rx) = std::sync::mpsc::channel();
             let (device, queue, c) = (self.render_state.device.clone(), self.render_state.queue.clone(), ctx.clone());
             let backend = self.render_state.adapter.get_info().backend;
-            std::thread::Builder::new()
+            janus_gdal::thread::Builder::new()
                 .name("map pipelines".into())
                 .spawn(move || {
                     let start = Instant::now();
@@ -3096,6 +3099,7 @@ impl eframe::App for JanusApp {
         let ctx = ui.ctx().clone();
         let s = &mut self.state;
         s.perf.last_cpu = frame.info().cpu_usage;
+        crate::title_bar::set_main_window(frame);
         let detached: Vec<ViewportId> = self.windows.iter().map(|w| w.id).collect();
         s.measurements(ui, &detached);
         s.map.prev_pointer_panel = s.map.pointer_panel.take();
@@ -3128,6 +3132,7 @@ impl eframe::App for JanusApp {
         s.pump_trend_test();
         s.pump_ml();
         s.pump_notices(&ctx);
+        s.publish_progress(&ctx);
         s.pump_layer_jobs(&ctx);
         if s.opening.is_none() && !s.pending_opens.is_empty() {
             let next = s.pending_opens.remove(0);

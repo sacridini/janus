@@ -492,7 +492,7 @@ fn pump_one(
         let (radar, known) = (c.radar, c.scale.or(info.band_db.then_some(RadarScale::Decibels)));
         let (ix, iy) = (win[0] as usize, win[1] as usize);
         let (iw, ih) = ((win[2] - win[0]) as usize, (win[3] - win[1]) as usize);
-        std::thread::spawn(move || {
+        janus_gdal::thread::spawn(move || {
             let mut reader = CubeReader::new(info);
             let n = w * h;
             let mut v = vec![0.0f32; 3 * n];

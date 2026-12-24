@@ -50,7 +50,7 @@ fn main() {
     let all = std::thread::available_parallelism().map_or(2, |n| n.get()).saturating_sub(1).max(1);
     let mut times = vec![];
     for threads in [1, all] {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        let pool = janus_gdal::thread::pool().num_threads(threads).build().unwrap();
         let mut c = None;
         let t_fit = best_ms(5, || c = Some(fit(&classes, Method::Logistic, lambda, None).unwrap()));
         let c = c.unwrap();

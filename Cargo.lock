@@ -4701,6 +4701,7 @@ version = "1.35.0"
 dependencies = [
  "gdal-sys",
  "libc",
+ "rayon",
 ]
 
 [[package]]
@@ -4735,6 +4736,7 @@ dependencies = [
  "gdal",
  "gdal-sys",
  "janus-cube",
+ "janus-gdal",
  "janus-zeit",
  "rayon",
  "serde",
@@ -4749,6 +4751,7 @@ dependencies = [
  "gdal",
  "janus-cache",
  "janus-cube",
+ "janus-gdal",
  "rayon",
 ]
 
@@ -4758,6 +4761,7 @@ version = "1.35.0"
 dependencies = [
  "gdal",
  "gdal-sys",
+ "janus-gdal",
  "janus-geo",
  "libm",
  "rayon",
@@ -4772,6 +4776,7 @@ dependencies = [
  "gdal-sys",
  "geographiclib-rs",
  "janus-cube",
+ "janus-gdal",
  "quick-xml",
  "rayon",
  "serde",

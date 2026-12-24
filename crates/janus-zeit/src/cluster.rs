@@ -431,7 +431,7 @@ mod tests {
         let mut rng = Rng::new(3);
         let x: Vec<f64> = (0..n * p).map(|i| uniform(&mut rng) + ((i / p) % 4) as f64).collect();
         let on = |threads: usize| {
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let pool = janus_gdal::thread::pool().num_threads(threads).build().unwrap();
             pool.install(|| kmeans(&x, n, p, 5, 3, 7))
         };
         let (a, b) = (on(1), on(3));

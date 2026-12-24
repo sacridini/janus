@@ -256,7 +256,7 @@ impl State {
             if self.poly.mean_of.is_some() { ", mean_..." } else { "" }
         ));
         ui.add_space(4.0);
-        if ui.add(egui::Button::new("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
+        if ui.add(crate::theme::primary_button("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
             let _ = self.polygonize_run(src, ui.ctx());
         }
         if !self.poly.status.is_empty() {
@@ -338,7 +338,7 @@ impl State {
         }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, out, map) = (status.clone(), cancel.clone(), ctx.clone(), gpkg.clone(), src.map);
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("polygonize".into())
             .spawn(move || {
                 let t0 = Instant::now();

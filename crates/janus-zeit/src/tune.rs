@@ -778,7 +778,7 @@ pub fn run(
     let sets = build_sets(cfg)?;
     let chunk = chunk_of(ctx, points)?;
     let jc = JobCtx::for_pixel(ctx);
-    let pool = rayon::ThreadPoolBuilder::new()
+    let pool = janus_gdal::thread::pool()
         .num_threads(cfg.threads.max(1))
         .build()
         .map_err(|e| format!("cannot start the threads: {e}"))?;

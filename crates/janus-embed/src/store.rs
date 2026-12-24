@@ -287,7 +287,7 @@ impl EmbeddingStore {
         (s.fx, s.fy) = (ww / w as f64, hh / h as f64);
         let s = Arc::new(s);
         let st = s.clone();
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("embeddings".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -298,7 +298,7 @@ impl EmbeddingStore {
                 }
                 wake();
                 let next = AtomicUsize::new(0);
-                std::thread::scope(|sc| {
+                janus_gdal::thread::scope(|sc| {
                     for _ in 0..threads.clamp(1, st.t_n.max(1)) {
                         sc.spawn(|| {
                             loop {

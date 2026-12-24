@@ -45,7 +45,7 @@ pub struct CubeReader {
 fn stripe_pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
+        janus_gdal::thread::pool()
             .num_threads(8)
             .thread_name(|i| format!("calculator stripes {i}"))
             .build()
@@ -64,6 +64,7 @@ thread_local! {
 /// `f` over this thread's handle of `key` (opened the first time), GDAL reading block by block on it or not.
 fn with_stripe_handle<R>(key: &StripeKey, f: impl FnOnce(&Dataset) -> R) -> Option<R> {
     let blocks = key.2;
+    close_at_thread_end();
     STRIPE_HANDLES.with_borrow_mut(|hs| {
         let i = match hs.iter().position(|h| &h.0 == key) {
             Some(i) => i,
@@ -789,8 +790,17 @@ pub fn drop_thread_reader() {
     crate::calc::eval::drop_thread_handles();
 }
 
+/// Has every thread close the files it keeps before it ends (`janus_gdal::thread`), not in the system's cleanup.
+pub(crate) fn close_at_thread_end() {
+    janus_gdal::thread::close_files_with(|| {
+        drop_thread_reader();
+        STRIPE_HANDLES.with_borrow_mut(Vec::clear);
+    });
+}
+
 /// Runs `f` with the current thread's reader for this cube (made on demand).
 pub fn with_thread_reader<R>(info: &Arc<CubeInfo>, f: impl FnOnce(&mut CubeReader) -> R) -> R {
+    close_at_thread_end();
     READER.with_borrow_mut(|r| {
         if r.as_ref().is_none_or(|r| r.cube_id() != info.id) {
             *r = Some(CubeReader::new(info.clone()));

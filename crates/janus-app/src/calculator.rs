@@ -618,7 +618,7 @@ impl State {
         // the toolbar
         ui.horizontal(|ui| {
             let ok = self.calc.check.as_ref().is_some_and(|c| c.result.is_ok()) && self.opening.is_none();
-            let b = egui::Button::new(RichText::new("▶ Run").strong()).shortcut_text("Ctrl+Enter");
+            let b = crate::theme::primary_button("▶ Run").shortcut_text("Ctrl+Enter");
             if ui
                 .add_enabled(ok, b.min_size(vec2(110.0, 0.0)))
                 .on_hover_text("Makes the result as a layer (Ctrl+Enter in the editor)")
@@ -1460,7 +1460,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, out) = (status.clone(), cancel.clone(), ctx.clone(), folder.clone());
         let (t2, o2) = (text.clone(), opts.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("calculator".into())
             .spawn(move || {
                 let t0 = Instant::now();

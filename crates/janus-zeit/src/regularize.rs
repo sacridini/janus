@@ -364,7 +364,7 @@ pub fn regularize(
             let failed = AtomicBool::new(false);
             let chunks: Vec<std::sync::Mutex<&mut [f32]>> =
                 values.chunks_mut(bands * n).map(std::sync::Mutex::new).collect();
-            std::thread::scope(|s| {
+            janus_gdal::thread::scope(|s| {
                 for _ in 0..threads.min(t_n) {
                     s.spawn(|| {
                         loop {
@@ -391,7 +391,7 @@ pub fn regularize(
             let step = n.div_ceil(threads * 4).max(256);
             let next = AtomicUsize::new(0);
             let out_ptr = SendPtr(out.as_mut_ptr());
-            std::thread::scope(|s| {
+            janus_gdal::thread::scope(|s| {
                 for _ in 0..threads {
                     s.spawn(|| {
                         let out_ptr = &out_ptr;
@@ -508,7 +508,7 @@ pub(crate) fn to_cogs(
     let results: Vec<Mutex<Option<Result<String, String>>>> = files.iter().map(|_| Mutex::new(None)).collect();
     let each = format!("NUM_THREADS={}", (threads / 4.min(files.len()).max(1)).max(2));
     let each = each.as_str();
-    std::thread::scope(|s| {
+    janus_gdal::thread::scope(|s| {
         for _ in 0..4.min(files.len()) {
             s.spawn(|| {
                 let raw_opts =

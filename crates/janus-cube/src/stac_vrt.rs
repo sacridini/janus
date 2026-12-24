@@ -265,7 +265,7 @@ fn read_geoms(
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::scope(|s| {
+    janus_gdal::thread::scope(|s| {
         for _ in 0..8.min(n) {
             let tx = tx.clone();
             let (next, paths) = (&next, &paths);
@@ -641,7 +641,7 @@ pub fn download(
     let failed = AtomicBool::new(false);
     let results: Vec<std::sync::Mutex<Option<Result<String, String>>>> =
         (0..n).map(|_| std::sync::Mutex::new(None)).collect();
-    std::thread::scope(|sc| {
+    janus_gdal::thread::scope(|sc| {
         for _ in 0..DOWNLOAD_THREADS.min(n) {
             sc.spawn(|| {
                 loop {

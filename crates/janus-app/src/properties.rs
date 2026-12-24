@@ -506,7 +506,7 @@ impl State {
     fn open_properties(&mut self, req: Request, ctx: &egui::Context) {
         let slot: Slot = Arc::new(Mutex::new(None));
         let (out, ctx2, name) = (slot.clone(), ctx.clone(), req.name.clone());
-        let spawned = std::thread::Builder::new().name("properties".into()).spawn(move || {
+        let spawned = janus_gdal::thread::Builder::new().name("properties".into()).spawn(move || {
             let r = read_info(&req);
             *out.lock().unwrap() = Some(r);
             ctx2.request_repaint();

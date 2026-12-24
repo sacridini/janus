@@ -22,7 +22,7 @@ pub const RELEASES: &str = "https://github.com/sacridini/janus/releases";
 
 /// The button that installs a newer version (the menu bar's, the notice's): filled with the accent, so it is seen.
 pub(crate) fn update_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).strong().color(egui::Color32::WHITE)).fill(theme::accent())
+    theme::primary_button(text)
 }
 
 /// What the Update button does here.
@@ -138,6 +138,13 @@ impl UpdateUi {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
+    /// How much of the new version is downloaded, while it is.
+    pub(crate) fn downloading(&self) -> Option<f32> {
+        let Status::Downloading(r) = self.status() else { return None };
+        let total = r.package.as_ref().map_or(0, |p| p.1);
+        Some(if total > 0 { (self.got.load(Ordering::Relaxed) as f32 / total as f32).min(1.0) } else { 0.0 })
+    }
+
     fn set(&self, s: Status) {
         if let Ok(mut st) = self.status.lock() {
             *st = s;
@@ -151,7 +158,7 @@ impl UpdateUi {
         }
         self.set(Status::Checking);
         let (status, ctx) = (self.status.clone(), ctx.clone());
-        std::thread::spawn(move || {
+        janus_gdal::thread::spawn(move || {
             let agent = format!("USERAGENT=Janus/{VERSION} (https://github.com/sacridini/janus)");
             let options = [agent.as_str(), "TIMEOUT=20", "HEADERS=Accept: application/vnd.github+json"];
             let s = match janus_gdal::http_fetch(LATEST, None, &options)
@@ -228,7 +235,7 @@ impl UpdateUi {
         self.cancel.store(false, Ordering::Relaxed);
         self.set(Status::Downloading(r.clone()));
         let (status, got, cancel, ctx) = (self.status.clone(), self.got.clone(), self.cancel.clone(), ctx.clone());
-        std::thread::spawn(move || {
+        janus_gdal::thread::spawn(move || {
             let progress = |n: f64| {
                 got.store(n as u64, Ordering::Relaxed);
                 ctx.request_repaint();
@@ -356,7 +363,11 @@ impl State {
                         } else {
                             "The new package, downloaded by the browser"
                         };
-                        if ui.button(format!("Download ({})", mb(*size))).on_hover_text(tip).clicked() {
+                        if ui
+                            .add(theme::primary_button(&format!("Download ({})", mb(*size))))
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
                             ctx.open_url(egui::OpenUrl::new_tab(url));
                         }
                     }

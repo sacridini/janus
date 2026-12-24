@@ -261,7 +261,7 @@ impl State {
                 let text = self.calc.text.clone();
                 l.label = "computing...".into();
                 l.job = Some(work);
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     let push = |u| {
                         out.lock().unwrap().push(u);
                         c.request_repaint();
@@ -355,7 +355,7 @@ impl State {
             let text = self.calc.text.clone();
             l.probe_job = Some(work);
             l.chart_note = "writing...".into();
-            std::thread::spawn(move || {
+            janus_gdal::thread::spawn(move || {
                 let r = write_probe(&text, selected, &layers, &opts, &dir, &cancel).inspect_err(|_| {
                     let _ = std::fs::remove_dir_all(&dir);
                 });
@@ -364,7 +364,7 @@ impl State {
             });
             // the folder of the lines written before, gone once its reads end
             if let Some(old) = l.probe_dir.take() {
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     for _ in 0..50 {
                         std::thread::sleep(Duration::from_millis(200));
                         if std::fs::remove_dir_all(&old).is_ok() || !old.exists() {
@@ -413,7 +413,7 @@ impl State {
         let work = Work::new();
         let (out, c) = (work.out.clone(), ctx.clone());
         l.read_job = Some(work);
-        std::thread::spawn(move || {
+        janus_gdal::thread::spawn(move || {
             let lines = probe
                 .iter()
                 .filter_map(|pl| {

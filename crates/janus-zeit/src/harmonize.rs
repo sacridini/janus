@@ -535,7 +535,7 @@ pub fn harmonize(
     let done = AtomicUsize::new(0);
     let failed: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     let crs = &first.info.crs_wkt;
-    std::thread::scope(|s| {
+    janus_gdal::thread::scope(|s| {
         for _ in 0..opts.threads.max(1).min(dates.len()) {
             s.spawn(|| {
                 loop {

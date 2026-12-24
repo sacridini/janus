@@ -211,8 +211,7 @@ pub fn compute_strata(spec: &StrataSpec, out: &str, p: Option<&Progress>) -> Res
 
         let buf = spec.buffer.max(0) as usize;
         let rows_per = band_rows(w, m, buf);
-        let pool =
-            rayon::ThreadPoolBuilder::new().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
+        let pool = janus_gdal::thread::pool().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
         let maps = &spec.maps;
         let mut vals: Vec<Vec<f32>> = vec![Vec::new(); m];
         let (mut key, mut chg): (Vec<i32>, Vec<u8>) = (Vec::new(), Vec::new());
@@ -520,7 +519,7 @@ pub fn count_strata(strata_path: &str, s: &mut Strata, p: Option<&Progress>) -> 
         idx[(t.code & 255) as usize] = i;
     }
     s.row_counts = vec![vec![0; h]; s.strata.len()];
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
+    let pool = janus_gdal::thread::pool().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
     let mut v = Vec::new();
     for y0 in (0..h).step_by(rows_per) {
         if cancelled(p) {
@@ -569,7 +568,7 @@ pub fn mapped_areas(
     let mr = MapReader::open(&map.path, map.band, Some(&s.grid), threads_of(p))?;
     let (w, h) = (st.w, st.h);
     let rows_per = band_rows(w, 2, 0);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
+    let pool = janus_gdal::thread::pool().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
     let (mut a, mut b) = (Vec::new(), Vec::new());
     let mut area = BTreeMap::new();
     for y0 in (0..h).step_by(rows_per) {
@@ -628,7 +627,7 @@ pub fn mapped_transitions(
     let rb = MapReader::open(&to.path, to.band, Some(&s.grid), threads_of(p))?;
     let (w, h) = (st.w, st.h);
     let rows_per = band_rows(w, 3, 0);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
+    let pool = janus_gdal::thread::pool().num_threads(threads_of(p).max(1)).build().map_err(|e| e.to_string())?;
     let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
     let mut area = BTreeMap::new();
     for y0 in (0..h).step_by(rows_per) {

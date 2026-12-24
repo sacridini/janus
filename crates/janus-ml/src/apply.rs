@@ -488,7 +488,7 @@ pub fn apply(
             },
         )?;
     } else {
-        std::thread::scope(|s| -> Result<(), String> {
+        janus_gdal::thread::scope(|s| -> Result<(), String> {
             // the next band of rows read (and its gaps filled, its values scaled) while this one is classified
             let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Series, Vec<bool>), String>>(1);
             let (bands_r, inputs_r) = (&bands, &inputs);

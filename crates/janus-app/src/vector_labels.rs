@@ -408,7 +408,7 @@ impl VectorLayer {
                         let (tx, rx) = channel();
                         let cancel = Arc::new(AtomicBool::new(false));
                         let (data, c, ctx) = (self.data.clone(), cancel.clone(), ctx.clone());
-                        std::thread::Builder::new()
+                        janus_gdal::thread::Builder::new()
                             .name("vector-labels".into())
                             .spawn(move || {
                                 let _ = tx.send(janus_geo::vectors::read_field(&data, k, &c));
@@ -444,7 +444,7 @@ impl VectorLayer {
             let (px, boxes, anchor) = (self.px.clone(), self.boxes.clone(), self.anchor.clone());
             let kinds: Vec<Kind> = self.data.features.iter().map(|f| f.kind).collect();
             let ctx = ctx.clone();
-            std::thread::Builder::new()
+            janus_gdal::thread::Builder::new()
                 .name("vector-label-points".into())
                 .spawn(move || {
                     let _ = tx.send(Prepared::new(&px, &boxes, &anchor, &kinds, key));

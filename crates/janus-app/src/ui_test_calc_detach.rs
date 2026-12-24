@@ -378,6 +378,116 @@ impl State {
                 self.calc.show = false;
                 crate::panels::set_detach_geoms(ctx, Vec::new());
                 next(st, &format!("window geometry: the impossible place left out, the size kept ({g:?})"));
+                st.stage = 430; // the title bar (430-433), then 299
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// `--selftest-ui` stages 430-433: a tool's title bar. 430 opens Speckle filter with a run of its own half done;
+    /// 431 checks its bar has the run's progress (another tool's none) and collapses the window; 432 checks its OS
+    /// window is only the title bar, the progress still followed, the size it opens to kept, and expands it; 433
+    /// checks it has its size back, then puts everything back.
+    pub(super) fn test_title_bar(&mut self, st: &mut UiTest, t0: Instant, ctx: &egui::Context) -> Option<i32> {
+        use crate::title_bar::{Phase, height, progress_of};
+        let stage = st.stage;
+        let fail = |what: &str| {
+            println!("FAIL (stage {stage}): {what}");
+            Some(1)
+        };
+        let next = |st: &mut UiTest, done: &str| {
+            println!("[{:5.1} s] {done}", t0.elapsed().as_secs_f64());
+            st.stage += 1;
+            st.since = Some(Instant::now());
+            st.frames = 0;
+        };
+        const TOOL: &str = "speckle";
+        let id = crate::title_bar::window_of(TOOL)?;
+        let inner = || {
+            let (vid, _) = crate::panels::detached_viewport(ctx, id)?;
+            ctx.input(|i| i.raw.viewports.get(&vid).and_then(|v| v.inner_rect)).map(|r| r.size())
+        };
+        let job = |s: &State| s.zeit.jobs.iter().position(|j| j.title == "title bar test");
+        st.frames += 1;
+        if st.frames < 12 {
+            return None;
+        }
+        match stage {
+            430 => {
+                crate::panels::set_detach_geoms(ctx, Vec::new());
+                self.speckle.show = true;
+                self.zeit.jobs.push(crate::zeit::Job {
+                    title: "title bar test".into(),
+                    tool: TOOL.into(),
+                    cube: 0,
+                    output_dir: String::new(),
+                    log_path: String::new(),
+                    started: Instant::now(),
+                    status: std::sync::Arc::new(std::sync::Mutex::new(crate::zeit::JobStatus {
+                        state: crate::zeit::JobState::Running,
+                        progress: 0.5,
+                        message: "half".into(),
+                        error: String::new(),
+                        result: None,
+                        seconds: 0.0,
+                    })),
+                    cancel: Default::default(),
+                    loaded: true,
+                });
+                next(st, "title bar: Speckle filter opened, a run of it half done");
+            }
+            431 => {
+                match progress_of(ctx, id) {
+                    Some(p) if p.phase == Phase::Running && p.fraction == 0.5 => {}
+                    other => return fail(&format!("the tool's title bar should be half done: {other:?}")),
+                }
+                if let Some(p) = progress_of(ctx, egui::Id::new("Harmonize sensors")) {
+                    return fail(&format!("a tool that ran nothing should have no progress: {p:?}"));
+                }
+                let Some(size) = inner() else { return fail("the tool should be in an OS window") };
+                *KEPT_SIZE.lock().unwrap() = Some(size);
+                crate::panels::set_collapsed(ctx, id, true);
+                next(st, &format!("title bar: it has the run's progress; collapsing the window ({size:?})"));
+            }
+            432 => {
+                let (Some(was), Some(now)) = (*KEPT_SIZE.lock().unwrap(), inner()) else {
+                    return fail("the collapsed tool should still have its OS window");
+                };
+                if !crate::panels::is_collapsed(ctx, id) || (now.y - height(ctx)).abs() > 2.0 {
+                    return fail(&format!("collapsed, the window should be its title bar: {now:?}, was {was:?}"));
+                }
+                if (now.x - was.x).abs() > 2.0 {
+                    return fail(&format!("collapsed, the window should be as wide: {now:?}, was {was:?}"));
+                }
+                if let Some(i) = job(self) {
+                    self.zeit.jobs[i].status.lock().unwrap().progress = 0.75;
+                }
+                self.publish_progress(ctx);
+                if progress_of(ctx, id).is_none_or(|p| p.fraction != 0.75) {
+                    return fail("collapsed, the title bar should follow the run");
+                }
+                if let Some((_, g)) = kept_geom(ctx)
+                    && (g[3] - was.y).abs() > 3.0
+                {
+                    return fail(&format!("the place kept should have the open window's size: {g:?}, was {was:?}"));
+                }
+                crate::panels::set_collapsed(ctx, id, false);
+                next(st, &format!("title bar: collapsed to it ({now:?}), the run followed; expanding"));
+            }
+            433 => {
+                let (Some(was), Some(now)) = (KEPT_SIZE.lock().unwrap().take(), inner()) else {
+                    return fail("the tool should still have its OS window");
+                };
+                if (now - was).length() > 3.0 {
+                    return fail(&format!("expanded, the window should have its size back: {now:?}, was {was:?}"));
+                }
+                if let Some(i) = job(self) {
+                    self.zeit.jobs.remove(i);
+                }
+                self.speckle.show = false;
+                crate::panels::set_detach_geoms(ctx, Vec::new());
+                next(st, "title bar: its size back; everything put back");
                 st.stage = 299;
             }
             _ => {}
@@ -385,3 +495,6 @@ impl State {
         None
     }
 }
+
+/// The open window's size in 431-433.
+static KEPT_SIZE: std::sync::Mutex<Option<egui::Vec2>> = std::sync::Mutex::new(None);

@@ -175,7 +175,7 @@ impl State {
             ui.separator();
             let busy = self.areas.pending.is_some();
             if ui
-                .add_enabled(!busy, egui::Button::new("▶ Count"))
+                .add_enabled(!busy, crate::theme::primary_button("▶ Count"))
                 .on_hover_text("Counted at full resolution in a task (Tools > Tasks), each pixel with its true area")
                 .clicked()
             {
@@ -438,7 +438,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, o, cn, c, m, dir) =
             (status.clone(), out.clone(), cancel.clone(), ctx.clone(), meta.clone(), folder.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("areas".into())
             .spawn(move || {
                 let t0 = Instant::now();

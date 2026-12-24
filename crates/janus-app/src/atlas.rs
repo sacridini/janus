@@ -234,7 +234,7 @@ fn worker(input: Input, cancel: Arc<AtomicBool>, tx: Sender<Msg>, ctx: egui::Con
         let _ = tx.send(m);
         ctx.request_repaint();
     };
-    let pool = match rayon::ThreadPoolBuilder::new().num_threads(input.threads.max(1)).build() {
+    let pool = match janus_gdal::thread::pool().num_threads(input.threads.max(1)).build() {
         Ok(p) => p,
         Err(e) => return send(Msg::Failed(e.to_string())),
     };
@@ -760,7 +760,7 @@ impl State {
             a.stage = ("Reading the series", 0.0);
             let input = Input { threads: self.processing_threads(), ..input };
             let ctx = ui.ctx().clone();
-            std::thread::Builder::new().name("atlas".into()).spawn(move || worker(input, cancel, tx, ctx)).ok();
+            janus_gdal::thread::Builder::new().name("atlas".into()).spawn(move || worker(input, cancel, tx, ctx)).ok();
         }
         // the worker's news
         let a = &mut self.atlas;

@@ -1,6 +1,8 @@
 //! The parts of GDAL's C API that the `gdal` crate does not cover, declared by hand (the prebuilt bindings of
 //! `gdal-sys` lack them). Linked to the same GDAL as the `gdal` crate.
 
+pub mod thread;
+
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
 type CompressionFunc = unsafe extern "C" fn(

@@ -441,7 +441,7 @@ impl State {
         let cancel = Arc::new(AtomicBool::new(false));
         let count = Arc::new(AtomicUsize::new(0));
         let (q, cn, ct, c) = (search.clone(), cancel.clone(), count.clone(), ctx.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("stac search".into())
             .spawn(move || {
                 let r = stac::search(
@@ -572,7 +572,7 @@ impl State {
         }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, out) = (status.clone(), cancel.clone(), ctx.clone(), folder.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("stac series".into())
             .spawn(move || {
                 let t0 = Instant::now();
@@ -816,7 +816,7 @@ impl State {
         }
         let label = format!("Download the composite ({})", method.label().to_lowercase());
         if ui
-            .add_enabled(why.is_none(), egui::Button::new(label).min_size(vec2(w, 0.0)))
+            .add_enabled(why.is_none(), crate::theme::primary_button(&label).min_size(vec2(w, 0.0)))
             .on_hover_text(
                 "The composite written as cloud-optimized GeoTIFFs (one, or one a year) and opened as a layer.\n\
                  Progress in Tools > Tasks.",
@@ -1076,7 +1076,7 @@ impl State {
             {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (u, c) = (url.clone(), ctx.clone());
-                std::thread::spawn(move || {
+                janus_gdal::thread::spawn(move || {
                     let _ = tx.send(stac::collections(&u));
                     c.request_repaint();
                 });
@@ -1147,7 +1147,7 @@ impl State {
                 }
             });
         } else if ui
-            .add_enabled(can, egui::Button::new("Search").min_size(vec2(w, 0.0)))
+            .add_enabled(can, crate::theme::primary_button("Search").min_size(vec2(w, 0.0)))
             .on_hover_text("The catalog's scenes over the area between the dates (STAC API /search)")
             .clicked()
         {
@@ -1300,7 +1300,10 @@ impl State {
         ui.horizontal(|ui| {
             let bw = (w - 8.0) / 2.0;
             if ui
-                .add_enabled(block.is_none() && !busy, egui::Button::new("Open as a layer").min_size(vec2(bw, 0.0)))
+                .add_enabled(
+                    block.is_none() && !busy,
+                    crate::theme::primary_button("Open as a layer").min_size(vec2(bw, 0.0)),
+                )
                 .on_hover_text(format!(
                     "\"{name}\": a VRT per date pointing at the catalog's files, read in place\n\
                      (the overviews when zoomed out). Needs the connection while you work.\n\
@@ -1312,7 +1315,10 @@ impl State {
                 self.start_stac_job(JobKind::Open, &ctx);
             }
             if ui
-                .add_enabled(block.is_none(), egui::Button::new("Download as GeoTIFFs").min_size(vec2(bw, 0.0)))
+                .add_enabled(
+                    block.is_none(),
+                    crate::theme::primary_button("Download as GeoTIFFs").min_size(vec2(bw, 0.0)),
+                )
                 .on_hover_text(
                     "The same series read once and written as cloud-optimized GeoTIFFs\n\
                      (one per date): works offline after. Progress in Tools > Tasks.",

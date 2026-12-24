@@ -332,7 +332,7 @@ impl Source {
             return read(self.ds(), 1..=n, x0, y0, w, h, raw);
         }
         let per = n.div_ceil(self.handles.len());
-        let parts: Vec<Result<Vec<f64>, String>> = std::thread::scope(|s| {
+        let parts: Vec<Result<Vec<f64>, String>> = janus_gdal::thread::scope(|s| {
             let running: Vec<_> = self
                 .handles
                 .iter_mut()
@@ -593,7 +593,7 @@ impl Inputs {
         }
         let mut out = vec![vec![f64::NAN; roles.len() * n]; dates.len()];
         for group in picked.chunks_mut(limit) {
-            let parts: Vec<BandPlanes> = std::thread::scope(|s| {
+            let parts: Vec<BandPlanes> = janus_gdal::thread::scope(|s| {
                 let running: Vec<_> = group
                     .iter_mut()
                     .map(|(i, entry)| {
@@ -686,7 +686,7 @@ pub(crate) fn for_strips(
     let [x0, y0, x1, y1] = window;
     let (w, h) = (x1 - x0, y1 - y0);
     let strips: Vec<(usize, usize)> = (0..h).step_by(rows.max(1)).map(|r| (r, rows.max(1).min(h - r))).collect();
-    std::thread::scope(|s| {
+    janus_gdal::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Chunk, String>>(1);
         let list = &strips;
         s.spawn(move || {
@@ -1218,7 +1218,7 @@ pub fn run_job(
     let mut outs = Outputs::new(tool, &active_outputs(tool, &p), &dir, inputs.input.ds(), window, spec)?;
     let t0 = std::time::Instant::now();
     // the next band read on a thread while this one is computed (the disk and the CPU at once)
-    std::thread::scope(|s| -> Result<(), String> {
+    janus_gdal::thread::scope(|s| -> Result<(), String> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Chunk, String>>(1);
         let bands_r = &bands;
         s.spawn(move || {

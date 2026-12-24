@@ -295,7 +295,7 @@ pub fn areas_maps(
     type Counts = HashMap<i64, (u64, f64)>;
     let results: Vec<Mutex<Option<Counts>>> = blocks.iter().map(|_| Mutex::new(None)).collect();
     let error: Mutex<Option<String>> = Mutex::new(None);
-    std::thread::scope(|sc| {
+    janus_gdal::thread::scope(|sc| {
         for _ in 0..opts.threads.clamp(1, blocks.len().max(1)) {
             sc.spawn(|| {
                 let mut open: HashMap<usize, Dataset> = HashMap::new();

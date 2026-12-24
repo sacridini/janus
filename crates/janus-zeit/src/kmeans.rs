@@ -36,7 +36,7 @@ pub fn fit(p: &Params, sample: &Chunk, ctx: &JobCtx) -> Result<Value, String> {
     };
     let starts = p.int("starts").max(1) as usize;
     let threads = if ctx.n_jobs > 0 { ctx.n_jobs as usize } else { 0 };
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
+    let pool = janus_gdal::thread::pool().num_threads(threads).build().map_err(|e| e.to_string())?;
     let km = pool.install(|| crate::cluster::kmeans(&fitted, s_n, t, k, starts, seed));
     // low to high by the centres' mean value
     let mean = |c: usize| km.centres[c * t..(c + 1) * t].iter().sum::<f64>() / t.max(1) as f64;

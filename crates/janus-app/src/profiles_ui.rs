@@ -161,7 +161,10 @@ impl State {
             ui.colored_label(crate::theme::warning(), "Building the overview from an HDD: available once it ends.");
         }
         let busy = self.profiles.last.as_ref().is_some_and(|(st, _)| st.lock().unwrap().state == JobState::Running);
-        if ui.add_enabled(!busy && !deferred, egui::Button::new("▶ Run").min_size(vec2(110.0, 0.0))).clicked() {
+        if ui
+            .add_enabled(!busy && !deferred, crate::theme::primary_button("▶ Run").min_size(vec2(110.0, 0.0)))
+            .clicked()
+        {
             self.profiles_run(ui.ctx());
         }
         if !self.profiles.status.is_empty() {
@@ -263,7 +266,7 @@ impl State {
         }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, dir) = (status.clone(), cancel.clone(), ctx.clone(), folder.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("profiles".into())
             .spawn(move || {
                 let t0 = Instant::now();

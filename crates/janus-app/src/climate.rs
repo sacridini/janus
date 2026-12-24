@@ -382,7 +382,7 @@ pub fn download(spec: &Spec, progress: &(dyn Fn(f64, &str) + Sync), cancel: &Ato
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let state = Mutex::new(Outcome { window: chirps_window(spec.bbox)?, ..Default::default() });
-    std::thread::scope(|scope| {
+    janus_gdal::thread::scope(|scope| {
         for _ in 0..WORKERS.min(todo.len()) {
             scope.spawn(|| {
                 http_settings();
@@ -671,7 +671,7 @@ impl State {
         let go = ui
             .add_enabled(
                 !block && !running,
-                egui::Button::new("Download").min_size(egui::vec2(ui.available_width(), 0.0)),
+                crate::theme::primary_button("Download").min_size(egui::vec2(ui.available_width(), 0.0)),
             )
             .on_hover_text(
                 "Downloads in the background (progress on the map and in Tools > Tasks); the series is added on\n\
@@ -752,7 +752,7 @@ impl State {
         }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (st, cn, c, sp) = (status.clone(), cancel.clone(), ctx.clone(), spec.clone());
-        std::thread::Builder::new()
+        janus_gdal::thread::Builder::new()
             .name("climate download".into())
             .spawn(move || {
                 let t0 = Instant::now();

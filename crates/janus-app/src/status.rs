@@ -553,28 +553,29 @@ impl State {
         ))
     }
 
-    /// The tasks under way: how many, the oldest one's progress; a click opens Tasks (or Exports).
+    /// The tasks under way: how many, the progress of the last one started (each tool's window shows its own); a click
+    /// opens Tasks (or Exports).
     fn tasks_status(&mut self, ui: &mut Ui) {
-        let jobs: Vec<(String, f64)> = self
+        let jobs: Vec<(String, f64, Instant)> = self
             .zeit
             .jobs
             .iter()
             .filter_map(|j| {
                 let s = j.status.lock().unwrap();
-                (s.state == JobState::Running).then(|| (j.title.clone(), s.progress))
+                (s.state == JobState::Running).then(|| (j.title.clone(), s.progress, j.started))
             })
             .collect();
-        let exports: Vec<(String, f64)> = self
+        let exports: Vec<(String, f64, Instant)> = self
             .exports
             .iter()
             .filter(|e| e.state() == ExportState::Running)
-            .map(|e| (e.title.clone(), e.progress()))
+            .map(|e| (e.title.clone(), e.progress(), e.started()))
             .collect();
         let n = jobs.len() + exports.len();
         if n == 0 {
             return;
         }
-        let Some((title, p)) = jobs.first().or(exports.first()).cloned() else { return };
+        let Some((title, p, _)) = jobs.iter().chain(&exports).max_by_key(|j| j.2).cloned() else { return };
         // the downloads waiting their turn said apart
         let waiting = crate::downloads::counts().0;
         let text = match (n, waiting) {
@@ -588,7 +589,8 @@ impl State {
         let r = ui.add(bar);
         let label =
             ui.add(egui::Label::new(RichText::new(text).color(theme::accent())).truncate().sense(egui::Sense::click()));
-        let all: Vec<String> = jobs.iter().chain(&exports).map(|(t, p)| format!("{:3.0}%  {t}", p * 100.0)).collect();
+        let all: Vec<String> =
+            jobs.iter().chain(&exports).map(|(t, p, _)| format!("{:3.0}%  {t}", p * 100.0)).collect();
         let tip = format!("{}\n\nClick: the Tasks window", all.join("\n"));
         if label.on_hover_text(&tip).clicked() || r.on_hover_text(&tip).clicked() {
             if jobs.is_empty() {

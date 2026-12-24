@@ -604,7 +604,7 @@ pub struct Job {
 /// Starts building a layer for the GPU on a thread.
 pub fn start(px: Arc<Vec<Polygon>>, kinds: Vec<Kind>, fill: bool, key: u64, wake: impl Fn() + Send + 'static) -> Job {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    janus_gdal::thread::Builder::new()
         .name("vector-gpu".into())
         .spawn(move || {
             let built = build(&px, &kinds, fill, key);

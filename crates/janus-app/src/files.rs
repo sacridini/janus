@@ -88,7 +88,7 @@ fn within(dir: &str, p: &str) -> bool {
 
 fn list(path: String, ctx: egui::Context) -> Receiver<Listing> {
     let (tx, rx) = channel();
-    std::thread::spawn(move || {
+    janus_gdal::thread::spawn(move || {
         let mut entries: Vec<Entry> = std::fs::read_dir(&path)
             .map(|rd| {
                 rd.flatten()

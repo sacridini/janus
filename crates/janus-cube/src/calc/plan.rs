@@ -865,7 +865,7 @@ impl Metas {
     fn prefetch(&mut self, wanted: Vec<(String, i32)>) {
         let todo: Vec<(String, i32)> = wanted.into_iter().filter(|k| !self.cache.contains_key(k)).collect();
         for chunk in todo.chunks(16) {
-            let got: Vec<((String, i32), BandMeta)> = std::thread::scope(|s| {
+            let got: Vec<((String, i32), BandMeta)> = janus_gdal::thread::scope(|s| {
                 let hs: Vec<_> = chunk
                     .iter()
                     .map(|(p, b)| {
@@ -1059,7 +1059,7 @@ fn materialize(
     let mut error = None;
     // a chunk computed (its index and values), two waiting at most
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(usize, Vec<f32>), String>>(2);
-    std::thread::scope(|sc| {
+    janus_gdal::thread::scope(|sc| {
         for _ in 0..super::eval::threads().min(jobs.len()) {
             let tx = tx.clone();
             let (jobs, files, next, failed) = (&jobs, &files, &next, &failed);
