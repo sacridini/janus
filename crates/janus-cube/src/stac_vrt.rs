@@ -891,19 +891,7 @@ mod tests {
 
     #[test]
     fn cdse_and_bdc_vrt_build_auth() {
-        let _lock = crate::stac::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let keys = [
-            "BDC_ACCESS_KEY",
-            "CDSE_ACCESS_KEY_ID",
-            "CDSE_SECRET_ACCESS_KEY",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-        ];
-        let saved: Vec<_> = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
-        for &k in &keys {
-            // SAFETY: serialized under stac::ENV_LOCK in unit tests.
-            unsafe { std::env::remove_var(k) };
-        }
+        let _env = crate::stac::EnvGuard::new();
         let dir = std::env::temp_dir().join("janus-cube-test-cdse-bdc-vrt");
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -985,14 +973,5 @@ mod tests {
         assert!(err.contains(crate::stac::BDC_TOKEN_URL) && err.contains("BDC_ACCESS_KEY"));
 
         let _ = std::fs::remove_dir_all(&dir);
-        for (k, v) in saved {
-            // SAFETY: serialized under stac::ENV_LOCK in unit tests.
-            unsafe {
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
     }
 }

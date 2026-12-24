@@ -190,6 +190,10 @@ pub fn bdc_token_required_now() -> bool {
 
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    #[cfg(test)]
+    if let Some(vars) = FAKE_ENV.lock().unwrap().as_ref() {
+        return vars.get(name).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
 }
 
 /// Resolves the BDC personal token from an explicit override or `BDC_ACCESS_KEY`.
@@ -953,7 +957,44 @@ pub const CDSE_METADATA: &str = "JANUS_CDSE_S3";
 
 static CDSE_CREDS: Mutex<Option<(String, String)>> = Mutex::new(None);
 #[cfg(test)]
-pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// The variables the credentials are read from while a test holds an `EnvGuard`, instead of the process' own: to
+/// set those while another thread reads any (GDAL does, opening a file) crashes on Linux.
+#[cfg(test)]
+static FAKE_ENV: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+/// No credentials in the environment nor in the session, until dropped; one test at a time.
+#[cfg(test)]
+pub(crate) struct EnvGuard {
+    creds: Option<(String, String)>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl EnvGuard {
+    pub(crate) fn new() -> Self {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *FAKE_ENV.lock().unwrap() = Some(Default::default());
+        EnvGuard { creds: CDSE_CREDS.lock().unwrap().take(), _lock }
+    }
+
+    pub(crate) fn set(&self, k: &str, v: &str) {
+        FAKE_ENV.lock().unwrap().as_mut().unwrap().insert(k.into(), v.into());
+    }
+
+    pub(crate) fn remove(&self, k: &str) {
+        FAKE_ENV.lock().unwrap().as_mut().unwrap().remove(k);
+    }
+}
+
+#[cfg(test)]
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        *FAKE_ENV.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *CDSE_CREDS.lock().unwrap_or_else(|e| e.into_inner()) = self.creds.take();
+    }
+}
 
 /// Configures GDAL `/vsis3/eodata/` path-specific options for CDSE EODATA S3 access and caches the active
 /// credentials for reopening CDSE VRTs during the session.
@@ -1324,48 +1365,6 @@ mod tests {
         assert!(crate::calc::indices::find("VVdB").is_some_and(|i| i.formula == "10.0 * log10(VV)"));
     }
 
-    struct EnvGuard {
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-        creds: Option<(String, String)>,
-    }
-
-    impl EnvGuard {
-        fn clear(keys: &[&'static str]) -> Self {
-            let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
-            for &k in keys {
-                // SAFETY: serialized under ENV_LOCK in unit tests; no concurrent env access across these tests.
-                unsafe { std::env::remove_var(k) };
-            }
-            let creds = CDSE_CREDS.lock().unwrap().take();
-            EnvGuard { saved, creds }
-        }
-
-        fn set(&self, k: &str, v: &str) {
-            // SAFETY: serialized under ENV_LOCK in unit tests; no concurrent env access across these tests.
-            unsafe { std::env::set_var(k, v) };
-        }
-
-        fn remove(&self, k: &str) {
-            // SAFETY: serialized under ENV_LOCK in unit tests; no concurrent env access across these tests.
-            unsafe { std::env::remove_var(k) };
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.saved {
-                // SAFETY: serialized under ENV_LOCK in unit tests; restoring initial process environment.
-                unsafe {
-                    match v {
-                        Some(val) => std::env::set_var(k, val),
-                        None => std::env::remove_var(k),
-                    }
-                }
-            }
-            *CDSE_CREDS.lock().unwrap() = self.creds.take();
-        }
-    }
-
     #[test]
     fn catalogs_include_new_bdc_and_cdse() {
         assert_eq!(CATALOGS.len(), 4);
@@ -1518,14 +1517,7 @@ mod tests {
 
     #[test]
     fn auth_env_and_cdse_vrt_signing() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let g = EnvGuard::clear(&[
-            "BDC_ACCESS_KEY",
-            "CDSE_ACCESS_KEY_ID",
-            "CDSE_SECRET_ACCESS_KEY",
-            "AWS_ACCESS_KEY_ID",
-            "AWS_SECRET_ACCESS_KEY",
-        ]);
+        let g = EnvGuard::new();
 
         assert_eq!(resolve_bdc_token(None), None);
         assert_eq!(resolve_bdc_token(Some("  ")), None);
