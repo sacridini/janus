@@ -1,5 +1,55 @@
 [
   {
+    "tag": "v1.35.0",
+    "version": "1.35.0",
+    "date": "2026-12-24",
+    "blocks": [
+      {
+        "ul": [
+          "radar: an Analysis tab with VV and VH together (their ratio or the RVI under them), the RGB of VV, VH and their ratio, one line per orbit pass on the chart",
+          "the series at the cursor and the pins can be the mean of 3x3, 5x5 or 7x7 pixels",
+          "the zoomed-out map of a series in dB shows the mean of the pixels, taken on the linear power",
+          "Areas and Polygonize measure the quantity shown (index, expression, quality mask) rather than a raw band",
+          "the installers of 1.33.0 and 1.34.0's changes too, which had not been built for every system"
+        ]
+      }
+    ]
+  },
+  {
+    "tag": "v1.34.1",
+    "version": "1.34.1",
+    "date": "2026-12-24",
+    "blocks": [
+      {
+        "p": "1.33.0 and 1.34.0 as published (radar series in dB, a cache for each expression, customizable key bindings), whose installers were never built: Rust 1.100's clippy refuses a loop of the zonal statistics test, now an iteration; the program itself is unchanged"
+      }
+    ]
+  },
+  {
+    "tag": "v1.34.0",
+    "version": "1.34.0",
+    "date": "2026-12-23",
+    "blocks": [
+      {
+        "p": "customizable key bindings, Settings editor, new daily shortcuts, scope fixes and palette keyword separation"
+      }
+    ]
+  },
+  {
+    "tag": "v1.33.0",
+    "version": "1.33.0",
+    "date": "2026-12-23",
+    "blocks": [
+      {
+        "ul": [
+          "radar series in linear VV/VH open in dB, with every mean of decibels taken on the linear power (ROI, temporal mean, seasonal, zonal, MCP, Python scripts)",
+          "zonal statistics over time measure the quantity shown (index, expression, scale, quality mask) rather than a raw band",
+          "each expression has overview and full-resolution caches of its own (two expressions starting at the same band could show each other's values)"
+        ]
+      }
+    ]
+  },
+  {
     "tag": "v1.32.0",
     "version": "1.32.0",
     "date": "2026-12-23",
