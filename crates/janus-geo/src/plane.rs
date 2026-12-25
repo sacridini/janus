@@ -135,7 +135,7 @@ pub fn line_centroid(p: &[Ring]) -> Option<(f64, f64)> {
             sl += l;
         }
     }
-    if sl > 0.0 { Some((sx / sl, sy / sl)) } else { (n > 0).then(|| (mx / n as f64, my / n as f64)) }
+    if sl > 0.0 { Some((sx / sl, sy / sl)) } else { (n > 0).then_some((mx / n as f64, my / n as f64)) }
 }
 
 /// Every vertex through f (in place; f returns None where it cannot); rings left with fewer than 3 points dropped.

@@ -160,7 +160,7 @@ fn transition_matrix(ui: &mut Ui, tr: &Transitions, classes: &crate::classes::La
     let accent = theme::accent();
     let hover = resp.hover_pos().and_then(|q| {
         let d = q - origin;
-        (d.x >= 0.0 && d.y >= 0.0).then(|| ((d.y / cell.y) as usize, (d.x / cell.x) as usize))
+        (d.x >= 0.0 && d.y >= 0.0).then_some(((d.y / cell.y) as usize, (d.x / cell.x) as usize))
     });
     let hover = hover.filter(|&(r, c)| r < rows.len() && c < cols.len());
     for (r, &i) in rows.iter().enumerate() {

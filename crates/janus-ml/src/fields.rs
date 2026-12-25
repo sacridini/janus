@@ -145,7 +145,7 @@ pub fn find_season(
             let mut v: Vec<f32> = (0..s.n)
                 .filter_map(|i| {
                     let (r, nir) = (s.values[(i * t + d) * 2], s.values[(i * t + d) * 2 + 1]);
-                    (r.is_finite() && nir.is_finite() && r + nir > 0.0).then(|| (nir - r) / (nir + r))
+                    (r.is_finite() && nir.is_finite() && r + nir > 0.0).then_some((nir - r) / (nir + r))
                 })
                 .collect();
             if v.len() * 5 < s.n {
