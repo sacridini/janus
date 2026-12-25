@@ -2608,6 +2608,8 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   instaladores) resolvido; a barra de título de cada ferramenta é a barra de progresso dela, também colapsada;
   a barra de baixo mostra só a última coisa rodada; os botões principais coloridos; cada ferramenta e diálogo numa
   janela do sistema; composições e downloads param ao cancelar. Falta: ver as janelas novas num Mac.
+- 1.35.2: a 1.35.1 com o instalador do macOS, que ela não teve (`CPLCleanupTLS` antes de o GDAL ser usado: SIGBUS;
+  agora só no Windows); a versão do Rust do CI fixada (1.101.0), a subir à mão.
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
