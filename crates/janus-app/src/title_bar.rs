@@ -588,8 +588,10 @@ mod tests {
 
     #[test]
     fn the_title_bars_buttons_answer() {
+        // (after macOS' own buttons)
+        let arrow = pos2(14.0 + if SYSTEM_BUTTONS { SYSTEM_BUTTONS_WIDTH } else { 0.0 }, 14.0);
         for collapsed in [false, true] {
-            let (a, c) = clicked(pos2(14.0, 14.0), 1, Some(collapsed));
+            let (a, c) = clicked(arrow, 1, Some(collapsed));
             assert!(a.toggle && !a.close && c.is_empty(), "the arrow: {c:?}");
         }
         if !SYSTEM_BUTTONS {

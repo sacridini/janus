@@ -7,11 +7,16 @@
 //! thread of the process starts or ends. Every read, every window that waits for one and the exit itself hang. Freed
 //! by the thread itself, before it ends, nothing waits under the lock.
 //!
+//! Only on Windows: elsewhere GDAL frees it in the destructor of a pthread key, under no lock, and a call of
+//! CPLCleanupTLS before anything used GDAL would take the key 0, not created yet, for its own (on macOS it is the
+//! system's: SIGBUS).
+//!
 //! So every thread that may use GDAL is made here; `clippy.toml` refuses the others.
 
 use std::sync::OnceLock;
 use std::thread::{JoinHandle, ScopedJoinHandle};
 
+#[cfg(windows)]
 unsafe extern "C" {
     fn CPLCleanupTLS();
 }
@@ -24,13 +29,17 @@ pub fn close_files_with(close: fn()) {
     let _ = FILES.set(close);
 }
 
-/// Frees what the current thread keeps: its files, then GDAL's (connections, thread-local options, last error).
+/// Frees what the current thread keeps: its files, then GDAL's (connections, thread-local options, last error), which
+/// GDAL frees by itself, right after, where it is not Windows.
 pub fn end() {
     if let Some(close) = FILES.get() {
         close();
     }
     // SAFETY: no GDAL call is under way on this thread; a later one makes its own again
-    unsafe { CPLCleanupTLS() };
+    #[cfg(windows)]
+    unsafe {
+        CPLCleanupTLS()
+    };
 }
 
 /// `end` when it goes out of scope, a panic included.
