@@ -50,14 +50,19 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.35.1; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.35.2; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.35.2">
+      <h2><a href="#v1.35.2">1.35.2</a><time datetime="2026-12-26">2026-12-26</time> <span class="rel-new">Latest</span></h2>
+      <p>the macOS installer is back, with everything 1.35.1 added (1.35.1 had none: a thread that ended before GDAL was used crashed there); nothing changes on Windows and Linux</p>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.35.2">Release page on GitHub</a></p>
+    </section>
     <section id="v1.35.1">
-      <h2><a href="#v1.35.1">1.35.1</a><time datetime="2026-12-24">2026-12-24</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.35.1">1.35.1</a><time datetime="2026-12-24">2026-12-24</time></h2>
       <ul>
         <li>Janus no longer freezes on Windows while it reads remote images (a composite or a download of a STAC catalog, for one: a deadlock with the network library of the installers, 1.35.0's too)</li>
         <li>each tool's window has its progress in its own title bar, collapsed too, so that several runs are seen at once, and the bar at the foot shows the last thing run</li>
@@ -158,13 +163,14 @@
       <p>Categorized colours every value: each distinct value of the column has a colour of its own (the palette repeats), with no grey Other class past the first 63 (a layer of 5,572 municipalities by code coloured only 63 of them); the Style window lists the first 63 classes and the no-value row</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.2">Release page on GitHub</a></p>
     </section>
-    <section id="v1.29.1">
-      <h2><a href="#v1.29.1">1.29.1</a><time datetime="2026-12-08">2026-12-08</time></h2>
-      <p>Filled polygons in seconds: the fill is tessellated by lyon (even-odd) instead of earcut, whose bridging of holes grew with the square of their number (Ecoregions2017 took ~85 s to fill, now ~2 s on top of the outlines), with no stray straight lines across the map, and Style... shows "Filling the polygons..." while it is built; Update installs by itself: Update and Download and install download the new version and run its installer (Janus closes, saving the session, and opens again), with no Install now click in between</p>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.1">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.29.1"><summary><span class="rv">1.29.1</span><time datetime="2026-12-08">2026-12-08</time><span class="rs">Filled polygons in seconds: the fill is tessellated by lyon (even-odd) instead of earcut, whose bridging of…</span></summary>
+        <div class="rel-body">
+          <p>Filled polygons in seconds: the fill is tessellated by lyon (even-odd) instead of earcut, whose bridging of holes grew with the square of their number (Ecoregions2017 took ~85 s to fill, now ~2 s on top of the outlines), with no stray straight lines across the map, and Style... shows "Filling the polygons..." while it is built; Update installs by itself: Update and Download and install download the new version and run its installer (Janus closes, saving the session, and opens again), with no Install now click in between</p>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.1">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.29.0"><summary><span class="rv">1.29.0</span><time datetime="2026-12-07">2026-12-07</time><span class="rs">A file of several bands without dates or band names whose bands have very different scales opens as a stack…</span></summary>
         <div class="rel-body">
           <ul>
