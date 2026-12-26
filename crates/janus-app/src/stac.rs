@@ -1179,7 +1179,8 @@ impl State {
                     .on_hover_text(
                         "The satellite's direction (ascending or descending) and relative orbit: scenes of one\n\
                      pass see the ground from the same side and angle. Mixing passes makes false steps\n\
-                     in the series; the pass with the most scenes is kept at first.",
+                     in the series; the pass with the most scenes is kept at first. With all of them,\n\
+                     two passes on one day are two dates, each with its time.",
                     );
             });
             if pick != s.orbit {
@@ -1206,8 +1207,14 @@ impl State {
             }
         });
         egui::ScrollArea::vertical().id_salt("stac dates").max_height(180.0).show(ui, |ui| {
+            let twice = stac::repeated_days(s.dates.iter().map(|d| &d.0));
             for (g, on) in &mut s.dates {
-                let date = janus_cube::dates::format_date(g.day as f64 * 86400.0, janus_cube::TimeGranularity::Day);
+                let mut date = janus_cube::dates::format_date(g.day as f64 * 86400.0, janus_cube::TimeGranularity::Day);
+                // two passes on one day: the time and the pass tell them apart
+                if twice.contains(&g.day) {
+                    date = janus_cube::dates::format_date(g.time, janus_cube::TimeGranularity::Hour);
+                    date += &g.pass.as_ref().map_or(String::new(), |p| format!("  {p}"));
+                }
                 let n = g.items.len();
                 let clouds = g.cloud.map_or(String::new(), |c| format!(", {c:.0}% clouds"));
                 ui.checkbox(on, format!("{date}  {n} scene{}{clouds}", if n > 1 { "s" } else { "" }));

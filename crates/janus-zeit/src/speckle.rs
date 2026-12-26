@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gdal::Metadata;
 use janus_cube::CubeInfo;
-use janus_cube::dates::civil_from_days;
+use janus_cube::dates::file_date;
 
 use crate::regularize::{read_date, to_cogs};
 
@@ -126,12 +126,6 @@ pub fn lee(x: f32, m: f32, v: f32, looks: f64) -> f32 {
     (m + k * (x - m)) as f32
 }
 
-/// The day's text, YYYYMMDD.
-fn ymd(time: f64) -> String {
-    let (y, m, d) = civil_from_days((time / 86400.0).floor() as i64);
-    format!("{y:04}{m:02}{d:02}")
-}
-
 /// A pointer written by several threads at places none shares.
 struct SendPtr(*mut f32);
 // SAFETY: the threads write disjoint pixels.
@@ -177,7 +171,7 @@ pub fn speckle(
     let mut temps: Vec<PathBuf> = Vec::with_capacity(t_n);
     for t in 0..t_n {
         // two dates of one day keep both
-        let day = ymd(info.layers[t].time);
+        let day = file_date(info.layers[t].time);
         let mut f = part.join(format!("{}_{day}.tif", opts.stem));
         let mut k = 2;
         while temps.contains(&f) {
@@ -192,6 +186,10 @@ pub fn speckle(
         }
         if !info.crs_wkt.is_empty() {
             ds.set_projection(&info.crs_wkt).map_err(|e| e.to_string())?;
+        }
+        // the radar's pass, for the chart's line per pass
+        if !info.layers[t].pass.is_empty() {
+            let _ = ds.set_metadata_item(janus_cube::stac::ORBIT_METADATA, &info.layers[t].pass, "");
         }
         for (b, name) in names.iter().enumerate() {
             let mut rb = ds.rasterband(b + 1).map_err(|e| e.to_string())?;

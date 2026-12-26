@@ -18,8 +18,8 @@ use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
 use crate::QaRule;
 use crate::stac::{
     Asset, BandChoice, CDSE_METADATA, DATETIME_METADATA, GRANULE_METADATA, Item, ORBIT_METADATA, SAS_METADATA,
-    SUN_AZIMUTH_METADATA, SUN_ZENITH_METADATA, asset_path_with_auth, azure_blob, circular_mean_deg, common_pass,
-    granule_href, group_by_day, iso_time,
+    SUN_AZIMUTH_METADATA, SUN_ZENITH_METADATA, asset_path_with_auth, azure_blob, circular_mean_deg, granule_href,
+    group_by_day, iso_time, repeated_days,
 };
 
 /// The grid of one asset: its CRS ("EPSG:n" or WKT), geotransform, size, data type, nodata.
@@ -433,6 +433,8 @@ pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool
     let grid = grid_over(bbox_in(spec.bbox, &crs)?, &crs, res, &first[&crs])?;
     // each date's VRT
     let groups = group_by_day(&spec.items);
+    // two passes of a radar on one day: every date of the series with its time
+    let timed = !repeated_days(&groups).is_empty();
     let warp_dir = spec.dir.join("warp");
     let mut templates: HashMap<String, String> = HashMap::new();
     let mut same: HashMap<(String, String), bool> = HashMap::new();
@@ -443,7 +445,11 @@ pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        let date = crate::dates::format_date(g.day as f64 * 86400.0, crate::TimeGranularity::Day);
+        let date = if timed {
+            crate::dates::file_time(g.time)
+        } else {
+            crate::dates::format_date(g.day as f64 * 86400.0, crate::TimeGranularity::Day)
+        };
         // the clearest item drawn last (on top)
         let mut order = g.items.clone();
         order.sort_by(|&a, &b| {
@@ -481,8 +487,8 @@ pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool
             let _ = writeln!(x, "    <MDI key=\"{DATETIME_METADATA}\">{}</MDI>", iso_time(spec.items[i].time));
         }
         // a radar's pass, when every item of the date saw the ground the same way
-        if let Some(p) = common_pass(&spec.items, &g.items) {
-            let _ = writeln!(x, "    <MDI key=\"{ORBIT_METADATA}\">{}</MDI>", xml_escape(&p));
+        if let Some(p) = &g.pass {
+            let _ = writeln!(x, "    <MDI key=\"{ORBIT_METADATA}\">{}</MDI>", xml_escape(p));
         }
         // Sentinel-2's angles come from the granules' metadata: their hrefs, as the items give them
         let granules: Vec<&str> = order.iter().filter_map(|&i| granule_href(&spec.items[i])).collect();
@@ -983,6 +989,8 @@ mod tests {
             let mut it = s2_item(id, day, 0.0, None);
             it.assets.get_mut("red").unwrap().href = source.to_string_lossy().into_owned();
             (it.orbit_state, it.relative_orbit) = (Some(state.into()), Some(relative));
+            it.collection = "sentinel-1-rtc".into();
+            it.time = day as f64 * 86400.0 + if state == "ascending" { 81000.0 } else { 35400.0 };
             it
         };
         let day = 19561;
@@ -1003,11 +1011,24 @@ mod tests {
         };
         let built = build(&spec, &|_, _| {}, &AtomicBool::new(false)).unwrap();
         let pass = |f: &str| gdal::Dataset::open(f).unwrap().metadata_item(ORBIT_METADATA, "");
-        assert_eq!(pass(&built.files[0]).as_deref(), Some("descending 83"));
-        assert_eq!(pass(&built.files[1]), None);
         let copies = download(&built.files, &dir.join("copies"), &|_, _| {}, &AtomicBool::new(false)).unwrap();
-        assert_eq!(pass(&copies[0]).as_deref(), Some("descending 83"));
-        assert_eq!(pass(&copies[1]), None);
+        for files in [&built.files, &copies] {
+            let info = crate::open_cube(files, &crate::BandSelection::default()).unwrap();
+            assert_eq!(info.granularity, crate::TimeGranularity::Hour);
+            assert_eq!(
+                info.layers.iter().map(|l| (l.label.as_str(), l.pass.as_str())).collect::<Vec<_>>(),
+                [
+                    ("2023-07-23 09:50", "descending 83"),
+                    ("2023-07-28 09:50", "descending 83"),
+                    ("2023-07-28 22:30", "ascending 90"),
+                ]
+            );
+        }
+        // one pass a day: the dates are days, as ever
+        let one = BuildSpec { items: spec.items[..3].to_vec(), dir: dir.join("one"), ..spec };
+        let built = build(&one, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert!(built.files[1].ends_with("2023-07-28.vrt"), "{:?}", built.files);
+        assert_eq!(pass(&built.files[1]).as_deref(), Some("descending 83"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

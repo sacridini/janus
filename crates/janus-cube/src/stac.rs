@@ -309,6 +309,12 @@ impl Item {
     pub fn day(&self) -> i64 {
         (self.time / 86400.0).floor() as i64
     }
+
+    /// Whether it is a radar's scene, by its polarizations or its collection.
+    pub fn is_radar(&self) -> bool {
+        let pol = |k: &String| ["vv", "vh", "hh", "hv"].iter().any(|p| k.eq_ignore_ascii_case(p));
+        self.collection.to_ascii_lowercase().starts_with("sentinel-1") || self.assets.keys().any(pol)
+    }
 }
 
 /// GDAL's name of a STAC data type ("uint16" -> "UInt16").
@@ -782,10 +788,15 @@ pub fn default_bands(choices: &[BandChoice], preset: Option<&[&str]>) -> Vec<Str
     v
 }
 
-/// Items of the same day (UTC), mosaicked into one date of the series.
+/// Items of the same day (UTC), mosaicked into one date of the series. A radar's are of one pass too: the two passes
+/// of a day see the ground from two sides, and are two dates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DateGroup {
     pub day: i64,
+    /// Unix seconds of its first item
+    pub time: f64,
+    /// the radar's pass its items share ("descending 83"), when they have one
+    pub pass: Option<String>,
     /// indices into the items
     pub items: Vec<usize>,
     /// the mean cloud cover of its items (%)
@@ -798,17 +809,31 @@ pub fn group_by_day(items: &[Item]) -> Vec<DateGroup> {
 
 /// The days of some of the items (`which`, indices into them).
 pub fn group_by_day_of(items: &[Item], which: &[usize]) -> Vec<DateGroup> {
-    let mut by: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    // the day and, of a radar, the pass: its direction and relative orbit
+    type Key<'a> = (i64, Option<(&'a str, Option<i64>)>);
+    let mut by: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
     for &i in which {
-        by.entry(items[i].day()).or_default().push(i);
+        let it = &items[i];
+        let pass = it.orbit_state.as_deref().filter(|_| it.is_radar()).map(|s| (s, it.relative_orbit));
+        by.entry((it.day(), pass)).or_default().push(i);
     }
-    by.into_iter()
-        .map(|(day, idx)| {
+    let mut groups: Vec<DateGroup> = by
+        .into_iter()
+        .map(|((day, _), idx)| {
             let c: Vec<f64> = idx.iter().filter_map(|&i| items[i].cloud).collect();
             let cloud = (!c.is_empty()).then(|| c.iter().sum::<f64>() / c.len() as f64);
-            DateGroup { day, items: idx, cloud }
+            let time = idx.iter().map(|&i| items[i].time).fold(f64::INFINITY, f64::min);
+            DateGroup { day, time, pass: common_pass(items, &idx), items: idx, cloud }
         })
-        .collect()
+        .collect();
+    groups.sort_by(|a, b| a.time.total_cmp(&b.time));
+    groups
+}
+
+/// The days with more than one date (a radar's two passes): the series' dates then need their time.
+pub fn repeated_days<'a>(groups: impl IntoIterator<Item = &'a DateGroup>) -> std::collections::BTreeSet<i64> {
+    let mut seen = std::collections::BTreeSet::new();
+    groups.into_iter().filter(|g| !seen.insert(g.day)).map(|g| g.day).collect()
 }
 
 /// A radar's pass over the area: its direction and relative orbit, the items of it. Scenes of one pass see the
@@ -835,7 +860,7 @@ fn pass_label(state: &str, relative: Option<i64>) -> String {
 }
 
 /// The pass all of the items `which` share ("descending 83"): None when they differ or one has none.
-pub fn common_pass(items: &[Item], which: &[usize]) -> Option<String> {
+fn common_pass(items: &[Item], which: &[usize]) -> Option<String> {
     let of = |i: usize| items[i].orbit_state.as_deref().map(|st| (st, items[i].relative_orbit));
     let first = of(*which.first()?)?;
     which.iter().all(|&i| of(i) == Some(first)).then(|| pass_label(first.0, first.1))
@@ -1392,6 +1417,19 @@ mod tests {
         assert_eq!((o[0].label(), o[0].items.clone()), ("descending 83".to_string(), vec![1, 2]));
         assert_eq!(group_by_day_of(&items, &o[1].items).len(), 1);
         assert!(orbits(&items[3..]).is_empty());
+        // two passes on a day are two dates, by their time; optical scenes of two orbits are still one
+        let vv = |st: &str, r: i64, h: f64| {
+            let mut it = pass(st, r);
+            it.time = (it.time / 86400.0).floor() * 86400.0 + h * 3600.0;
+            it.assets.insert("vv".into(), Asset::default());
+            it
+        };
+        let day = vec![vv("ascending", 10, 22.5), vv("descending", 83, 9.8), vv("descending", 83, 9.9)];
+        let g = group_by_day(&day);
+        assert_eq!(g.iter().map(|g| g.items.clone()).collect::<Vec<_>>(), [vec![1, 2], vec![0]]);
+        assert_eq!((g[0].pass.as_deref(), g[1].pass.as_deref()), (Some("descending 83"), Some("ascending 10")));
+        assert_eq!(repeated_days(&g).into_iter().collect::<Vec<_>>(), [day[0].day()]);
+        assert_eq!(group_by_day(&items[..3]).len(), 1);
         assert_eq!(display_index("sentinel-1-rtc"), Some("VVdB"));
         // a south-up proj:transform is not trusted (the file's grid is read instead)
         assert_eq!(geotransform(&json!([10.0, 0.0, 339780.0, 0.0, -10.0, 9016350.0])).map(|g| g[3]), Some(9016350.0));

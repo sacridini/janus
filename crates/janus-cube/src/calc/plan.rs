@@ -1000,8 +1000,10 @@ pub fn date_vars(info: &CubeInfo, t: usize) -> DateVars {
 /// The text of a date as a file's name, as open_cube reads it back.
 pub fn date_stem(info: &CubeInfo, t: usize) -> String {
     if info.time_is_date {
-        let g = info.granularity.max(crate::TimeGranularity::Year);
-        crate::dates::format_date(info.layers[t].time, g).replace([' ', ':'], "_")
+        match info.granularity.max(crate::TimeGranularity::Year) {
+            crate::TimeGranularity::Hour => crate::dates::file_time(info.layers[t].time),
+            g => crate::dates::format_date(info.layers[t].time, g),
+        }
     } else {
         format!("t{:04}", t + 1)
     }

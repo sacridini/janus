@@ -238,6 +238,7 @@ fn by_day(items: &[Item]) -> Vec<Value> {
         .map(|g| {
             json!({
                 "date": day_text(g.day),
+                "pass": g.pass,
                 "items": g.items.len(),
                 "cloud": g.cloud.map(|c| (c * 10.0).round() / 10.0),
             })

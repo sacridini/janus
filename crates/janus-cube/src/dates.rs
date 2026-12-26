@@ -51,6 +51,11 @@ static YMD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[^0-9])((?:19|20)[0-9]{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12][0-9]|3[01])(?:[^0-9]|$)")
         .unwrap()
 });
+// what follows a day written by Janus with its time: "2023-01-02T0950" (a file's name), "2023-01-02 09:50" (a label).
+// Not the compact times of products' names (20230102T095012): their series are of days.
+static HM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:T([01][0-9]|2[0-3])([0-5][0-9])| ([01][0-9]|2[0-3]):([0-5][0-9]))(?:[^0-9]|$)").unwrap()
+});
 // MODIS: A2001001
 static YDOY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"A((?:19|20)[0-9]{2})([0-9]{3})(?:[^0-9]|$)").unwrap());
 static YM: LazyLock<Regex> =
@@ -74,6 +79,15 @@ pub fn split_date(s: &str) -> Option<((f64, TimeGranularity), String)> {
     };
     if let Some(c) = YMD.captures(s) {
         let days = days_from_civil(num(&c, 1) as i32, num(&c, 2), num(&c, 3));
+        let (start, end) = (c.get(1).unwrap().start(), c.get(3).unwrap().end());
+        let dashed = end - start == 10 && s.as_bytes()[start + 4] == b'-' && s.as_bytes()[start + 7] == b'-';
+        if let Some(h) = dashed.then(|| HM.captures(&s[end..])).flatten() {
+            let (a, b) = if h.get(1).is_some() { (1, 2) } else { (3, 4) };
+            let secs = f64::from(num(&h, a) * 3600 + num(&h, b) * 60);
+            let without = format!("{}{}", &s[..end], &s[end + h.get(b).unwrap().end()..]);
+            let rest = split_date(&without).map_or(String::new(), |r| r.1);
+            return Some(((day_seconds(days) + secs, TimeGranularity::Hour), rest));
+        }
         return Some(((day_seconds(days), TimeGranularity::Day), rest(&c)));
     }
     if let Some(c) = YDOY.captures(s) {
@@ -129,6 +143,18 @@ pub fn format_date(t: f64, granularity: TimeGranularity) -> String {
     }
 }
 
+/// The text of a time in a file's name, as `parse_date` reads it back: the day, with the hour and minute when it is
+/// not midnight ("20230102", "2023-01-02T0950": a series with two radar passes on one day).
+pub fn file_date(t: f64) -> String {
+    let s = (t - (t / 86400.0).floor() * 86400.0) as i64;
+    if s < 60 { format_date(t, TimeGranularity::Day).replace('-', "") } else { file_time(t) }
+}
+
+/// The day, hour and minute in a file's name ("2023-01-02T0950").
+pub fn file_time(t: f64) -> String {
+    format_date(t, TimeGranularity::Hour).replace(' ', "T").replace(':', "")
+}
+
 /// Decimal year of Unix seconds (e.g. 2003.5).
 pub fn decimal_year(t: f64) -> f64 {
     let days = (t / 86400.0).floor() as i64;
@@ -165,6 +191,24 @@ mod tests {
         assert_eq!(rest("S2_20230811_NDVI").as_deref(), Some("S2_NDVI"));
         assert_eq!(rest("yr1985").as_deref(), Some("yr"));
         assert_eq!(rest("1985").as_deref(), Some(""));
+    }
+
+    /// The times Janus writes are read back; a product's compact time is not one.
+    #[test]
+    fn times_in_names() {
+        let t = days_from_civil(2023, 1, 2) as f64 * 86400.0 + (9 * 3600 + 50 * 60) as f64;
+        assert_eq!((file_time(t).as_str(), file_date(t).as_str()), ("2023-01-02T0950", "2023-01-02T0950"));
+        assert_eq!(file_date(t.div_euclid(86400.0) * 86400.0), "20230102");
+        for s in ["2023-01-02T0950", "speckle_2023-01-02T0950", "2023-01-02T0950_vv", "2023-01-02 09:50"] {
+            assert_eq!(parse_date(s), Some((t, TimeGranularity::Hour)), "{s}");
+        }
+        assert_eq!(split_date("s1_2023-01-02T0950_vv").unwrap().1, "s1_vv");
+        let day = t.div_euclid(86400.0) * 86400.0;
+        for s in
+            ["S1A_20230102T095012_x", "2023-01-02T095012", "2023-01-02_09_50", "2023-01-02_1030", "2023-01-02T9950"]
+        {
+            assert_eq!(parse_date(s), Some((day, TimeGranularity::Day)), "{s}");
+        }
     }
 
     #[test]

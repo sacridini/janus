@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use gdal::Metadata;
 use janus_cube::CubeInfo;
-use janus_cube::dates::civil_from_days;
+use janus_cube::dates::file_date;
 
 use crate::regularize::{read_date, to_cogs};
 
@@ -366,12 +366,6 @@ struct OutBand {
     from: Vec<usize>,
 }
 
-/// The day's text, YYYYMMDD.
-fn ymd(time: f64) -> String {
-    let (y, m, d) = civil_from_days((time / 86400.0).floor() as i64);
-    format!("{y:04}{m:02}{d:02}")
-}
-
 /// Whether two series have the same grid: size, geotransform and CRS.
 pub fn same_grid(a: &CubeInfo, b: &CubeInfo) -> bool {
     let gt = match (a.geo_transform, b.geo_transform) {
@@ -516,7 +510,7 @@ pub fn harmonize(
     // the files' names (two dates of one day keep both)
     let mut temps: Vec<PathBuf> = Vec::with_capacity(dates.len());
     for &(k, t) in &dates {
-        let day = ymd(sources[k].info.layers[t].time);
+        let day = file_date(sources[k].info.layers[t].time);
         let mut f = part.join(format!("{}_{day}.tif", opts.stem));
         let mut n = 2;
         while temps.contains(&f) {

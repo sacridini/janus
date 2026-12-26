@@ -61,6 +61,12 @@ pub fn day_text(secs: f64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// The day's text, with the hour and minute when it is not midnight (a series with two radar passes on one day).
+fn time_text(secs: f64) -> String {
+    let timed = secs.rem_euclid(86400.0) >= 60.0;
+    if timed { janus_cube::dates::format_date(secs, janus_cube::TimeGranularity::Hour) } else { day_text(secs) }
+}
+
 /// A file's stem without its dates (runs of 6 digits or more): what tells its band apart within a date.
 fn key_of(stem: &str) -> String {
     let mut out = String::new();
@@ -224,7 +230,7 @@ pub fn plan(files: &[String]) -> Result<BuildPlan, String> {
             }
             let date = PlanDate {
                 time: t as f64,
-                label: day_text(t as f64),
+                label: time_text(t as f64),
                 bands: vec![files.iter().map(|f| f.path.clone()).collect()],
             };
             planned.push((date, (true, files[0].bands), files));
@@ -249,7 +255,7 @@ pub fn plan(files: &[String]) -> Result<BuildPlan, String> {
         }
         let date = PlanDate {
             time: t as f64,
-            label: day_text(t as f64),
+            label: time_text(t as f64),
             bands: (0..n).map(|b| tiles.iter().map(|tile| tile[b].path.clone()).collect()).collect(),
         };
         let first: Vec<&Input> = tiles[0].clone();
@@ -398,7 +404,7 @@ pub fn build(
             return Err("cancelled".into());
         }
         progress(0.9 * k as f64 / plan.dates.len() as f64, &format!("{}: {}", d.label, "building its VRT"));
-        let name = format!("{stem}_{}", d.label.replace('-', ""));
+        let name = format!("{stem}_{}", janus_cube::dates::file_date(d.time));
         let dst = vrts.join(format!("{name}.vrt"));
         if plan.multiband {
             build_vrt(&dst, &d.bands[0], &common)?;
@@ -512,7 +518,7 @@ pub fn save_series(
     let (x0, y0) = (win[0] as f64, win[1] as f64);
     let wgt = [gt[0] + x0 * gt[1] + y0 * gt[2], gt[1], gt[2], gt[3] + x0 * gt[4] + y0 * gt[5], gt[4], gt[5]];
     let labels: Vec<String> =
-        info.layers.iter().map(|l| if info.time_is_date { day_text(l.time) } else { l.label.clone() }).collect();
+        info.layers.iter().map(|l| if info.time_is_date { time_text(l.time) } else { l.label.clone() }).collect();
     let _ = std::fs::remove_file(out);
     if opts.format != SaveFormat::Cog && out.exists() {
         let _ = std::fs::remove_dir_all(out);
