@@ -153,10 +153,11 @@ pub const CATALOGS: [Catalog; 4] = [
                 help: "Surface reflectance, 10 to 60 m, every 5 days (2015 on); SCL_20m masks clouds, shadows, cirrus and snow",
             },
             Collection {
-                id: "sentinel-1-grd",
-                name: "Sentinel-1 GRD (radar)",
-                bands: &["vv", "vh"],
-                help: "C-band SAR Ground Range Detected backscatter in VV and VH, 10 m (2014 on); keep one orbit",
+                id: "sentinel-1-global-mosaics",
+                name: "Sentinel-1 monthly mosaics (radar)",
+                bands: &["VV", "VH"],
+                help: "Radar backscatter (gamma0) in VV and VH, corrected for the terrain, 20 m: a mosaic a month of \
+                       every pass (IW mode), through the clouds",
             },
         ],
     },
@@ -871,9 +872,11 @@ pub fn orbits(items: &[Item]) -> Vec<Orbit> {
     v
 }
 
-/// What a collection's series is shown as when it opens (an index of the library): a radar's VV in dB.
+/// What a collection's series is shown as when it opens (an index of the library): the VV in dB of a radar's scenes
+/// known to be linear backscatter. Of others the values say it (radar.rs).
 pub fn display_index(collection: &str) -> Option<&'static str> {
-    collection.to_ascii_lowercase().starts_with("sentinel-1").then_some("VVdB")
+    let c = collection.to_ascii_lowercase();
+    (c.starts_with("sentinel-1") && c.contains("rtc")).then_some("VVdB")
 }
 
 /// Whether a collection's scenes have a cloud cover to filter by (a radar's do not).
@@ -1415,10 +1418,43 @@ mod tests {
         assert_eq!(cdse.url, "https://stac.dataspace.copernicus.eu/v1");
         let s2 = cdse.collections.iter().find(|c| c.id == "sentinel-2-l2a").unwrap();
         assert_eq!(s2.bands, &["B02_10m", "B03_10m", "B04_10m", "B08_10m", "B11_20m", "B12_20m", "SCL_20m"]);
-        let s1 = cdse.collections.iter().find(|c| c.id == "sentinel-1-grd").unwrap();
-        assert_eq!(s1.bands, &["vv", "vh"]);
-        assert_eq!(display_index("sentinel-1-grd"), Some("VVdB"));
-        assert!(!has_clouds("sentinel-1-grd"));
+        // the GRD scenes are digital numbers in the radar's geometry: neither offered nor taken for backscatter
+        assert!(!cdse.collections.iter().any(|c| c.id.contains("grd")));
+        assert_eq!(display_index("sentinel-1-grd"), None);
+        let s1 = cdse.collections.iter().find(|c| c.id == "sentinel-1-global-mosaics").unwrap();
+        assert_eq!(s1.bands, &["VV", "VH"]);
+        assert_eq!(display_index(s1.id), None);
+        assert!(!has_clouds(s1.id));
+    }
+
+    /// An item of CDSE's Sentinel-1 monthly mosaics, as its API answers: the grid, the type and the no data are its
+    /// assets' own.
+    #[test]
+    fn cdse_radar_mosaics() {
+        let asset = |pol: &str| {
+            json!({
+                "href": format!("s3://eodata/Global-Mosaics/Sentinel-1/S1SAR_L3_IW_MCM/2026/11/01/x/{pol}.tif"),
+                "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+                "proj:code": "EPSG:32720",
+                "proj:shape": [5004, 5004],
+                "proj:transform": [20.0, 0.0, 499980.0, 0.0, -20.0, 8900020.0],
+                "nodata": -32768,
+                "data_type": "float32",
+            })
+        };
+        let it = parse_item(&json!({
+            "id": "Sentinel-1_IW_mosaic_2026_M11_20LNP_0_0",
+            "collection": "sentinel-1-global-mosaics",
+            "geometry": null,
+            "properties": {"datetime": "2026-11-01T00:00:00.000000Z", "grid:code": "MGRS-20LNP"},
+            "assets": {"VV": asset("VV"), "VH": asset("VH")},
+        }))
+        .unwrap();
+        let vv = &it.assets["VV"];
+        assert_eq!((vv.crs.as_deref(), vv.shape), (Some("EPSG:32720"), Some([5004, 5004])));
+        assert_eq!(vv.gt, Some([499980.0, 20.0, 0.0, 8900020.0, 0.0, -20.0]));
+        assert_eq!((vv.data_type.as_deref(), vv.nodata), (Some("Float32"), Some(-32768.0)));
+        assert!(it.orbit_state.is_none() && orbits(&[it]).is_empty());
     }
 
     #[test]

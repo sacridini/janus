@@ -95,6 +95,12 @@ fn stac_geom(it: &Item, a: &Asset) -> Option<(String, [f64; 6], usize, usize)> {
     Some((crs, gt, s[1], s[0]))
 }
 
+/// A Sentinel-1 GRD scene as ESA makes it, with no map grid (some catalogs give theirs one).
+fn in_radar_geometry(it: &Item, bands: &[BandChoice]) -> bool {
+    it.collection.to_ascii_lowercase().contains("sentinel-1-grd")
+        && !bands.iter().any(|b| it.assets.get(&b.key).is_some_and(|a| stac_geom(it, a).is_some()))
+}
+
 /// The grid of a file, read with GDAL (a request or two).
 fn read_geom(path: &str) -> Result<Geom, String> {
     let ds = crate::open_raster(path).map_err(|e| format!("{path}: {e}"))?;
@@ -315,6 +321,12 @@ fn check_bdc_token(spec: &BuildSpec, now_unix: f64) -> Result<Option<String>, St
 pub fn build(spec: &BuildSpec, progress: &dyn Fn(f64, &str), cancel: &AtomicBool) -> Result<Built, String> {
     if spec.items.is_empty() || spec.bands.is_empty() {
         return Err("no items or no bands".into());
+    }
+    if spec.items.iter().all(|it| in_radar_geometry(it, &spec.bands)) {
+        return Err("these Sentinel-1 GRD scenes are in the radar's geometry (no map grid) and hold digital numbers, \
+                    not backscatter: they need calibration and terrain correction first. Use Planetary Computer's \
+                    Sentinel-1 RTC, or the monthly mosaics of the Copernicus Data Space"
+            .into());
     }
     if spec.cdse {
         crate::stac::configure_cdse_s3(spec.cdse_access_key.as_deref(), spec.cdse_secret_key.as_deref())?;
@@ -932,8 +944,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A date's VRT records the radar's pass its items share, none when they differ, and the downloaded copy keeps
-    /// it.
+    /// Sentinel-1 GRD scenes with no map grid are refused with the reason, before any key is asked for or file read.
+    #[test]
+    fn scenes_in_the_radars_geometry_are_refused() {
+        let asset =
+            Asset { href: "s3://eodata/x/vv.tiff".into(), data_type: Some("UInt16".into()), ..Default::default() };
+        let item = Item {
+            id: "S1A_IW_GRDH_1SDV".into(),
+            collection: "sentinel-1-grd".into(),
+            assets: [("vv".to_string(), asset)].into(),
+            ..Default::default()
+        };
+        let bands =
+            vec![BandChoice { key: "vv".into(), label: "VV".into(), wavelength_nm: None, quality: QaRule::None }];
+        assert!(in_radar_geometry(&item, &bands));
+        assert!(!in_radar_geometry(&Item { collection: "sentinel-1-rtc".into(), ..item.clone() }, &bands));
+        let spec = BuildSpec { items: vec![item], bands, cdse: true, ..Default::default() };
+        let e = build(&spec, &|_, _| {}, &AtomicBool::new(false)).unwrap_err();
+        assert!(e.contains("geometry"), "{e}");
+    }
+
+    /// A date's VRT records the radar's pass its items share, and the downloaded copy keeps it; the two passes of a
+    /// day are two dates, told apart by their time.
     #[test]
     fn a_date_records_the_pass_of_its_items() {
         let dir = std::env::temp_dir().join(format!("janus-cube-test-orbit-vrt-{}", std::process::id()));
