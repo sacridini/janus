@@ -2610,6 +2610,11 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   janela do sistema; composições e downloads param ao cancelar. Falta: ver as janelas novas num Mac.
 - 1.35.2: a 1.35.1 com o instalador do macOS, que ela não teve (`CPLCleanupTLS` antes de o GDAL ser usado: SIGBUS;
   agora só no Windows); a versão do Rust do CI fixada (1.101.0), a subir à mão.
+- 1.36.0: o tamanho das janelas segue o conteúdo, com mínimo e máximo (autoteste nas fontes 13 e 24); as sobras do
+  radar da 1.35.0: duas órbitas no mesmo dia são duas datas, com a hora; a linha por órbita salva no projeto; no CDSE,
+  os mosaicos mensais do Sentinel-1 no lugar do GRD sem calibração; poucos valores negativos não impedem os dB. Falta:
+  arrastar as bordas à mão, também num Mac; abrir um mosaico do CDSE (precisa de chaves S3) e ver se é linear ou dB;
+  `ZEIT_DEFAULTS` diz 365.25 para o `period` do `interpolate`, e o Zeit diz None (o resultado é o mesmo).
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
