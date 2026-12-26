@@ -1,5 +1,22 @@
 [
   {
+    "tag": "v1.36.0",
+    "version": "1.36.0",
+    "date": "2026-12-26",
+    "blocks": [
+      {
+        "ul": [
+          "windows are as tall as their content, with a least and a greatest size that grow with the font, so that none is enlarged into empty space nor shrunk until it hides its controls (the calculator, Class flows, Chips, Python history and the log stay free to grow)",
+          "a radar's two passes on one day are two dates, each with its time and its pass, no longer one mosaic",
+          "the chart's line per pass is kept in the project",
+          "Copernicus Data Space: Sentinel-1's monthly mosaics, corrected for the terrain, in place of the GRD scenes, which have no calibration",
+          "a radar series with a few negative pixels opens in dB too",
+          "the path fields of the saving windows no longer push \"Browse...\" out of them"
+        ]
+      }
+    ]
+  },
+  {
     "tag": "v1.35.2",
     "version": "1.35.2",
     "date": "2026-12-26",

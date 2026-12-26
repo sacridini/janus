@@ -50,14 +50,26 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.35.2; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.36.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.36.0">
+      <h2><a href="#v1.36.0">1.36.0</a><time datetime="2026-12-26">2026-12-26</time> <span class="rel-new">Latest</span></h2>
+      <ul>
+        <li>windows are as tall as their content, with a least and a greatest size that grow with the font, so that none is enlarged into empty space nor shrunk until it hides its controls (the calculator, Class flows, Chips, Python history and the log stay free to grow)</li>
+        <li>a radar's two passes on one day are two dates, each with its time and its pass, no longer one mosaic</li>
+        <li>the chart's line per pass is kept in the project</li>
+        <li>Copernicus Data Space: Sentinel-1's monthly mosaics, corrected for the terrain, in place of the GRD scenes, which have no calibration</li>
+        <li>a radar series with a few negative pixels opens in dB too</li>
+        <li>the path fields of the saving windows no longer push "Browse..." out of them</li>
+      </ul>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.36.0">Release page on GitHub</a></p>
+    </section>
     <section id="v1.35.2">
-      <h2><a href="#v1.35.2">1.35.2</a><time datetime="2026-12-26">2026-12-26</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.35.2">1.35.2</a><time datetime="2026-12-26">2026-12-26</time></h2>
       <p>the macOS installer is back, with everything 1.35.1 added (1.35.1 had none: a thread that ended before GDAL was used crashed there); nothing changes on Windows and Linux</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.35.2">Release page on GitHub</a></p>
     </section>
@@ -158,13 +170,14 @@
       <p>Pixels in register when zoomed in: an overview and the detail tiles over it (and a composite's images, a basemap's or web layer's coarse stand-ins) are a stack in which each place shows only the topmost image covering it, so a tile's nodata or transparent pixels no longer show the coarser image of another pixel grid under them (notches at every edge of the data), straight or reprojected, in the map, the other layers, the map panels and composites; a translucent or blended layer is blended once everywhere, and reprojected ones get their detail too</p>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.3">Release page on GitHub</a></p>
     </section>
-    <section id="v1.29.2">
-      <h2><a href="#v1.29.2">1.29.2</a><time datetime="2026-12-08">2026-12-08</time></h2>
-      <p>Categorized colours every value: each distinct value of the column has a colour of its own (the palette repeats), with no grey Other class past the first 63 (a layer of 5,572 municipalities by code coloured only 63 of them); the Style window lists the first 63 classes and the no-value row</p>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.2">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.29.2"><summary><span class="rv">1.29.2</span><time datetime="2026-12-08">2026-12-08</time><span class="rs">Categorized colours every value: each distinct value of the column has a colour of its own (the palette…</span></summary>
+        <div class="rel-body">
+          <p>Categorized colours every value: each distinct value of the column has a colour of its own (the palette repeats), with no grey Other class past the first 63 (a layer of 5,572 municipalities by code coloured only 63 of them); the Style window lists the first 63 classes and the no-value row</p>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.2">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.29.1"><summary><span class="rv">1.29.1</span><time datetime="2026-12-08">2026-12-08</time><span class="rs">Filled polygons in seconds: the fill is tessellated by lyon (even-odd) instead of earcut, whose bridging of…</span></summary>
         <div class="rel-body">
           <p>Filled polygons in seconds: the fill is tessellated by lyon (even-odd) instead of earcut, whose bridging of holes grew with the square of their number (Ecoregions2017 took ~85 s to fill, now ~2 s on top of the outlines), with no stray straight lines across the map, and Style... shows "Filling the polygons..." while it is built; Update installs by itself: Update and Download and install download the new version and run its installer (Janus closes, saving the session, and opens again), with no Install now click in between</p>
