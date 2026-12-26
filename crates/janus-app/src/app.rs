@@ -2785,15 +2785,15 @@ impl State {
     fn popups(&mut self, ctx: &egui::Context) {
         self.open_dialogs(ctx);
         if let Some(e) = self.error_popup.clone() {
-            let m = crate::panels::modal(egui::Id::new("error"), "Error").default_size(egui::vec2(460.0, 180.0)).show(
-                ctx,
-                |ui| {
+            let m = crate::panels::modal(egui::Id::new("error"), "Error")
+                .default_size(egui::vec2(460.0, 180.0))
+                .max_width(560.0)
+                .show(ctx, |ui| {
                     ui.heading("Error");
                     ui.set_max_width(560.0);
                     ui.add(egui::Label::new(&e).wrap());
                     ui.button("OK").clicked()
-                },
-            );
+                });
             if m.inner || m.should_close() {
                 self.error_popup = None;
             }
@@ -2806,6 +2806,7 @@ impl State {
             let mut open_kb = false;
             let m = crate::panels::modal(egui::Id::new("help"), "Shortcuts and usage")
                 .default_size(egui::vec2(760.0, 560.0))
+                .fills(egui::vec2(480.0, 320.0))
                 .show(ctx, |ui| {
                     ui.heading("Shortcuts and usage");
                     // its columns kept (no wrapping), scrolled both ways when larger than the window (a large font)

@@ -379,18 +379,18 @@ pub(crate) fn bar(
     asked
 }
 
-/// The edge or corner of `rect` under `p`.
+/// The edge or corner of `rect` under `p`, of the axes that resize (`axes.x`: the left and right edges).
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn edge_at(rect: Rect, p: Pos2) -> Option<ResizeDirection> {
+fn edge_at(rect: Rect, p: Pos2, axes: egui::Vec2b) -> Option<ResizeDirection> {
     if !rect.contains(p) {
         return None;
     }
     // the corners reach further along the edges: easier to take
-    let near = |d: f32, corner: f32| (d < EDGE, d < corner);
-    let (w, wc) = near(p.x - rect.left(), 3.0 * EDGE);
-    let (e, ec) = near(rect.right() - p.x, 3.0 * EDGE);
-    let (n, nc) = near(p.y - rect.top(), 3.0 * EDGE);
-    let (s, sc) = near(rect.bottom() - p.y, 3.0 * EDGE);
+    let near = |d: f32, corner: f32, on: bool| (on && d < EDGE, on && d < corner);
+    let (w, wc) = near(p.x - rect.left(), 3.0 * EDGE, axes.x);
+    let (e, ec) = near(rect.right() - p.x, 3.0 * EDGE, axes.x);
+    let (n, nc) = near(p.y - rect.top(), 3.0 * EDGE, axes.y);
+    let (s, sc) = near(rect.bottom() - p.y, 3.0 * EDGE, axes.y);
     if !(w || e || n || s) {
         return None;
     }
@@ -407,8 +407,8 @@ fn edge_at(rect: Rect, p: Pos2) -> Option<ResizeDirection> {
     })
 }
 
-/// The window's outline and its edges, which resize it: after its content, over it.
-pub(crate) fn frame(ui: &mut Ui, resizable: bool) {
+/// The window's outline and its edges, which resize it in the `axes` that may change: after its content, over it.
+pub(crate) fn frame(ui: &mut Ui, axes: egui::Vec2b) {
     if SYSTEM_BUTTONS {
         return;
     }
@@ -416,10 +416,10 @@ pub(crate) fn frame(ui: &mut Ui, resizable: bool) {
     let stroke = ui.visuals().window_stroke;
     let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, Id::new("window outline")));
     top.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
-    if !resizable {
+    if !axes.any() {
         return;
     }
-    let Some(dir) = ui.input(|i| i.pointer.latest_pos()).and_then(|p| edge_at(rect, p)) else { return };
+    let Some(dir) = ui.input(|i| i.pointer.latest_pos()).and_then(|p| edge_at(rect, p, axes)) else { return };
     // the edge under the pointer takes the press, not what is beneath
     let strip = match dir {
         ResizeDirection::North => rect.with_max_y(rect.top() + EDGE),
@@ -576,7 +576,7 @@ mod tests {
                 let a = bar(ui, "Speckle filter", collapsed, run.as_ref(), &mut 0);
                 asked.close |= a.close;
                 asked.toggle ^= a.toggle;
-                frame(ui, true);
+                frame(ui, egui::Vec2b::TRUE);
             });
             out.textures_delta.clear();
             cmds.extend(out.viewport_output.into_values().flat_map(|v| v.commands));
@@ -641,13 +641,31 @@ mod tests {
     #[test]
     fn edges_and_corners() {
         let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
-        assert_eq!(edge_at(r, pos2(200.0, 150.0)), None);
-        assert_eq!(edge_at(r, pos2(1.0, 150.0)), Some(ResizeDirection::West));
-        assert_eq!(edge_at(r, pos2(399.0, 150.0)), Some(ResizeDirection::East));
-        assert_eq!(edge_at(r, pos2(200.0, 299.0)), Some(ResizeDirection::South));
-        assert_eq!(edge_at(r, pos2(200.0, 1.0)), Some(ResizeDirection::North));
-        assert_eq!(edge_at(r, pos2(399.0, 291.0)), Some(ResizeDirection::SouthEast));
-        assert_eq!(edge_at(r, pos2(8.0, 1.0)), Some(ResizeDirection::NorthWest));
-        assert_eq!(edge_at(r, pos2(500.0, 1.0)), None);
+        let at = |x, y| edge_at(r, pos2(x, y), egui::Vec2b::TRUE);
+        assert_eq!(at(200.0, 150.0), None);
+        assert_eq!(at(1.0, 150.0), Some(ResizeDirection::West));
+        assert_eq!(at(399.0, 150.0), Some(ResizeDirection::East));
+        assert_eq!(at(200.0, 299.0), Some(ResizeDirection::South));
+        assert_eq!(at(200.0, 1.0), Some(ResizeDirection::North));
+        assert_eq!(at(399.0, 291.0), Some(ResizeDirection::SouthEast));
+        assert_eq!(at(8.0, 1.0), Some(ResizeDirection::NorthWest));
+        assert_eq!(at(500.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_fixed_axis_has_no_edges() {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let width = |x, y| edge_at(r, pos2(x, y), egui::Vec2b::new(true, false));
+        let height = |x, y| edge_at(r, pos2(x, y), egui::Vec2b::new(false, true));
+        // a fixed height: only the sides, the corners horizontal
+        assert_eq!(width(200.0, 299.0), None);
+        assert_eq!(width(200.0, 1.0), None);
+        assert_eq!(width(399.0, 291.0), Some(ResizeDirection::East));
+        assert_eq!(width(1.0, 1.0), Some(ResizeDirection::West));
+        // a fixed width: only the top and the foot
+        assert_eq!(height(1.0, 150.0), None);
+        assert_eq!(height(399.0, 299.0), Some(ResizeDirection::South));
+        assert_eq!(height(8.0, 1.0), Some(ResizeDirection::North));
+        assert_eq!(edge_at(r, pos2(1.0, 1.0), egui::Vec2b::FALSE), None);
     }
 }

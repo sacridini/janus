@@ -280,12 +280,12 @@ impl State {
             return;
         }
         let mut open = true;
-        crate::panels::window("Janus updates", ctx)
+        crate::panels::fitted_window("Janus updates", ctx, 420.0)
+            .fixed_width()
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(420.0)
-            .show(ctx, |ui| self.update_ui(ui));
+            .show(ctx, |ui| crate::panels::fitted_body(ui, |ui| self.update_ui(ui)));
         self.update.open &= open;
     }
 
@@ -453,7 +453,7 @@ impl State {
         if !self.about_open {
             return;
         }
-        let m = crate::panels::modal(egui::Id::new("about"), "About Janus").show(ctx, |ui| {
+        let m = crate::panels::modal(egui::Id::new("about"), "About Janus").fixed_width().show(ctx, |ui| {
             ui.set_width(360.0);
             ui.heading(format!("Janus {VERSION}"));
             ui.label("Raster time series analysis: change detection and validation");

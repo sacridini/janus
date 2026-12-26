@@ -511,8 +511,11 @@ impl State {
         }
         let mut open = true;
         // wide enough for the samples' two columns where the screen allows
-        let width = (ctx.content_rect().width() * 0.5).clamp(440.0, 860.0);
-        crate::panels::fitted_window("Classification", ctx, width)
+        let scale = crate::fit::scale_of(ctx);
+        let width = (ctx.content_rect().width() * 0.5).clamp(440.0 * scale, 860.0 * scale);
+        crate::panels::fitted_window("Classification", ctx, 440.0)
+            // (from the main window's width: not scaled again)
+            .default_width(width)
             .id(egui::Id::new("ml window"))
             .open(&mut open)
             .show(ctx, |ui| crate::panels::fitted_body(ui, |ui| self.ml_ui(ui)));

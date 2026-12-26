@@ -83,6 +83,7 @@ impl State {
             let o = &mut self.open_ui;
             let modal = crate::panels::modal(egui::Id::new("open url"), "Open URL")
                 .default_size(egui::vec2(520.0, 340.0))
+                .fixed_width()
                 .show(ctx, |ui| {
                 ui.set_width(font * 46.0 * 0.62);
                 ui.heading("Open URL");
@@ -152,6 +153,7 @@ impl State {
             let o = &mut self.open_ui;
             let modal = crate::panels::modal(egui::Id::new("choose a variable"), "Choose a variable")
                 .default_size(egui::vec2(460.0, 320.0))
+                .fixed_width()
                 .show(ctx, |ui| {
                     ui.set_width(font * 40.0 * 0.62);
                     ui.heading("Choose a variable");

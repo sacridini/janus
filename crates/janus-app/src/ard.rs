@@ -893,8 +893,11 @@ impl State {
             return;
         }
         let mut open = true;
-        let width = (ctx.content_rect().width() * 0.4).clamp(420.0, 700.0);
-        crate::panels::fitted_window("Analysis-ready data", ctx, width)
+        let scale = crate::fit::scale_of(ctx);
+        let width = (ctx.content_rect().width() * 0.4).clamp(420.0 * scale, 700.0 * scale);
+        crate::panels::fitted_window("Analysis-ready data", ctx, 420.0)
+            // (from the main window's width: not scaled again)
+            .default_width(width)
             .id(egui::Id::new("ard window"))
             .open(&mut open)
             .show(ctx, |ui| crate::panels::fitted_body(ui, |ui| self.ard_ui(ui)));

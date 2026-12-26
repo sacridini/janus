@@ -21,15 +21,15 @@ static KEPT: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 static AT: Mutex<usize> = Mutex::new(0);
 
 /// A window of Janus that can be detached: how it is found, opened and closed.
-struct Entry {
-    name: &'static str,
+pub(super) struct Entry {
+    pub(super) name: &'static str,
     /// the window's egui id
-    id: fn() -> Id,
-    open: fn(&mut State),
-    close: fn(&mut State),
+    pub(super) id: fn() -> Id,
+    pub(super) open: fn(&mut State),
+    pub(super) close: fn(&mut State),
 }
 
-fn entries() -> Vec<Entry> {
+pub(super) fn entries() -> Vec<Entry> {
     macro_rules! flag {
         ($name:expr, $id:expr, $($f:ident).+) => {
             Entry { name: $name, id: || Id::new($id), open: |s| s.$($f).+ = true, close: |s| s.$($f).+ = false }
@@ -488,7 +488,7 @@ impl State {
                 self.speckle.show = false;
                 crate::panels::set_detach_geoms(ctx, Vec::new());
                 next(st, "title bar: its size back; everything put back");
-                st.stage = 299;
+                st.stage = 434; // the windows' size limits (434-439, ui_test_window_limits), then 299
             }
             _ => {}
         }

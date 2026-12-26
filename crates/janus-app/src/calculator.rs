@@ -589,7 +589,7 @@ impl State {
             .open(&mut open)
             .resizable(true)
             .default_size(vec2(980.0, 600.0_f32.min(max_h)))
-            .min_size(vec2(560.0, 320.0))
+            .min_size(vec2(560.0, 320.0) * crate::fit::scale_of(ctx))
             .max_height(max_h)
             .show(ctx, |ui| self.calculator_ui(ui));
         if !open {

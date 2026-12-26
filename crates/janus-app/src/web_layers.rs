@@ -200,6 +200,12 @@ pub struct WebInfo {
 }
 
 impl WebInfo {
+    /// For the self-test: the answers of a map with nothing at the place clicked.
+    pub(crate) fn sample() -> Self {
+        let answers = vec![("self-test".to_string(), Some(Ok(Vec::new())))];
+        Self { at: (0.0, 0.0), answers, rx: std::sync::mpsc::channel().1 }
+    }
+
     /// Every map has answered.
     pub fn done(&self) -> bool {
         self.answers.iter().all(|a| a.1.is_some())
@@ -643,43 +649,46 @@ impl State {
     fn web_info_window(&mut self, ctx: &egui::Context) {
         let Some(inf) = &self.web.info else { return };
         let mut open = true;
-        crate::panels::window("Map info", ctx).open(&mut open).resizable(true).default_width(320.0).show(ctx, |ui| {
-            ui.label(RichText::new(format!("{:.5}, {:.5}", inf.at.1, inf.at.0)).weak())
-                .on_hover_text("The latitude and longitude clicked: what the web maps (WMS) say is there");
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for (k, (name, a)) in inf.answers.iter().enumerate() {
-                    ui.strong(name);
-                    match a {
-                        None => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label("asking the server...");
-                            });
-                        }
-                        Some(Err(e)) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
-                        }
-                        Some(Ok(v)) if v.is_empty() => {
-                            ui.label(RichText::new("nothing here").weak());
-                        }
-                        Some(Ok(v)) => {
-                            for (i, f) in v.iter().enumerate() {
-                                if !f.id.is_empty() {
-                                    ui.label(RichText::new(&f.id).weak());
-                                }
-                                egui::Grid::new(("web info", k, i)).num_columns(2).striped(true).show(ui, |ui| {
-                                    for (key, val) in &f.fields {
-                                        ui.label(key);
-                                        ui.add(egui::Label::new(val).wrap());
-                                        ui.end_row();
-                                    }
+        let w = crate::panels::fitted_window("Map info", ctx, 320.0).shrinkable().open(&mut open).resizable(true);
+        w.show(ctx, |ui| {
+            crate::panels::fitted_body(ui, |ui| {
+                ui.label(RichText::new(format!("{:.5}, {:.5}", inf.at.1, inf.at.0)).weak())
+                    .on_hover_text("The latitude and longitude clicked: what the web maps (WMS) say is there");
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (k, (name, a)) in inf.answers.iter().enumerate() {
+                        ui.strong(name);
+                        match a {
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label("asking the server...");
                                 });
                             }
+                            Some(Err(e)) => {
+                                ui.colored_label(ui.visuals().error_fg_color, e);
+                            }
+                            Some(Ok(v)) if v.is_empty() => {
+                                ui.label(RichText::new("nothing here").weak());
+                            }
+                            Some(Ok(v)) => {
+                                for (i, f) in v.iter().enumerate() {
+                                    if !f.id.is_empty() {
+                                        ui.label(RichText::new(&f.id).weak());
+                                    }
+                                    egui::Grid::new(("web info", k, i)).num_columns(2).striped(true).show(ui, |ui| {
+                                        for (key, val) in &f.fields {
+                                            ui.label(key);
+                                            ui.add(egui::Label::new(val).wrap());
+                                            ui.end_row();
+                                        }
+                                    });
+                                }
+                            }
                         }
+                        ui.add_space(6.0);
                     }
-                    ui.add_space(6.0);
-                }
-            });
+                });
+            })
         });
         if !open {
             self.web.info = None;

@@ -381,135 +381,137 @@ impl State {
         let Some((dir, p)) = self.prov.shown.clone() else { return };
         let mut open = true;
         let (mut again, mut copy) = (false, false);
-        crate::panels::window("Provenance", ctx).open(&mut open).default_width(560.0).show(ctx, |ui| {
-            let title = if p.tool_name.is_empty() { &p.tool } else { &p.tool_name };
-            ui.heading(title);
-            let state = match p.state.as_str() {
-                "done" => format!("done in {}", duration(p.seconds)),
-                "running" => "running (or ended with Janus closed)".into(),
-                s => format!("{s} after {}", duration(p.seconds)),
-            };
-            ui.label(format!("{}, {state}", p.started));
-            if !p.error.is_empty() {
-                ui.colored_label(theme::error(), &p.error);
-            }
-            ui.weak(format!(
-                "Janus {}, Zeit {} (zeit-core {})",
-                p.janus,
-                p.zeit,
-                &p.zeit_core[..p.zeit_core.len().min(10)]
-            ));
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-                egui::Grid::new("provenance").num_columns(2).spacing([12.0, 4.0]).striped(true).show(ui, |ui| {
-                    if let Some(s) = &p.series {
-                        ui.label("Series");
-                        ui.label(format!("{} ({} dates, {} .. {})", s.name, s.dates, s.first, s.last));
-                        ui.end_row();
-                        ui.label("");
-                        ui.weak(format!("{}, {} x {} px, {}", s.description, s.width, s.height, s.crs));
-                        ui.end_row();
-                        if !s.selection.is_empty() {
-                            ui.label("Shown");
-                            ui.label(&s.selection);
+        crate::panels::fitted_window("Provenance", ctx, 560.0).open(&mut open).show(ctx, |ui| {
+            crate::panels::fitted_body(ui, |ui| {
+                let title = if p.tool_name.is_empty() { &p.tool } else { &p.tool_name };
+                ui.heading(title);
+                let state = match p.state.as_str() {
+                    "done" => format!("done in {}", duration(p.seconds)),
+                    "running" => "running (or ended with Janus closed)".into(),
+                    s => format!("{s} after {}", duration(p.seconds)),
+                };
+                ui.label(format!("{}, {state}", p.started));
+                if !p.error.is_empty() {
+                    ui.colored_label(theme::error(), &p.error);
+                }
+                ui.weak(format!(
+                    "Janus {}, Zeit {} (zeit-core {})",
+                    p.janus,
+                    p.zeit,
+                    &p.zeit_core[..p.zeit_core.len().min(10)]
+                ));
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    egui::Grid::new("provenance").num_columns(2).spacing([12.0, 4.0]).striped(true).show(ui, |ui| {
+                        if let Some(s) = &p.series {
+                            ui.label("Series");
+                            ui.label(format!("{} ({} dates, {} .. {})", s.name, s.dates, s.first, s.last));
+                            ui.end_row();
+                            ui.label("");
+                            ui.weak(format!("{}, {} x {} px, {}", s.description, s.width, s.height, s.crs));
+                            ui.end_row();
+                            if !s.selection.is_empty() {
+                                ui.label("Shown");
+                                ui.label(&s.selection);
+                                ui.end_row();
+                            }
+                            ui.label("Files");
+                            ui.vertical(|ui| {
+                                for f in s.files.iter().take(6) {
+                                    ui.weak(f);
+                                }
+                                if s.files.len() > 6 {
+                                    ui.weak(format!("... {} files in all", s.files.len()));
+                                }
+                            });
                             ui.end_row();
                         }
-                        ui.label("Files");
-                        ui.vertical(|ui| {
-                            for f in s.files.iter().take(6) {
-                                ui.weak(f);
-                            }
-                            if s.files.len() > 6 {
-                                ui.weak(format!("... {} files in all", s.files.len()));
-                            }
-                        });
-                        ui.end_row();
-                    }
-                    if !p.scope.is_empty() {
-                        ui.label("Scope");
-                        ui.label(match p.window {
-                            Some([x0, y0, x1, y1]) => {
-                                format!(
-                                    "{}: columns {x0}..{x1}, rows {y0}..{y1} ({} x {} px)",
-                                    p.scope,
-                                    x1 - x0,
-                                    y1 - y0
-                                )
-                            }
-                            None => p.scope.clone(),
-                        });
-                        ui.end_row();
-                    }
-                    if let Some(n) = p.threads.filter(|&n| n > 0) {
-                        ui.label("Threads");
-                        ui.label(n.to_string());
-                        ui.end_row();
-                    }
-                    let tool = janus_zeit::manifest().tool(&p.tool);
-                    for (k, v) in &p.params {
-                        let changed = p.changed.contains(k);
-                        let name = tool
-                            .and_then(|t| t.params.iter().find(|q| &q.id == k))
-                            .map_or(k.clone(), |q| if q.label.is_empty() { k.clone() } else { q.label.clone() });
-                        let mut text = value_text(v);
-                        if changed && let Some(d) = tool.and_then(|t| t.params.iter().find(|q| &q.id == k)) {
-                            text += &format!("   (default {})", value_text(&d.default));
+                        if !p.scope.is_empty() {
+                            ui.label("Scope");
+                            ui.label(match p.window {
+                                Some([x0, y0, x1, y1]) => {
+                                    format!(
+                                        "{}: columns {x0}..{x1}, rows {y0}..{y1} ({} x {} px)",
+                                        p.scope,
+                                        x1 - x0,
+                                        y1 - y0
+                                    )
+                                }
+                                None => p.scope.clone(),
+                            });
+                            ui.end_row();
                         }
-                        if changed {
-                            ui.label(egui::RichText::new(name).color(theme::accent()).strong());
-                            ui.label(egui::RichText::new(text).color(theme::accent()));
-                        } else {
-                            ui.label(name);
-                            ui.weak(text);
+                        if let Some(n) = p.threads.filter(|&n| n > 0) {
+                            ui.label("Threads");
+                            ui.label(n.to_string());
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
-                    for (k, v) in &p.extra {
-                        ui.label(k.replace('_', " "));
-                        ui.add(egui::Label::new(value_text(v)).wrap());
-                        ui.end_row();
-                    }
-                    if !p.outputs.is_empty() {
-                        ui.label("Outputs");
-                        ui.vertical(|ui| {
-                            for o in &p.outputs {
-                                ui.label(&o.name).on_hover_text(&o.path);
+                        let tool = janus_zeit::manifest().tool(&p.tool);
+                        for (k, v) in &p.params {
+                            let changed = p.changed.contains(k);
+                            let name = tool
+                                .and_then(|t| t.params.iter().find(|q| &q.id == k))
+                                .map_or(k.clone(), |q| if q.label.is_empty() { k.clone() } else { q.label.clone() });
+                            let mut text = value_text(v);
+                            if changed && let Some(d) = tool.and_then(|t| t.params.iter().find(|q| &q.id == k)) {
+                                text += &format!("   (default {})", value_text(&d.default));
                             }
-                        });
-                        ui.end_row();
-                    }
+                            if changed {
+                                ui.label(egui::RichText::new(name).color(theme::accent()).strong());
+                                ui.label(egui::RichText::new(text).color(theme::accent()));
+                            } else {
+                                ui.label(name);
+                                ui.weak(text);
+                            }
+                            ui.end_row();
+                        }
+                        for (k, v) in &p.extra {
+                            ui.label(k.replace('_', " "));
+                            ui.add(egui::Label::new(value_text(v)).wrap());
+                            ui.end_row();
+                        }
+                        if !p.outputs.is_empty() {
+                            ui.label("Outputs");
+                            ui.vertical(|ui| {
+                                for o in &p.outputs {
+                                    ui.label(&o.name).on_hover_text(&o.path);
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
                 });
-            });
-            if !p.changed.is_empty() {
-                ui.weak("In the accent colour: the parameters not at the tool's default.");
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Run again with these parameters...")
-                    .on_hover_text(
-                        "The tool's window with them and the same scope (the same window on the same series)",
-                    )
-                    .clicked()
-                {
-                    again = true;
+                if !p.changed.is_empty() {
+                    ui.weak("In the accent colour: the parameters not at the tool's default.");
                 }
-                let py = ui.button("Python...");
-                let py = if p.python.is_empty() {
-                    py.on_hover_text(format!(
-                        "The run as data in the Python history's editor: its parameters, series and outputs\n({})",
-                        p.python_note
-                    ))
-                } else {
-                    py.on_hover_text(
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Run again with these parameters...")
+                        .on_hover_text(
+                            "The tool's window with them and the same scope (the same window on the same series)",
+                        )
+                        .clicked()
+                    {
+                        again = true;
+                    }
+                    let py = ui.button("Python...");
+                    let py = if p.python.is_empty() {
+                        py.on_hover_text(format!(
+                            "The run as data in the Python history's editor: its parameters, series and outputs\n({})",
+                            p.python_note
+                        ))
+                    } else {
+                        py.on_hover_text(
                         "The run's script in the Python history's editor: it reads the series over the run's window \
                          from its files,\nmakes the same calls and writes their maps as GeoTIFFs",
                     )
-                };
-                copy = py.clicked();
-                if ui.button("Open folder").clicked() {
-                    crate::platform::open_in_explorer(&dir.to_string_lossy());
-                }
-            });
+                    };
+                    copy = py.clicked();
+                    if ui.button("Open folder").clicked() {
+                        crate::platform::open_in_explorer(&dir.to_string_lossy());
+                    }
+                });
+            })
         });
         if again {
             self.run_again(&p);

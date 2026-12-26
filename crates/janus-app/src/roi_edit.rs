@@ -448,10 +448,7 @@ impl State {
                 if crs.is_empty() { "its own" } else { &crs }
             ));
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut s.path)
-                        .desired_width(ui.text_style_height(&egui::TextStyle::Body) * 30.0),
-                );
+                ui.add(egui::TextEdit::singleline(&mut s.path).desired_width(crate::fit::path_width(ui, 30.0)));
                 if ui.button("Browse...").clicked() {
                     let p = std::path::PathBuf::from(&s.path);
                     let mut d = rfd::FileDialog::new()

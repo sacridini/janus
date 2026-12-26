@@ -940,10 +940,7 @@ impl State {
                 .on_hover_text("Easier to read in R (tidyverse) or pandas, and with several layers of different dates");
             crate::panels::section(ui, "Save to");
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut e.path)
-                        .desired_width(ui.text_style_height(&egui::TextStyle::Body) * 34.0),
-                );
+                ui.add(egui::TextEdit::singleline(&mut e.path).desired_width(crate::fit::path_width(ui, 34.0)));
                 if ui.button("Browse...").clicked() {
                     let p = std::path::PathBuf::from(&e.path);
                     let mut d = rfd::FileDialog::new().add_filter("CSV table", &["csv"]);

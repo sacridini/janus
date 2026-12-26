@@ -242,7 +242,7 @@ impl State {
             .default_size(vec2((screen.width() * 0.75).min(1400.0), (screen.height() * 0.75).min(900.0)))
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(screen.center())
-            .min_size(vec2(420.0, 280.0))
+            .min_size(vec2(420.0, 280.0) * crate::fit::scale_of(ctx))
             .show(ctx, |ui| {
                 let size = ui.available_size();
                 self.class_flows_ui(ui, size, true);

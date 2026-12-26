@@ -165,6 +165,7 @@ impl State {
         let mut remove = None;
         let w = crate::panels::fitted_window("Exports", ctx, 600.0)
             .id(egui::Id::new("Exports"))
+            .shrinkable()
             .open(&mut open)
             .max_width(900.0);
         w.show(ctx, |ui| {

@@ -34,6 +34,9 @@ pub(crate) fn window<'a>(title: impl Into<egui::WidgetText>, ctx: &egui::Context
         os_resizable: true,
         collapsible: true,
         fitted: false,
+        shrinkable: false,
+        fixed_width: false,
+        max_width: None,
         inline_only: false,
     }
 }
@@ -92,6 +95,141 @@ enum Fit {
     Keep,
 }
 
+/// The inner sizes an OS window may have, its title bar and margins included (a filling window has no maximum:
+/// infinite).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Limits {
+    pub min: egui::Vec2,
+    pub max: egui::Vec2,
+}
+
+/// The heights a fitted window may have and the one it is given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Heights {
+    lo: f32,
+    hi: f32,
+    target: f32,
+}
+
+/// The least height of a fitted window and of a dialog.
+const FITTED_FLOOR: f32 = 140.0;
+const DIALOG_FLOOR: f32 = 100.0;
+
+/// The heights of a window whose content and frame are `total` tall: it is given its content's, up to the automatic
+/// limit `cap`; past that the user may make it taller, up to its content and the `screen`. A `shrinkable` one (a
+/// list) may also be made shorter.
+fn height_range(total: f32, cap: f32, screen: f32, floor: f32, shrinkable: bool) -> Heights {
+    let h = total.max(floor).round();
+    let screen = screen.max(floor).round();
+    let target = h.min(cap.max(floor).min(screen)).round();
+    Heights { lo: if shrinkable { floor.min(h) } else { target }, hi: h.min(screen), target }
+}
+
+/// The widths of a fitted window: from its default one (or what its content asks for, `need`) to `max` (or half as
+/// much again as the default), within the `screen`; never a maximum below the minimum.
+fn width_range(default: f32, max: Option<f32>, need: f32, screen: f32) -> (f32, f32) {
+    let min = default.max(need).min(screen).round();
+    (min, max.unwrap_or(1.5 * default).min(screen).round().max(min))
+}
+
+/// The width a fitted window's content asks for, past its default one: raised when the content is wider than the
+/// window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Widen {
+    /// the least width the content asks for (0: the default is enough)
+    need: f32,
+    /// a raise under way: the width and the overflow before it, and the need before it
+    tried: Option<(f32, f32, f32)>,
+    /// the content's width follows the window's: raising it would never end
+    follows: bool,
+    /// the window's width and the content's height last measured: a change of the height alone is a new content
+    seen: Option<(f32, f32)>,
+}
+
+impl Widen {
+    /// A frame of a window `now` wide whose content is `content` tall and `over` points wider than it. Returns a width
+    /// to go back to.
+    fn measure(&mut self, now: f32, content: f32, over: f32, screen: f32) -> Option<f32> {
+        if self.tried.is_none() {
+            match self.seen {
+                Some((w, h)) if (w - now).abs() <= 2.0 => {
+                    if (h - content).abs() > 3.0 {
+                        (self.need, self.follows) = (0.0, false);
+                        self.seen = Some((now, content));
+                    }
+                }
+                _ => self.seen = Some((now, content)),
+            }
+        }
+        if self.follows {
+            return None;
+        }
+        if let Some((width, overflow, need)) = self.tried {
+            // the raise is not there yet
+            if now < self.need - 2.0 {
+                return None;
+            }
+            self.tried = None;
+            self.seen = None;
+            if over > 2.0 && over > overflow - 0.5 * (now - width) {
+                (self.need, self.follows) = (need, true);
+                return Some(width);
+            }
+        }
+        if over > 2.0 {
+            let need = (now + over).ceil().min(screen);
+            if need > now + 0.5 {
+                self.tried = Some((now, over, self.need));
+                self.need = need;
+            }
+        }
+        None
+    }
+}
+
+/// How often a size the system does not give is asked for again (once given, it counts anew).
+const PUSHES: u8 = 3;
+
+/// Asking again for a size the window should have and has not: at most `PUSHES` times, the system given time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Push {
+    tries: u8,
+    wait: u32,
+}
+
+impl Push {
+    /// `off`: the window is not the size it should be. `true`: ask for it now.
+    fn ask(&mut self, off: bool) -> bool {
+        if !off {
+            *self = Self::default();
+        } else if self.wait > 0 {
+            self.wait -= 1;
+        } else if self.tries < PUSHES {
+            self.tries += 1;
+            self.wait = Given::FRAMES;
+            return true;
+        }
+        false
+    }
+
+    /// Whether something may still happen: the system's answer, or another try.
+    fn pending(&self, off: bool) -> bool {
+        off && (self.wait > 0 || self.tries < PUSHES)
+    }
+}
+
+/// What the content of a window was measured to be in the last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Measured {
+    /// what does not fit in the height
+    pub hidden: f32,
+    /// by how much it is wider than the window
+    pub over: f32,
+    /// its own width, and the room a scroll bar takes beside it
+    width: f32,
+    bar: f32,
+}
+
 /// Where a window of Janus is drawn and its transient OS viewport state. It lives in the context's memory under
 /// the window's id, so a window needs no field for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -105,11 +243,20 @@ pub(crate) struct WindowState {
     pub content: Option<egui::Vec2>,
     /// The last frame the window was asked for.
     seen: u64,
-    has_saved_geom: bool,
-    /// Its height is no longer the content's: fitted once (a dialog), or changed by the user (a fitted window).
-    auto_fitted: bool,
+    /// The height the user gave a fitted window, inside the range it has.
+    user: Option<f32>,
     /// The height a fitted window was given for its content.
     fit: Option<Given>,
+    /// The sizes its OS window may have.
+    limits: Option<Limits>,
+    widen: Widen,
+    /// The tries to bring the window within its limits (its width, and a filling window's both).
+    push: Push,
+    /// The times a height not given was asked for again.
+    pushed: u8,
+    /// What the content was in the last frame, and the tallest a fitted window is made on its own.
+    measured: Measured,
+    cap: f32,
     /// Only its title bar is there; the size it had, to go back to.
     pub collapsed: bool,
     open_size: Option<egui::Vec2>,
@@ -125,25 +272,29 @@ impl WindowState {
     pub fn begin_frame(&mut self, frame: u64) -> bool {
         let opening = self.seen == 0 || self.seen.saturating_add(1) < frame;
         if opening {
-            self.viewport = None;
-            self.content = None;
-            self.auto_fitted = false;
-            self.has_saved_geom = false;
-            self.at = None;
-            self.size = None;
-            self.fit = None;
-            self.collapsed = false;
-            self.open_size = None;
-            self.owned = false;
+            self.reset();
         }
         self.seen = frame;
         opening
     }
 
-    /// What a fitted window `now` tall does for its content to have the height `h`: it follows the content until the
-    /// user changes its height.
-    fn follow(&mut self, now: f32, h: f32) -> Fit {
-        let Some(f) = &mut self.fit else {
+    /// The height range a fitted window has: the content's, or only the height asked for when there is no choice.
+    fn bounds(&self, r: Heights, shrinkable: bool) -> (f32, f32) {
+        match self.fit {
+            Some(f) if !shrinkable && r.hi - r.lo <= 3.0 => (f.asked, f.asked),
+            _ => (r.lo, r.hi.max(r.lo)),
+        }
+    }
+
+    /// What a fitted window `now` tall does: it follows its content; a height the user gave it within an open range is
+    /// kept (a `shrinkable` one's until it is opened again), always clamped to the range.
+    fn follow(&mut self, now: f32, r: Heights, shrinkable: bool) -> Fit {
+        // the range the system held the window to until now, in which the user resized it (the content's may have
+        // changed in this very frame, laid out at the new size)
+        let (lo, hi) = self.limits.map_or((r.lo, r.hi), |l| (l.min.y, l.max.y));
+        let want = |user: Option<f32>| user.map_or(r.target, |u| u.clamp(r.lo, r.hi.max(r.lo))).round();
+        let Some(mut f) = self.fit else {
+            let h = want(self.user);
             self.fit = Some(Given { asked: h, height: h, waited: 0 });
             return Fit::Ask;
         };
@@ -151,35 +302,72 @@ impl WindowState {
             // asked for and not there yet: the system takes some frames; past them, what it gave is what there is
             if (now - f.height).abs() > 2.0 && f.waited < Given::FRAMES {
                 f.waited += 1;
+                self.fit = Some(f);
                 return Fit::Wait;
             }
             (f.height, f.waited) = (now, Given::SETTLED);
         } else if (now - f.height).abs() > 2.0 {
-            self.auto_fitted = true;
-            return Fit::Keep;
+            f.height = now;
+            // (one past the range, as egui reports a size asked of it for a frame, is the range's end)
+            if hi - lo > 3.0 {
+                self.user = Some(now.clamp(lo, hi));
+                f.asked = want(self.user);
+            }
         }
+        let h = want(self.user);
         // a few points of difference are left: no window that trembles
-        if (h - f.asked).abs() <= 3.0 {
-            return Fit::Keep;
+        let changed = (h - f.asked).abs() > 3.0;
+        if changed {
+            self.pushed = 0;
+            self.fit = Some(Given { asked: h, height: h, waited: 0 });
+            return Fit::Ask;
         }
-        *f = Given { asked: h, height: h, waited: 0 };
-        Fit::Ask
+        self.fit = Some(f);
+        let (lo, hi) = self.bounds(r, shrinkable);
+        if now >= lo - 2.0 && now <= hi + 2.0 {
+            self.pushed = 0;
+        } else if self.pushed < PUSHES {
+            self.pushed += 1;
+            let h = now.clamp(lo, hi);
+            self.fit = Some(Given { asked: h, height: h, waited: 0 });
+            return Fit::Ask;
+        }
+        Fit::Keep
     }
 
     /// Resets transient viewport state when the window is closed.
     pub fn closed(&mut self) {
-        self.viewport = None;
-        self.content = None;
+        self.reset();
         self.seen = 0;
-        self.at = None;
-        self.size = None;
-        self.auto_fitted = false;
-        self.has_saved_geom = false;
-        self.fit = None;
-        self.collapsed = false;
-        self.open_size = None;
-        self.owned = false;
     }
+
+    fn reset(&mut self) {
+        *self = Self { seen: self.seen, seen_run: self.seen_run, ..Self::default() };
+    }
+}
+
+/// What the self-test reads of a window in an OS window of its own.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SizeReport {
+    pub viewport: egui::ViewportId,
+    pub content: egui::Vec2,
+    pub measured: Measured,
+    pub limits: Limits,
+    pub frame: f32,
+    pub cap: f32,
+}
+
+pub(crate) fn size_report(ctx: &egui::Context, id: egui::Id) -> Option<SizeReport> {
+    let st = detach_load(ctx, id);
+    let (viewport, content) = detached_viewport(ctx, id)?;
+    Some(SizeReport {
+        viewport,
+        content,
+        measured: st.measured,
+        limits: st.limits?,
+        frame: frame_height(ctx),
+        cap: st.cap,
+    })
 }
 
 fn detach_key(id: egui::Id) -> egui::Id {
@@ -194,9 +382,9 @@ fn detach_store(ctx: &egui::Context, id: egui::Id, st: WindowState) {
     ctx.data_mut(|d| d.insert_temp(detach_key(id), st));
 }
 
-/// How much of a fitted window's content does not fit in it.
-fn hidden_content_key(vid: egui::ViewportId) -> egui::Id {
-    egui::Id::new(("hidden content h", vid))
+/// How a window's content was measured while it was drawn (`scrolled`).
+fn measure_key(vid: egui::ViewportId) -> egui::Id {
+    egui::Id::new(("window content measured", vid))
 }
 
 /// The viewport the window was drawn in during the last frame and the size of its content (None while it is not
@@ -239,20 +427,22 @@ pub(crate) fn is_collapsed(ctx: &egui::Context, id: egui::Id) -> bool {
 }
 
 /// Collapses or expands the window being drawn: its OS window becomes as tall as its title bar, or as it was.
-fn toggle_collapsed(ctx: &egui::Context, st: &mut WindowState, min_size: egui::Vec2) {
+fn toggle_collapsed(ctx: &egui::Context, st: &mut WindowState) {
     use egui::ViewportCommand::{InnerSize, MinInnerSize};
     let Some(now) = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()) else { return };
+    let Some(lim) = st.limits else { return };
     st.collapsed = !st.collapsed;
     if st.collapsed {
         st.open_size = Some(now);
         let h = crate::title_bar::height(ctx);
-        ctx.send_viewport_cmd(MinInnerSize(vec2(min_size.x.max(200.0), h)));
+        ctx.send_viewport_cmd(MinInnerSize(vec2(lim.min.x, h)));
         ctx.send_viewport_cmd(InnerSize(vec2(now.x, h)));
     } else {
-        let size = st.open_size.take().unwrap_or(min_size);
+        let size = st.open_size.take().unwrap_or(lim.min).max(lim.min).min(lim.max);
         if let Some(f) = &mut st.fit {
             (f.height, f.waited) = (size.y, 0);
         }
+        ctx.send_viewport_cmd(MinInnerSize(lim.min));
         ctx.send_viewport_cmd(InnerSize(size));
     }
     ctx.request_repaint();
@@ -322,20 +512,17 @@ fn window_start(
     title: &str,
     init_size: egui::Vec2,
     pos: Option<egui::Pos2>,
-    _fitted: bool,
 ) {
     let (main_outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
     let saved = detach_geoms(ctx).into_iter().find(|(k, _)| k == title).map(|e| e.1);
     if let Some([x, y, w, h]) = saved {
         st.size = Some(vec2(w, h));
-        st.has_saved_geom = true;
         let saved_pos = egui::pos2(x, y);
         if plausible_position(saved_pos, main_outer, monitor) {
             st.at = Some(saved_pos);
         }
     } else {
         st.size = Some(init_size);
-        st.has_saved_geom = false;
     }
     if st.at.is_none() {
         if let Some(p) = pos {
@@ -356,22 +543,27 @@ fn plausible_position(pos: egui::Pos2, main: Option<Rect>, monitor: Option<egui:
     main.expand2(monitor).contains(pos)
 }
 
-/// The OS window's builder: titled, sized, min-sized, resizable, with icon and initial position.
+/// The OS window's builder: titled, sized, within its limits, resizable, with icon and initial position. The inner
+/// size is the one it opened with (egui resizes a window whose builder changes it).
 fn os_window_builder(
     ctx: &egui::Context,
     title: &str,
     st: &mut WindowState,
-    min_size: egui::Vec2,
     default_size: egui::Vec2,
     resizable: bool,
 ) -> egui::ViewportBuilder {
     let size = st.size.unwrap_or(default_size);
-    let min_h = if st.collapsed { crate::title_bar::height(ctx) } else { min_size.y.max(100.0) };
+    let lim = st.limits.unwrap_or(Limits { min: vec2(200.0, 100.0), max: egui::Vec2::INFINITY });
+    let min_h = if st.collapsed { crate::title_bar::height(ctx) } else { lim.min.y };
     let mut builder = egui::ViewportBuilder::default()
         .with_title(format!("Janus - {title}"))
-        .with_inner_size([size.x.max(min_size.x), size.y.max(min_size.y)])
-        .with_min_inner_size([min_size.x.max(200.0), min_h])
+        .with_inner_size(size)
+        .with_min_inner_size([lim.min.x, min_h])
         .with_resizable(resizable);
+    // a window with a maximum always gives one: egui keeps the last one otherwise
+    if lim.max.x.is_finite() {
+        builder = builder.with_max_inner_size(lim.max);
+    }
     builder = crate::title_bar::undecorated(builder);
     if let Some(icon) = window_icon(ctx) {
         builder = builder.with_icon(icon);
@@ -380,6 +572,137 @@ fn os_window_builder(
         builder = builder.with_position(at);
     }
     builder
+}
+
+/// How a window's size follows its content.
+#[derive(Clone, Copy)]
+struct Rules {
+    fitted: bool,
+    shrinkable: bool,
+    /// the content sets its width (`ui.set_width`): the window's is the content's
+    fixed_width: bool,
+    /// the default width and the maximum given, at the current font
+    width: f32,
+    max_width: Option<f32>,
+    floor: f32,
+    /// a filling window's minimum
+    min_size: egui::Vec2,
+}
+
+/// What is around a window: the main window, the screen and the tallest a fitted one is made on its own.
+#[derive(Clone, Copy)]
+struct Around {
+    main: Option<Rect>,
+    monitor: Option<egui::Vec2>,
+    cap: f32,
+}
+
+impl Around {
+    fn of(ctx: &egui::Context) -> Self {
+        let (main, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
+        Self { main, monitor, cap: fitted_height(ctx) * 0.85 }
+    }
+
+    /// The largest inner size a window is given on the screen.
+    fn screen(&self) -> egui::Vec2 {
+        self.monitor.map_or(vec2(f32::MAX, self.cap), |m| vec2(m.x - 40.0, m.y - 80.0))
+    }
+}
+
+impl Rules {
+    /// The limits of a window that opens, before its content is measured.
+    fn first_limits(&self, around: &Around) -> Limits {
+        let screen = around.screen();
+        if !self.fitted {
+            return Limits { min: self.filling_min(screen), max: egui::Vec2::INFINITY };
+        }
+        let (min_w, max_w) = if self.fixed_width {
+            (200.0, screen.x.min(10_000.0))
+        } else {
+            width_range(self.width, self.max_width, 0.0, screen.x)
+        };
+        Limits { min: vec2(min_w, self.floor), max: vec2(max_w, screen.y.max(around.cap).max(self.floor)) }
+    }
+
+    fn filling_min(&self, screen: egui::Vec2) -> egui::Vec2 {
+        vec2(self.min_size.x.min(screen.x).max(200.0), self.min_size.y.min(screen.y).max(100.0))
+    }
+}
+
+/// What an OS window has beside its content: the panel's margins and the outline.
+fn frame_width(ctx: &egui::Context) -> f32 {
+    let margin = egui::Frame::central_panel(&ctx.global_style()).inner_margin;
+    f32::from(margin.left) + f32::from(margin.right) + 2.0
+}
+
+/// The window's limits after its content was drawn (in its viewport), and the size asked of the system when it
+/// should be another. `true`: the size is settled (it may be kept).
+fn size_window(ctx: &egui::Context, st: &mut WindowState, rules: Rules, around: Around) -> bool {
+    use egui::ViewportCommand::{InnerSize, MaxInnerSize, MinInnerSize, OuterPosition};
+    let (inner, outer, minimized) = ctx.input(|i| {
+        let v = i.viewport();
+        (v.inner_rect, v.outer_rect, v.minimized)
+    });
+    let Some(now) = inner.map(|r| r.size()).filter(|s| s.y >= 30.0 && minimized != Some(true)) else { return false };
+    let screen = around.screen();
+    let measured = st.measured;
+    let mut back = None;
+    let mut fit = Fit::Keep;
+    let limits = if rules.fitted {
+        let Some(content) = st.content.filter(|c| c.y + measured.hidden > 1.0) else { return false };
+        let content_h = content.y + measured.hidden;
+        let (min_w, max_w) = if rules.fixed_width {
+            let w = (measured.width + measured.bar + frame_width(ctx)).ceil().min(screen.x);
+            (w, w)
+        } else {
+            // (a window not yet, or no longer, within its limits says nothing of what its content asks for)
+            if st.limits.is_none_or(|l| now.x >= l.min.x - 2.0 && now.x <= l.max.x + 2.0) {
+                back = st.widen.measure(now.x, content_h, measured.over, screen.x);
+            }
+            width_range(rules.width, rules.max_width, st.widen.need, screen.x)
+        };
+        let r = height_range(content_h + frame_height(ctx), around.cap, screen.y, rules.floor, rules.shrinkable);
+        fit = st.follow(now.y, r, rules.shrinkable);
+        let (lo, hi) = st.bounds(r, rules.shrinkable);
+        Limits { min: vec2(min_w, lo), max: vec2(max_w, hi) }
+    } else {
+        Limits { min: rules.filling_min(screen), max: egui::Vec2::INFINITY }
+    };
+    let changed = st.limits != Some(limits);
+    if changed {
+        st.limits = Some(limits);
+        st.push = Push::default();
+        // the limits before the size: the old maximum would clamp the new one
+        ctx.send_viewport_cmd(MinInnerSize(limits.min));
+        if limits.max.x.is_finite() {
+            ctx.send_viewport_cmd(MaxInnerSize(limits.max));
+        }
+    }
+    let width = back.unwrap_or(now.x).max(limits.min.x).min(limits.max.x);
+    let off = if rules.fitted {
+        (width - now.x).abs() > 2.0
+    } else {
+        now.x < limits.min.x - 2.0 || now.y < limits.min.y - 2.0
+    };
+    let push = st.push.ask(off);
+    if fit == Fit::Ask || push {
+        let height = match st.fit {
+            Some(f) if rules.fitted && f.waited < Given::SETTLED => f.asked,
+            _ => now.y.max(limits.min.y).min(limits.max.y),
+        };
+        // over the main window it stays within it: moved up rather than off the screen's foot
+        if height > now.y
+            && let Some(p) = outer.zip(around.main).and_then(|(o, m)| raised(o, height, m))
+        {
+            ctx.send_viewport_cmd(OuterPosition(p));
+        }
+        ctx.send_viewport_cmd(InnerSize(vec2(width, height)));
+    }
+    let pending = changed || fit != Fit::Keep || st.widen.tried.is_some() && off || st.push.pending(off);
+    if pending {
+        ctx.request_repaint();
+    }
+    !pending
 }
 
 /// A window of Janus (`window`, `fitted_window`): drawn natively as an OS window (an egui viewport) that can be
@@ -397,6 +720,12 @@ pub(crate) struct PanelWindow<'a> {
     os_resizable: bool,
     collapsible: bool,
     fitted: bool,
+    /// A list that may be made shorter than its content.
+    shrinkable: bool,
+    /// The content sets the width (`ui.set_width`).
+    fixed_width: bool,
+    /// The widest a fitted window gets, at the default font size.
+    max_width: Option<f32>,
     inline_only: bool,
 }
 
@@ -412,7 +741,7 @@ impl<'a> PanelWindow<'a> {
     }
     pub fn resizable(mut self, r: impl Into<egui::Vec2b>) -> Self {
         let r = r.into();
-        if !self.fitted {
+        if !self.fitted || !r.any() {
             self.os_resizable = r.any();
         }
         self.win = self.win.resizable(r);
@@ -473,10 +802,23 @@ impl<'a> PanelWindow<'a> {
     }
     pub fn max_width(mut self, w: f32) -> Self {
         self.win = self.win.max_width(w);
+        self.max_width = Some(w);
         self
     }
     pub fn max_height(mut self, h: f32) -> Self {
         self.win = self.win.max_height(h);
+        self
+    }
+
+    /// A fitted window the user may make shorter than its content (a list, scrolled).
+    pub fn shrinkable(mut self) -> Self {
+        self.shrinkable = true;
+        self
+    }
+
+    /// A fitted window as wide as its content, which sets its own width.
+    pub fn fixed_width(mut self) -> Self {
+        self.fixed_width = true;
         self
     }
 
@@ -493,8 +835,22 @@ impl<'a> PanelWindow<'a> {
         ctx: &egui::Context,
         add: impl FnOnce(&mut Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        let Self { mut win, title, id, open, pos, size, min_size, os_resizable, collapsible, fitted, inline_only } =
-            self;
+        let Self {
+            mut win,
+            title,
+            id,
+            open,
+            pos,
+            size,
+            min_size,
+            os_resizable,
+            collapsible,
+            fitted,
+            shrinkable,
+            fixed_width,
+            max_width,
+            inline_only,
+        } = self;
         if matches!(open, Some(&mut false)) {
             return None;
         }
@@ -510,14 +866,28 @@ impl<'a> PanelWindow<'a> {
             detach_store(ctx, id, st);
             return out;
         }
+        let scale = crate::fit::scale_of(ctx);
+        let around = Around::of(ctx);
+        let rules = Rules {
+            fitted,
+            shrinkable,
+            fixed_width,
+            width: size.x,
+            max_width: max_width.map(|w| w * scale),
+            floor: FITTED_FLOOR,
+            min_size,
+        };
         let opening = st.begin_frame(frame);
         if opening {
-            window_start(ctx, &mut st, &title, size, pos, fitted);
+            window_start(ctx, &mut st, &title, size, pos);
+            let lim = rules.first_limits(&around);
+            st.limits = Some(lim);
+            st.size = st.size.map(|s| s.max(lim.min).min(lim.max));
         }
+        st.cap = around.cap;
         let vid = detached_viewport_id(id);
-        ctx.data_mut(|d| d.remove_temp::<f32>(hidden_content_key(vid)));
-        let (max_auto_h, main) = (fitted_height(ctx) * 0.85, ctx.input(|i| i.viewport().outer_rect));
-        let builder = os_window_builder(ctx, &title, &mut st, min_size, size, os_resizable);
+        ctx.data_mut(|d| d.remove_temp::<Measured>(measure_key(vid)));
+        let builder = os_window_builder(ctx, &title, &mut st, size, os_resizable);
         let mut add = Some(add);
         let run = crate::title_bar::progress_of(ctx, id);
         let closed = ctx.show_viewport_immediate(vid, builder, |ui, _class| {
@@ -531,38 +901,17 @@ impl<'a> PanelWindow<'a> {
             if !st.collapsed {
                 egui::CentralPanel::default().show(ui, |ui| {
                     if let Some(add) = add.take() {
-                        st.content = Some(ui.scope(add).response.rect.size());
+                        show_content(ui, &mut st, add);
                     }
                 });
             }
-            crate::title_bar::frame(ui, os_resizable && !st.collapsed);
+            crate::title_bar::frame(ui, edges(&st, os_resizable));
             let was_collapsed = st.collapsed;
             if asked.toggle {
-                toggle_collapsed(ui.ctx(), &mut st, min_size);
+                toggle_collapsed(ui.ctx(), &mut st);
             }
-            let mut resized_now = false;
-            if fitted && !st.auto_fitted && !st.collapsed && !asked.toggle {
-                let hidden = ui.ctx().data(|d| d.get_temp::<f32>(hidden_content_key(vid))).unwrap_or(0.0);
-                let content_h = st.content.map_or(0.0, |c| c.y + hidden);
-                let (now, outer) = ui.ctx().input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));
-                if let Some(now) = now.map(|r| r.size()).filter(|n| content_h > 1.0 && n.y >= 60.0) {
-                    let min_h = min_size.y.max(140.0);
-                    let h = (content_h + frame_height(ui.ctx())).clamp(min_h, max_auto_h.max(min_h)).round();
-                    let fit = st.follow(now.y, h);
-                    if fit == Fit::Ask {
-                        // over the main window it stays within it: moved up rather than off the screen's foot
-                        if let Some(p) = outer.zip(main).and_then(|(o, m)| raised(o, h, m)) {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
-                        }
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(now.x, h)));
-                    }
-                    resized_now = fit != Fit::Keep;
-                    if resized_now {
-                        ui.ctx().request_repaint();
-                    }
-                }
-            }
-            if !resized_now && !asked.toggle {
+            let settled = !asked.toggle && (st.collapsed || size_window(ui.ctx(), &mut st, rules, around));
+            if settled || was_collapsed && !asked.toggle {
                 record_geom(ui.ctx(), &title, was_collapsed.then_some(st.open_size).flatten());
             }
             asked.close || ui.input(|i| i.viewport().close_requested())
@@ -576,6 +925,30 @@ impl<'a> PanelWindow<'a> {
         detach_store(ctx, id, st);
         None
     }
+}
+
+/// Draws a window's content in its OS window's panel, measured.
+fn show_content<R>(ui: &mut Ui, st: &mut WindowState, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = ui.available_width();
+    let out = ui.scope(add);
+    let size = out.response.rect.size();
+    let vid = ui.ctx().viewport_id();
+    let mut m = ui
+        .ctx()
+        .data(|d| d.get_temp::<Measured>(measure_key(vid)))
+        .unwrap_or_else(|| Measured { width: size.x, ..Measured::default() });
+    m.over = m.over.max(size.x - room).max(0.0);
+    st.content = Some(size);
+    st.measured = m;
+    out.inner
+}
+
+/// Which edges of a window resize it: none of a collapsed one, nor in an axis where it has one size only.
+fn edges(st: &WindowState, resizable: bool) -> egui::Vec2b {
+    if !resizable || st.collapsed {
+        return egui::Vec2b::FALSE;
+    }
+    st.limits.map_or(egui::Vec2b::TRUE, |l| egui::Vec2b::new(l.max.x - l.min.x > 0.5, l.max.y - l.min.y > 0.5))
 }
 
 /// What a dialog's content gave and whether it asks to be closed (`egui::ModalResponse`'s `inner` and
@@ -599,10 +972,23 @@ pub(crate) struct PanelModal {
     id: egui::Id,
     title: String,
     default_size: egui::Vec2,
+    fills: bool,
+    fixed_width: bool,
+    /// the content's own maximum width
+    max_width: Option<f32>,
+    min_size: egui::Vec2,
 }
 
 pub(crate) fn modal(id: egui::Id, title: &str) -> PanelModal {
-    PanelModal { id, title: title.to_string(), default_size: vec2(480.0, 320.0) }
+    PanelModal {
+        id,
+        title: title.to_string(),
+        default_size: vec2(480.0, 320.0),
+        fills: false,
+        fixed_width: false,
+        max_width: None,
+        min_size: vec2(240.0, DIALOG_FLOOR),
+    }
 }
 
 impl PanelModal {
@@ -611,8 +997,27 @@ impl PanelModal {
         self
     }
 
+    /// A dialog whose content fills the room it has (it does not follow it), at least `min` (at the default font).
+    pub fn fills(mut self, min: impl Into<egui::Vec2>) -> Self {
+        self.fills = true;
+        self.min_size = min.into();
+        self
+    }
+
+    /// A dialog as wide as its content, which sets its own width.
+    pub fn fixed_width(mut self) -> Self {
+        self.fixed_width = true;
+        self
+    }
+
+    /// The width the content does not go past (`ui.set_max_width`).
+    pub fn max_width(mut self, w: f32) -> Self {
+        self.max_width = Some(w);
+        self
+    }
+
     pub fn show<T: Default>(self, ctx: &egui::Context, add: impl FnOnce(&mut Ui) -> T) -> ModalOut<T> {
-        let Self { id, title, default_size } = self;
+        let Self { id, title, default_size, fills, fixed_width, max_width, min_size } = self;
         let frame = ctx.cumulative_frame_nr();
         let mut st = detach_load(ctx, id);
         if inline_windows(ctx) {
@@ -623,13 +1028,31 @@ impl PanelModal {
             detach_store(ctx, id, st);
             return ModalOut { inner: out.inner, close };
         }
+        let scale = crate::fit::scale_of(ctx);
+        let around = Around::of(ctx);
+        let max_width = max_width.map(|w| w + frame_width(ctx));
+        let width = (default_size.x * scale).min(max_width.unwrap_or(f32::MAX));
+        let default_size = vec2(width, default_size.y);
+        let rules = Rules {
+            fitted: !fills,
+            shrinkable: false,
+            fixed_width,
+            width,
+            max_width,
+            floor: DIALOG_FLOOR,
+            min_size: min_size * scale,
+        };
         let opening = st.begin_frame(frame);
         if opening {
-            window_start(ctx, &mut st, &title, default_size, None, false);
+            window_start(ctx, &mut st, &title, default_size, None);
+            let lim = rules.first_limits(&around);
+            st.limits = Some(lim);
+            st.size = st.size.map(|s| s.max(lim.min).min(lim.max));
         }
+        st.cap = around.cap;
         let vid = detached_viewport_id(id);
-        let max_auto_h = fitted_height(ctx);
-        let builder = os_window_builder(ctx, &title, &mut st, vec2(240.0, 100.0), default_size, true);
+        ctx.data_mut(|d| d.remove_temp::<Measured>(measure_key(vid)));
+        let builder = os_window_builder(ctx, &title, &mut st, default_size, true);
         let (mut add, mut inner, mut esc) = (Some(add), None, false);
         let closed = ctx.show_viewport_immediate(vid, builder, |ui, _class| {
             st.viewport = Some(ui.ctx().viewport_id());
@@ -639,29 +1062,18 @@ impl PanelModal {
             let asked = crate::title_bar::bar(ui, &title, None, None, &mut st.seen_run);
             egui::CentralPanel::default().show(ui, |ui| {
                 if let Some(add) = add.take() {
-                    let out = ui.scope(add);
-                    st.content = Some(out.response.rect.size());
-                    inner = Some(out.inner);
+                    inner = Some(show_content(ui, &mut st, |ui| {
+                        if fills {
+                            add(ui)
+                        } else {
+                            let room = ui.available_height().max(60.0);
+                            scrolled(ui, room, add)
+                        }
+                    }));
                 }
             });
-            crate::title_bar::frame(ui, true);
-            let mut resized_now = false;
-            if !st.has_saved_geom && !st.auto_fitted {
-                let pad_y = frame_height(ui.ctx());
-                let content_h = st.content.map_or(0.0, |c| c.y);
-                if content_h > 1.0 {
-                    let desired_h = (content_h + pad_y).clamp(100.0, max_auto_h);
-                    let cur_size = ui.ctx().input(|i| i.viewport().inner_rect.map(|r| r.size()));
-                    if let Some(cur) = cur_size {
-                        if (cur.y - desired_h).abs() > 8.0 {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(cur.x, desired_h)));
-                            resized_now = true;
-                        }
-                        st.auto_fitted = true;
-                    }
-                }
-            }
-            if !resized_now && (st.has_saved_geom || st.auto_fitted) {
+            crate::title_bar::frame(ui, edges(&st, true));
+            if size_window(ui.ctx(), &mut st, rules, around) {
                 record_geom(ui.ctx(), &title, None);
             }
             esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
@@ -677,8 +1089,8 @@ impl PanelModal {
 }
 
 /// A window whose height follows its content (what a search or a choice adds below grows it, and it shrinks back),
-/// up to the screen's; past that its content scrolls. The width stays the user's to change. Its content goes in
-/// `fitted_body`.
+/// up to the screen's; past that its content scrolls. The width (`width` at the default font, larger with a larger
+/// one) stays the user's to change, within limits. Its content goes in `fitted_body`.
 pub(crate) fn fitted_window<'a>(
     title: impl Into<egui::WidgetText>,
     ctx: &egui::Context,
@@ -689,7 +1101,7 @@ pub(crate) fn fitted_window<'a>(
         window(title, ctx).resizable([true, false]).default_width(width).default_height(max_h).max_height(max_h);
     w.fitted = true;
     w.os_resizable = true;
-    w.size = vec2(width, max_h.min(520.0));
+    w.size = vec2(width * crate::fit::scale_of(ctx), max_h.min(520.0));
     w
 }
 
@@ -714,14 +1126,30 @@ fn fitted_height(ctx: &egui::Context) -> f32 {
 
 /// The content of a `fitted_window`: as tall as it is, up to the screen's height, then scrolled.
 pub(crate) fn fitted_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    // in an OS window of its own the content scrolls in what it has (the window is as tall as it may be)
+    let max_h = if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+        fitted_height(ui.ctx())
+    } else {
+        ui.available_height().max(120.0)
+    };
+    scrolled(ui, max_h, add)
+}
+
+/// A window's content in a vertical scroll `max_h` tall at most; in an OS window of its own, measured.
+fn scrolled<R>(ui: &mut Ui, max_h: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let vid = ui.ctx().viewport_id();
-    // in an OS window of its own the content scrolls in what it has (the window is as tall as the user made it)
-    let max_h = if vid == egui::ViewportId::ROOT { fitted_height(ui.ctx()) } else { ui.available_height().max(120.0) };
+    let room = ui.available_width();
     let out = egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(max_h).show(ui, add);
     if vid != egui::ViewportId::ROOT {
         // what does not fit: the window needs it besides what it shows (this and what is above and below)
-        let hidden = out.content_size.y - out.inner_rect.height();
-        ui.ctx().data_mut(|d| d.insert_temp(hidden_content_key(vid), hidden));
+        let hidden = (out.content_size.y - out.inner_rect.height()).max(0.0);
+        let m = Measured {
+            hidden,
+            over: (out.content_size.x - room).max(0.0),
+            width: out.content_size.x,
+            bar: if hidden > 3.0 { ui.spacing().scroll.allocated_width() } else { 0.0 },
+        };
+        ui.ctx().data_mut(|d| d.insert_temp(measure_key(vid), m));
     }
     out.inner
 }
@@ -1875,25 +2303,120 @@ mod tests {
         assert_eq!(raised(at.translate(vec2(4000.0, 0.0)), 1390.0, main), None);
     }
 
+    /// A frame of a window `now` tall whose content and frame are `total` tall (cap 800, screen 1000).
+    fn frame(st: &mut WindowState, now: f32, total: f32, shrinkable: bool) -> Fit {
+        let r = height_range(total, 800.0, 1000.0, FITTED_FLOOR, shrinkable);
+        st.follow(now, r, shrinkable)
+    }
+
+    fn asked(st: &WindowState) -> f32 {
+        st.fit.unwrap().asked
+    }
+
     #[test]
-    fn a_fitted_window_follows_its_content_until_the_user_changes_it() {
+    fn heights_follow_the_content() {
+        let r = |total, shrinkable| {
+            let r = height_range(total, 800.0, 1000.0, 140.0, shrinkable);
+            (r.lo, r.hi, r.target)
+        };
+        assert_eq!(r(300.0, false), (300.0, 300.0, 300.0));
+        // never under the floor; past the cap, the user's to make taller up to the content and the screen
+        assert_eq!(r(90.0, false), (140.0, 140.0, 140.0));
+        assert_eq!(r(900.0, false), (800.0, 900.0, 800.0));
+        assert_eq!(r(1500.0, false), (800.0, 1000.0, 800.0));
+        // a list may be shorter
+        assert_eq!(r(600.0, true), (140.0, 600.0, 600.0));
+        assert_eq!(r(100.0, true), (140.0, 140.0, 140.0));
+        // a cap past the screen is the screen
+        let r = height_range(1500.0, 1200.0, 1000.0, 140.0, false);
+        assert_eq!((r.lo, r.hi, r.target), (1000.0, 1000.0, 1000.0));
+    }
+
+    #[test]
+    fn widths_have_limits() {
+        assert_eq!(width_range(440.0, None, 0.0, 2000.0), (440.0, 660.0));
+        assert_eq!(width_range(600.0, Some(900.0), 0.0, 2000.0), (600.0, 900.0));
+        // the content asks for more: the maximum is never below it
+        assert_eq!(width_range(440.0, None, 700.0, 2000.0), (700.0, 700.0));
+        // nor past the screen
+        assert_eq!(width_range(440.0, None, 3000.0, 1200.0), (1200.0, 1200.0));
+    }
+
+    #[test]
+    fn a_wider_content_raises_the_width_once() {
+        let mut w = Widen::default();
+        assert_eq!(w.measure(440.0, 300.0, 1.5, 2000.0), None);
+        assert_eq!(w.need, 0.0);
+        assert_eq!(w.measure(440.0, 300.0, 60.0, 2000.0), None);
+        assert_eq!(w.need, 500.0);
+        // not there yet, then there and fitting
+        assert_eq!(w.measure(440.0, 300.0, 60.0, 2000.0), None);
+        assert_eq!(w.measure(500.0, 280.0, 0.0, 2000.0), None);
+        assert_eq!((w.need, w.follows), (500.0, false));
+        // the same width, another content: measured again
+        assert_eq!(w.measure(500.0, 280.0, 0.0, 2000.0), None);
+        assert_eq!(w.measure(500.0, 200.0, 0.0, 2000.0), None);
+        assert_eq!(w.need, 0.0);
+        // a content that follows the window's width: back, and no more
+        let mut w = Widen::default();
+        assert_eq!(w.measure(440.0, 300.0, 8.0, 2000.0), None);
+        assert_eq!(w.measure(448.0, 300.0, 8.0, 2000.0), Some(440.0));
+        assert_eq!((w.need, w.follows), (0.0, true));
+        assert_eq!(w.measure(440.0, 300.0, 8.0, 2000.0), None);
+        assert_eq!(w.need, 0.0);
+    }
+
+    #[test]
+    fn a_fitted_window_follows_its_content() {
         let mut st = WindowState::default();
-        assert_eq!(st.follow(520.0, 300.0), Fit::Ask);
-        assert_eq!(st.follow(520.0, 300.0), Fit::Wait);
-        assert_eq!(st.follow(300.0, 301.0), Fit::Keep);
+        assert_eq!(frame(&mut st, 520.0, 300.0, false), Fit::Ask);
+        assert_eq!(frame(&mut st, 520.0, 300.0, false), Fit::Wait);
+        assert_eq!(frame(&mut st, 300.0, 301.0, false), Fit::Keep);
         // more below (a search's answers), then less
-        assert_eq!(st.follow(300.0, 480.0), Fit::Ask);
-        assert_eq!(st.follow(480.0, 480.0), Fit::Keep);
+        assert_eq!(frame(&mut st, 300.0, 480.0, false), Fit::Ask);
+        assert_eq!(frame(&mut st, 480.0, 480.0, false), Fit::Keep);
         // the system gives less than asked (a small screen): not asked for ever
-        assert_eq!(st.follow(480.0, 900.0), Fit::Ask);
-        let n = (0..200).filter(|_| st.follow(700.0, 900.0) != Fit::Keep).count();
-        assert!(n <= 31, "{n}");
-        assert!(!st.auto_fitted);
-        assert_eq!(st.follow(700.0, 200.0), Fit::Ask);
-        assert_eq!(st.follow(200.0, 200.0), Fit::Keep);
-        // the user's hand: its height is theirs from now on
-        assert_eq!(st.follow(420.0, 200.0), Fit::Keep);
-        assert!(st.auto_fitted);
+        assert_eq!(frame(&mut st, 480.0, 700.0, false), Fit::Ask);
+        let n = (0..1000).filter(|_| frame(&mut st, 600.0, 700.0, false) != Fit::Keep).count();
+        assert!(n <= (usize::from(PUSHES) + 1) * 31, "{n}");
+        assert_eq!(frame(&mut st, 600.0, 200.0, false), Fit::Ask);
+        assert_eq!(frame(&mut st, 200.0, 200.0, false), Fit::Keep);
+        // the height is not the user's: one the system let through is taken back
+        assert_eq!(frame(&mut st, 420.0, 200.0, false), Fit::Ask);
+        assert_eq!(asked(&st), 200.0);
+    }
+
+    #[test]
+    fn a_tall_contents_window_keeps_the_users_height_within_its_range() {
+        let mut st = WindowState::default();
+        assert_eq!(frame(&mut st, 520.0, 950.0, false), Fit::Ask);
+        assert_eq!(asked(&st), 800.0);
+        assert_eq!(frame(&mut st, 800.0, 950.0, false), Fit::Keep);
+        assert_eq!(frame(&mut st, 900.0, 950.0, false), Fit::Keep);
+        // more content: theirs stays
+        assert_eq!(frame(&mut st, 900.0, 980.0, false), Fit::Keep);
+        // less than theirs: clamped to it
+        assert_eq!(frame(&mut st, 900.0, 850.0, false), Fit::Ask);
+        assert_eq!(asked(&st), 850.0);
+        // less than the cap: the content's again; more, theirs
+        assert_eq!(frame(&mut st, 850.0, 400.0, false), Fit::Ask);
+        assert_eq!(frame(&mut st, 400.0, 400.0, false), Fit::Keep);
+        assert_eq!(frame(&mut st, 400.0, 950.0, false), Fit::Ask);
+        assert_eq!(asked(&st), 900.0);
+    }
+
+    #[test]
+    fn a_lists_window_stays_as_short_as_the_user_made_it() {
+        let mut st = WindowState::default();
+        assert_eq!(frame(&mut st, 520.0, 600.0, true), Fit::Ask);
+        assert_eq!(frame(&mut st, 600.0, 600.0, true), Fit::Keep);
+        assert_eq!(frame(&mut st, 300.0, 600.0, true), Fit::Keep);
+        assert_eq!(frame(&mut st, 300.0, 700.0, true), Fit::Keep);
+        // less content than that, then more: theirs again
+        assert_eq!(frame(&mut st, 300.0, 200.0, true), Fit::Ask);
+        assert_eq!(frame(&mut st, 200.0, 200.0, true), Fit::Keep);
+        assert_eq!(frame(&mut st, 200.0, 700.0, true), Fit::Ask);
+        assert_eq!(asked(&st), 300.0);
     }
 
     #[test]
@@ -1904,27 +2427,25 @@ mod tests {
         st.size = Some(vec2(300.0, 200.0));
         st.viewport = Some(egui::ViewportId::from_hash_of("w"));
         st.content = Some(vec2(280.0, 180.0));
-        st.has_saved_geom = true;
-        st.auto_fitted = true;
+        st.user = Some(200.0);
+        st.seen_run = 7;
 
         // Consecutive frames keep state.
         assert!(!st.begin_frame(11));
         assert!(!st.begin_frame(12));
         assert!(st.viewport.is_some());
-        assert!(st.auto_fitted);
+        assert!(st.user.is_some());
 
         // Skipping a frame counts as a fresh opening and resets transient state.
         assert!(st.begin_frame(14));
         assert_eq!((st.viewport, st.content, st.at, st.size), (None, None, None, None));
-        assert!(!st.has_saved_geom);
-        assert!(!st.auto_fitted);
+        assert_eq!((st.user, st.seen_run), (None, 7));
 
         // Explicit close resets everything including `seen`.
         st.viewport = Some(egui::ViewportId::from_hash_of("w"));
         st.closed();
         assert_eq!((st.viewport, st.content, st.seen, st.at, st.size), (None, None, 0, None, None));
-        assert!(!st.has_saved_geom);
-        assert!(!st.auto_fitted);
+        assert_eq!(st.user, None);
     }
 
     #[test]

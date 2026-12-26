@@ -550,7 +550,7 @@ impl State {
             .open(&mut open)
             .resizable(true)
             .default_size(vec2((screen.width() * 0.7).min(1100.0), (screen.height() * 0.7).min(680.0)))
-            .min_size(vec2(560.0, 320.0))
+            .min_size(vec2(660.0, 360.0) * crate::fit::scale_of(ctx))
             .show(ctx, |ui| self.history_ui(ui));
         if !open {
             self.history.show = false;

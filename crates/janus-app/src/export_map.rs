@@ -1428,7 +1428,7 @@ impl State {
             crate::panels::section(ui, "Save to");
             let mut enter = false;
             ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.export.path).desired_width(ui.text_style_height(&egui::TextStyle::Body) * 34.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.export.path).desired_width(crate::fit::path_width(ui, 34.0)));
                 enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let tip = format!("Full path of the file, or a name alone (saved in {}).", self.export_folder());
                 r.on_hover_text(tip);
@@ -1523,10 +1523,7 @@ impl State {
             crate::panels::section(ui, "Save to the folder");
             let mut folder = self.export.save_run.as_ref().map(|s| s.1.clone()).unwrap_or_default();
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut folder)
-                        .desired_width(ui.text_style_height(&egui::TextStyle::Body) * 34.0),
-                );
+                ui.add(egui::TextEdit::singleline(&mut folder).desired_width(crate::fit::path_width(ui, 34.0)));
                 if ui.button("Browse...").clicked()
                     && let Some(d) = rfd::FileDialog::new().pick_folder()
                 {

@@ -51,6 +51,12 @@ pub(crate) fn button_height(ui: &Ui) -> f32 {
         + 2.0 * s.button_padding.y
 }
 
+/// A path's field: `lines` text lines wide, less where the "Browse..." button after it needs the room.
+pub(crate) fn path_width(ui: &Ui, lines: f32) -> f32 {
+    let room = ui.available_width() - button_width(ui, "Browse...") - ui.spacing().item_spacing.x;
+    (ui.text_style_height(&TextStyle::Body) * lines).min(room).max(100.0)
+}
+
 /// How much larger the interface's text is than at the default font size (1 at 13 px): a size in points given
 /// for the default font, times this, keeps its proportion to the text at any font size.
 pub(crate) fn scale_of(ctx: &egui::Context) -> f32 {

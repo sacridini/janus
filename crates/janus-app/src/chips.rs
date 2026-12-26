@@ -737,6 +737,7 @@ impl State {
         crate::panels::window("Chips", ctx)
             .open(&mut open)
             .default_size([560.0, 460.0])
+            .min_size(egui::vec2(440.0, 320.0) * crate::fit::scale_of(ctx))
             .show(ctx, |ui| self.chips_ui(ui));
         if !open {
             self.val.show_chips = false;

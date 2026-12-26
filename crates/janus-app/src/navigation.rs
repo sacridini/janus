@@ -356,61 +356,68 @@ impl State {
         let mut go = false;
         let mut esc = false;
         let preview = self.goto_preview();
-        crate::panels::window("Go to", ctx)
-            .default_size(vec2(420.0, 140.0))
+        crate::panels::fitted_window("Go to", ctx, 420.0)
+            .fixed_width()
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 60.0))
             .show(ctx, |ui| {
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    esc = true;
-                }
-                // the window as wide as the field's hint, the examples of what it takes (with the field's margins)
-                let hint = "-23.55, -46.63   23°33'S 46°38'W   23S 333000 7394000";
-                let pad = 4.0 * ui.spacing().button_padding.x;
-                let width = crate::fit::text_width(ui, hint, egui::TextStyle::Body) + pad;
-                ui.set_width(width.max(crate::fit::scaled(ui, 360.0)));
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.nav.goto_text).hint_text(hint).desired_width(f32::INFINITY),
-                );
-                if std::mem::take(&mut self.nav.goto_focus) {
-                    r.request_focus();
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    go = true;
-                }
-                match &preview {
-                    Ok((p, px)) => {
-                        let what = match p {
-                            Place::LonLat(lon, lat) => format!("lat {lat:.6}, lon {lon:.6}"),
-                            Place::Xy(Some(c), x, y) => format!("EPSG:{c} x {x:.2}, y {y:.2}"),
-                            Place::Xy(None, x, y) => format!("x {x:.2}, y {y:.2} in the layer's CRS"),
-                            Place::Pixel(x, y) => format!("pixel {x}, {y}"),
-                        };
-                        let on = self.session.as_ref().is_some_and(|s| {
-                            (0.0..s.info.width as f64).contains(&px[0]) && (0.0..s.info.height as f64).contains(&px[1])
-                        });
-                        ui.weak(format!(
-                            "{what} -> pixel ({:.0}, {:.0}){}",
-                            px[0].floor(),
-                            px[1].floor(),
-                            if on { "" } else { ", off the layer" }
-                        ));
+                crate::panels::fitted_body(ui, |ui| {
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
                     }
-                    Err(_) if self.nav.goto_text.trim().is_empty() => {
-                        ui.weak("Latitude, longitude (decimal or ° ' \"), UTM, MGRS, EPSG:code x y, x y, px col row");
+                    // the window as wide as the field's hint, the examples of what it takes (with the field's margins)
+                    let hint = "-23.55, -46.63   23°33'S 46°38'W   23S 333000 7394000";
+                    let pad = 4.0 * ui.spacing().button_padding.x;
+                    let width = crate::fit::text_width(ui, hint, egui::TextStyle::Body) + pad;
+                    ui.set_width(width.max(crate::fit::scaled(ui, 360.0)));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.nav.goto_text)
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if std::mem::take(&mut self.nav.goto_focus) {
+                        r.request_focus();
                     }
-                    Err(e) => {
-                        ui.colored_label(crate::theme::warning(), e);
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.nav.goto_pin, "Drop a pin there");
-                    if ui.add_enabled(preview.is_ok(), egui::Button::new("Go")).clicked() {
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = true;
                     }
-                });
+                    match &preview {
+                        Ok((p, px)) => {
+                            let what = match p {
+                                Place::LonLat(lon, lat) => format!("lat {lat:.6}, lon {lon:.6}"),
+                                Place::Xy(Some(c), x, y) => format!("EPSG:{c} x {x:.2}, y {y:.2}"),
+                                Place::Xy(None, x, y) => format!("x {x:.2}, y {y:.2} in the layer's CRS"),
+                                Place::Pixel(x, y) => format!("pixel {x}, {y}"),
+                            };
+                            let on = self.session.as_ref().is_some_and(|s| {
+                                (0.0..s.info.width as f64).contains(&px[0])
+                                    && (0.0..s.info.height as f64).contains(&px[1])
+                            });
+                            ui.weak(format!(
+                                "{what} -> pixel ({:.0}, {:.0}){}",
+                                px[0].floor(),
+                                px[1].floor(),
+                                if on { "" } else { ", off the layer" }
+                            ));
+                        }
+                        Err(_) if self.nav.goto_text.trim().is_empty() => {
+                            ui.weak(
+                                "Latitude, longitude (decimal or ° ' \"), UTM, MGRS, EPSG:code x y, x y, px col row",
+                            );
+                        }
+                        Err(e) => {
+                            ui.colored_label(crate::theme::warning(), e);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.nav.goto_pin, "Drop a pin there");
+                        if ui.add_enabled(preview.is_ok(), egui::Button::new("Go")).clicked() {
+                            go = true;
+                        }
+                    });
+                })
             });
         if go && let Ok((_, px)) = preview {
             let label = self.nav.goto_text.trim().to_string();

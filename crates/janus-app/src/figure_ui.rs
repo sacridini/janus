@@ -266,7 +266,7 @@ impl State {
             ui.horizontal(|ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.export.figure.path)
-                        .desired_width(ui.text_style_height(&egui::TextStyle::Body) * 34.0),
+                        .desired_width(crate::fit::path_width(ui, 34.0)),
                 );
                 enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 r.on_hover_text(format!("Full path of the file, or a name alone (saved in {}).", self.export_folder()));

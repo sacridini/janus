@@ -639,6 +639,9 @@ impl State {
         let title = format!("Properties: {}", self.props.name);
         crate::panels::fitted_window(title, ctx, 520.0)
             .id(egui::Id::new("layer properties window"))
+            .shrinkable()
+            // the gdalinfo tab has long lines
+            .max_width(1040.0)
             .open(&mut open)
             .show(ctx, |ui| crate::panels::fitted_body(ui, |ui| self.properties_ui(ui)));
         self.props.show = open;
