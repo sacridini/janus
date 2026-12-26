@@ -257,8 +257,8 @@ impl State {
         }
         let dates = p.series.iter_mut().map(|e| (std::mem::take(&mut e.date), std::mem::take(&mut e.t))).collect();
         p.view.clear();
-        // (an option of the chart, as its others: not a step of undo)
-        p.series_window = None;
+        // (options of the chart, as its others: not a step of undo)
+        (p.series_window, p.per_pass) = (None, None);
         (p.swipe, p.map_views, p.basemap, p.saved_views, p.season) =
             (None, vec![], Default::default(), vec![], (false, 0, 0));
         Snap { p, series, vectors, results, dates }

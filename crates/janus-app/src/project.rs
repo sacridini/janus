@@ -284,6 +284,9 @@ pub struct Project {
     /// the side of the neighbourhood the cursor's and the pins' series are the mean of (absent: the pixel alone)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub series_window: Option<usize>,
+    /// the chart's line per pass of a radar's series (absent: on, as it starts)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_pass: Option<bool>,
     /// each pin's class ("" none) for the classifiers, and the classes in their order
     pub pin_classes: Vec<String>,
     pub pin_class_list: Vec<String>,
@@ -531,6 +534,7 @@ impl State {
         };
         p.pins = pins.iter().map(|&(_, x, y)| [x, y]).collect();
         p.series_window = Some(self.series.window).filter(|&w| w > 1);
+        p.per_pass = (!self.chart.per_pass).then_some(false);
         p.pin_classes =
             pins.iter().map(|&(id, _, _)| self.ml.pin_classes.get(&id).cloned().unwrap_or_default()).collect();
         p.pin_class_list = self.ml.pin_class_list.clone();
@@ -1074,6 +1078,7 @@ impl State {
             let _ = self.restore_view(&v);
         }
         self.series.window = p.series_window.filter(|w| crate::series::WINDOWS.contains(w)).unwrap_or(1);
+        self.chart.per_pass = p.per_pass.unwrap_or(true);
         self.restore_pins(&p.pins, &p.pin_classes, &p.pin_class_list, &p.pin_class_colors);
         if let Some([x0, y0, x1, y1]) = p.roi {
             self.set_roi_shape([x0 as i64, y0 as i64, x1 as i64, y1 as i64], p.roi_polygon.clone());
@@ -1197,6 +1202,17 @@ mod tests {
         let p = Project { series_window: Some(5), ..Default::default() };
         let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back.series_window, Some(5));
+    }
+
+    /// The chart's line per pass turned off is kept in the project; on, as it starts, it is not written.
+    #[test]
+    fn the_line_per_pass_is_kept() {
+        let old: Project = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.per_pass, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("per_pass"));
+        let p = Project { per_pass: Some(false), ..Default::default() };
+        let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.per_pass, Some(false));
     }
 
     #[test]
