@@ -41,7 +41,9 @@ pub enum Scale {
     Linear,
 }
 
-/// The scale of values without no data or zeros (usually fill); None when they are too few or neither.
+/// The scale of values without no data or zeros (usually fill); None when they are too few or neither. Linear
+/// backscatter may have a few negative values, near zero: what the removal of the thermal noise leaves on dark
+/// surfaces (water). They have no decibels: no data in the series shown.
 pub fn scale_of(mut v: Vec<f32>) -> Option<Scale> {
     let n = v.len();
     if n < 50 {
@@ -50,11 +52,13 @@ pub fn scale_of(mut v: Vec<f32>) -> Option<Scale> {
     v.sort_by(f32::total_cmp);
     let negative = v.partition_point(|&x| x < 0.0);
     let at = |q: f64| v[((n - 1) as f64 * q) as usize];
-    if negative * 20 >= n && at(0.01) > -80.0 && at(0.99) < 40.0 {
+    let median = at(0.5);
+    // (decibels of the ground are mostly below zero; a linear band's negatives are not its middle)
+    if negative * 20 >= n && median < 0.0 && at(0.01) > -80.0 && at(0.99) < 40.0 {
         return Some(Scale::Decibels);
     }
-    let median = at(0.5);
-    (negative == 0 && median > 0.0 && median <= 2.0).then_some(Scale::Linear)
+    let few = negative == 0 || (negative * 20 < n && at(0.01) > -median);
+    (few && median > 0.0 && median <= 2.0).then_some(Scale::Linear)
 }
 
 /// The side of a sample's window, and of the grid of windows over the scene.
@@ -200,6 +204,23 @@ mod tests {
         assert_eq!(scale_of(linear[..49].to_vec()), None);
         assert_eq!(scale_of(linear.iter().map(|v| v * 1000.0).collect()), None);
         assert_eq!(scale_of(linear.iter().map(|v| v - 100.0).collect()), None);
+        // a few negatives, near zero, are what the noise's removal leaves; many, or far from it, are something else
+        let with = |n: usize, low: f32| linear.iter().enumerate().map(|(i, &v)| if i < n { low } else { v }).collect();
+        assert_eq!(scale_of(with(1, -0.001)), Some(Scale::Linear));
+        assert_eq!(scale_of(with(4, -0.001)), Some(Scale::Linear));
+        assert_eq!(scale_of(with(5, -0.001)), None);
+        assert_eq!(scale_of(with(3, -5.0)), None);
+    }
+
+    /// One pixel below zero in a linear series: it opens in decibels all the same, that pixel without a value.
+    #[test]
+    fn a_negative_pixel_does_not_stop_the_decibels() {
+        let files = series("negative", &["VV", "VH"], |b, i| if i == 0 { -0.0005 } else { linear(b, i) });
+        let info = open(&files, &BandSelection::default());
+        assert_eq!(info.selection_text(), "VVdB");
+        let mut r = crate::CubeReader::new(std::sync::Arc::new(info));
+        assert!(!r.read_pixel(0, 0, 0).unwrap().is_finite());
+        assert!((r.read_pixel(0, 3, 0).unwrap() - decibels(0, 3)).abs() < 1e-4);
     }
 
     /// Two dates of a 16 x 16 file each, with the named bands; band b's pixel i is `value(b, i)`.
