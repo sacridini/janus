@@ -1,5 +1,22 @@
 [
   {
+    "tag": "v1.37.0",
+    "version": "1.37.0",
+    "date": "2026-12-29",
+    "blocks": [
+      {
+        "ul": [
+          "paste a geometry onto the map (Ctrl+V, or Edit > Paste geometry): WKT, GeoJSON or rows copied from QGIS become the ROI, a vector layer, pins or the transect, with no file made first",
+          "every window opens in the centre of the main one, only its size kept",
+          "Ctrl+Alt+C and Ctrl+Alt+V (copy and paste a layer's style) and Ctrl+Shift+C (the calculator) work from the keyboard again",
+          "a guide to the Time series analysis window, FORCE's chain on 25 years of EVI",
+          "its pixel chart marks each season's dates on the series, where lines hid it",
+          "a result map's name is no longer under its colour bar, nor a hidden series' date over it"
+        ]
+      }
+    ]
+  },
+  {
     "tag": "v1.36.0",
     "version": "1.36.0",
     "date": "2026-12-26",

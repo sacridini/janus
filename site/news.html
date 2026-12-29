@@ -50,14 +50,26 @@
     <p class="crumbs"><a href="./">Janus</a> / News</p>
     <p class="eyebrow">News</p>
     <h1>What&rsquo;s new.</h1>
-    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.36.0; the installers are on each release&rsquo;s page on GitHub.</p>
+    <p class="lede">What each version of Janus added, newest first, in the words of the commit that made the release. The latest is 1.37.0; the installers are on each release&rsquo;s page on GitHub.</p>
   </div>
 </section>
 
 <div class="wrap news-wrap">
   <div class="article news">
+    <section id="v1.37.0">
+      <h2><a href="#v1.37.0">1.37.0</a><time datetime="2026-12-29">2026-12-29</time> <span class="rel-new">Latest</span></h2>
+      <ul>
+        <li>paste a geometry onto the map (Ctrl+V, or Edit &gt; Paste geometry): WKT, GeoJSON or rows copied from QGIS become the ROI, a vector layer, pins or the transect, with no file made first</li>
+        <li>every window opens in the centre of the main one, only its size kept</li>
+        <li>Ctrl+Alt+C and Ctrl+Alt+V (copy and paste a layer's style) and Ctrl+Shift+C (the calculator) work from the keyboard again</li>
+        <li>a guide to the Time series analysis window, FORCE's chain on 25 years of EVI</li>
+        <li>its pixel chart marks each season's dates on the series, where lines hid it</li>
+        <li>a result map's name is no longer under its colour bar, nor a hidden series' date over it</li>
+      </ul>
+      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.37.0">Release page on GitHub</a></p>
+    </section>
     <section id="v1.36.0">
-      <h2><a href="#v1.36.0">1.36.0</a><time datetime="2026-12-26">2026-12-26</time> <span class="rel-new">Latest</span></h2>
+      <h2><a href="#v1.36.0">1.36.0</a><time datetime="2026-12-26">2026-12-26</time></h2>
       <ul>
         <li>windows are as tall as their content, with a least and a greatest size that grow with the font, so that none is enlarged into empty space nor shrunk until it hides its controls (the calculator, Class flows, Chips, Python history and the log stay free to grow)</li>
         <li>a radar's two passes on one day are two dates, each with its time and its pass, no longer one mosaic</li>
@@ -165,13 +177,14 @@
       </ul>
       <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.4">Release page on GitHub</a></p>
     </section>
-    <section id="v1.29.3">
-      <h2><a href="#v1.29.3">1.29.3</a><time datetime="2026-12-10">2026-12-10</time></h2>
-      <p>Pixels in register when zoomed in: an overview and the detail tiles over it (and a composite's images, a basemap's or web layer's coarse stand-ins) are a stack in which each place shows only the topmost image covering it, so a tile's nodata or transparent pixels no longer show the coarser image of another pixel grid under them (notches at every edge of the data), straight or reprojected, in the map, the other layers, the map panels and composites; a translucent or blended layer is blended once everywhere, and reprojected ones get their detail too</p>
-      <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.3">Release page on GitHub</a></p>
-    </section>
     <section id="older">
       <h2>Older releases</h2>
+      <details class="rel-old" id="v1.29.3"><summary><span class="rv">1.29.3</span><time datetime="2026-12-10">2026-12-10</time><span class="rs">Pixels in register when zoomed in: an overview and the detail tiles over it (and a composite's images, a…</span></summary>
+        <div class="rel-body">
+          <p>Pixels in register when zoomed in: an overview and the detail tiles over it (and a composite's images, a basemap's or web layer's coarse stand-ins) are a stack in which each place shows only the topmost image covering it, so a tile's nodata or transparent pixels no longer show the coarser image of another pixel grid under them (notches at every edge of the data), straight or reprojected, in the map, the other layers, the map panels and composites; a translucent or blended layer is blended once everywhere, and reprojected ones get their detail too</p>
+          <p class="rel-link"><a href="https://github.com/sacridini/janus/releases/tag/v1.29.3">Release page on GitHub</a></p>
+        </div>
+      </details>
       <details class="rel-old" id="v1.29.2"><summary><span class="rv">1.29.2</span><time datetime="2026-12-08">2026-12-08</time><span class="rs">Categorized colours every value: each distinct value of the column has a colour of its own (the palette…</span></summary>
         <div class="rel-body">
           <p>Categorized colours every value: each distinct value of the column has a colour of its own (the palette repeats), with no grey Other class past the first 63 (a layer of 5,572 municipalities by code coloured only 63 of them); the Style window lists the first 63 classes and the no-value row</p>
