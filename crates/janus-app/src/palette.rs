@@ -97,6 +97,7 @@ pub(crate) enum Cmd {
     ZoomLayer(usize),
     Blend(janus_gpu::Blend),
     GoTo,
+    PasteGeometry,
     Minimap,
     Lens,
     SavedView(String),
@@ -368,6 +369,8 @@ impl State {
         add!(Cmd::Lens, "View", "Lens on / off", self.kb_label(Action::ToggleLens), series.clone());
         add!(Cmd::Minimap, "View", "Minimap on / off", self.kb_label(Action::ToggleMinimap), series.clone());
         add!(Cmd::GoTo, "View", "Go to coordinate...", self.kb_label(Action::GoToCoordinate), series.clone());
+        let paste = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
+        add!(Cmd::PasteGeometry, "Edit", "Paste geometry...", paste.to_string(), None).keywords = "WKT GeoJSON";
         for v in self.saved_views() {
             add!(
                 Cmd::SavedView(v.name.clone()),
@@ -1085,6 +1088,7 @@ impl State {
                 }
             }
             Cmd::GoTo => self.toggle_goto(),
+            Cmd::PasteGeometry => self.open_paste(String::new()),
             Cmd::Minimap => self.toggle_minimap(),
             Cmd::Lens => self.toggle_lens(),
             Cmd::SavedView(name) => {

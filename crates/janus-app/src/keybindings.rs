@@ -1359,6 +1359,25 @@ impl KeyBindings {
     }
 }
 
+/// egui-winit turns command+C, X and V into `Copy`, `Cut` and `Paste` events whatever Alt or Shift say, so a chord such
+/// as Ctrl+Alt+V never reached `KeyChord::consume`: with either held they are key presses again. (With an empty
+/// clipboard it sends nothing at all for V, which cannot be helped here.) Shift+Insert, a paste without command, stays
+/// one. Not to be called while a text field has the keyboard.
+pub fn restore_clipboard_chords(events: &mut [Event], modifiers: egui::Modifiers) {
+    if !modifiers.command || !(modifiers.alt || modifiers.shift) {
+        return;
+    }
+    for e in events {
+        let key = match e {
+            Event::Copy => Key::C,
+            Event::Cut => Key::X,
+            Event::Paste(_) => Key::V,
+            _ => continue,
+        };
+        *e = Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    }
+}
+
 /// Settings > Key bindings tab UI. Returns `true` when any binding changed.
 pub(crate) fn settings_ui(
     ui: &mut egui::Ui,
@@ -1380,6 +1399,8 @@ pub(crate) fn settings_ui(
     // Intercept the first key-down event when capturing a binding.
     if let Some(target) = *capturing {
         let captured = ui.ctx().input_mut(|i| {
+            let m = i.modifiers;
+            restore_clipboard_chords(&mut i.events, m);
             let pos = i.events.iter().position(|e| matches!(e, Event::Key { pressed: true, .. }));
             let ev = pos.map(|idx| match i.events.remove(idx) {
                 Event::Key { key, modifiers, .. } => (key, modifiers),
@@ -1631,6 +1652,33 @@ mod tests {
         }
         assert_eq!(Action::ALL.len(), 98);
         assert!(KeyBindings::default().all_conflicts().is_empty());
+    }
+
+    #[test]
+    fn clipboard_events_are_chords_again_with_alt_or_shift() {
+        let kb = KeyBindings::default();
+        let ctx = Context::default();
+        let run = |event: Event, modifiers: Modifiers, action: Action| {
+            let events = vec![Event::ModifiersChanged(modifiers), event];
+            ctx.begin_pass(egui::RawInput { events, ..Default::default() });
+            ctx.input_mut(|i| {
+                let m = i.modifiers;
+                restore_clipboard_chords(&mut i.events, m);
+            });
+            let done = kb.consume_global(&ctx, action);
+            let pasted = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_))));
+            let _ = ctx.end_pass();
+            (done, pasted)
+        };
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let alt = Modifiers { alt: true, ..ctrl };
+        let shift = Modifiers { shift: true, ..ctrl };
+        assert!(run(Event::Copy, alt, Action::CopyStyle).0);
+        assert!(run(Event::Paste("x".into()), alt, Action::PasteStyle).0);
+        assert!(run(Event::Copy, shift, Action::OpenCalculator).0);
+        // a plain Ctrl+V and Shift+Insert (no command) stay pastes
+        assert_eq!(run(Event::Paste("x".into()), ctrl, Action::PasteStyle), (false, true));
+        assert_eq!(run(Event::Paste("x".into()), Modifiers::SHIFT, Action::PasteStyle), (false, true));
     }
 
     #[test]

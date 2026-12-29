@@ -750,8 +750,15 @@ impl State {
         if v.data.features.get(i).is_none_or(|f| f.kind != Kind::Line) || i >= v.px.len() {
             return false;
         }
+        let parts = v.px[i].clone();
+        self.transect_from_parts(&parts)
+    }
+
+    /// The transect along a line's parts in the active layer's pixels (the longest part of several); false if there
+    /// is none to draw.
+    pub(crate) fn transect_from_parts(&mut self, parts: &[Ring]) -> bool {
         let len = |r: &Ring| r.windows(4).step_by(2).map(|s| (s[2] - s[0]).hypot(s[3] - s[1])).sum::<f64>();
-        let Some(best) = v.px[i].iter().filter(|r| r.len() >= 4).max_by(|a, b| len(a).total_cmp(&len(b))) else {
+        let Some(best) = parts.iter().filter(|r| r.len() >= 4).max_by(|a, b| len(a).total_cmp(&len(b))) else {
             return false;
         };
         let mut pts: Vec<[f64; 2]> = Vec::new();

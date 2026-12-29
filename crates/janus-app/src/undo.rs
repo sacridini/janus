@@ -394,6 +394,8 @@ impl State {
             ui.close();
             self.redo(&ctx);
         }
+        ui.separator();
+        self.paste_menu_item(ui);
     }
 
     /// The state `target` brought back: what it has not closed at once, what it has and is not open asked for.

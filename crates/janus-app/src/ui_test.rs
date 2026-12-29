@@ -46,6 +46,8 @@ mod measure_ruler;
 mod menus;
 #[path = "ui_test_misc.rs"]
 mod misc;
+#[path = "ui_test_paste.rs"]
+mod paste_check;
 #[path = "ui_test_properties.rs"]
 mod properties_check;
 #[path = "ui_test_recent.rs"]
@@ -159,6 +161,8 @@ pub struct UiTest {
     vstyle: vstyle_check::VStyleTest,
     /// stage 429: select by expression (ui_test_vselect.rs)
     vselect: vselect_check::VSelectTest,
+    /// stages 440-446: Paste geometry (ui_test_paste.rs)
+    paste: paste_check::PasteTest,
 }
 
 /// Frames in a row a window may widen (its content changed) before it is a window growing by itself.
@@ -1117,6 +1121,7 @@ impl State {
             413..=419 => return self.test_detach_geom(st, t0, ctx),
             430..=433 => return self.test_title_bar(st, t0, ctx),
             434..=439 => return self.test_window_limits(st, t0, ctx),
+            440..=446 => return self.test_paste(st, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),

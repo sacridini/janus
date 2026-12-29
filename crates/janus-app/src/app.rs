@@ -635,6 +635,8 @@ pub struct State {
     pub palette: crate::palette::PaletteUi,
     /// Go to (Ctrl+G), saved views, the minimap
     pub nav: crate::navigation::NavUi,
+    /// Paste geometry (Ctrl+V, paste_ui.rs)
+    pub paste: crate::paste_ui::PasteUi,
     pub chart: crate::chart::ChartOptions,
     /// the Pixel values panel (in the chart's place while the active layer is not a series shown)
     pub values: crate::values::ValuesUi,
@@ -1047,6 +1049,7 @@ impl JanusApp {
                 scales_checked: None,
                 palette: Default::default(),
                 nav: Default::default(),
+                paste: Default::default(),
                 val: Default::default(),
                 ml: Default::default(),
                 tsa: Default::default(),
@@ -2134,6 +2137,8 @@ impl State {
         out += "  right click on pin ..... remove it (Delete removes the last one)\n";
         out += "  Shift + drag ........... rectangular ROI (mean and p10-p90 per date; on every\n";
         out += "                            visible layer with 'All visible layers' on the chart)\n";
+        let paste = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
+        out += &row(paste.to_string(), "paste a WKT or GeoJSON geometry");
         out += &row(k(Action::ToggleSatellite), "satellite basemap on / off");
         out += &row(k(Action::FitMap), "fit map to window");
         out += &row(k(Action::ZoomToActiveLayer), "zoom to selected / active layer");
@@ -2174,6 +2179,13 @@ impl State {
         let mut act = MenuAction::default();
         if self.settings.is_capturing_key() {
             return act;
+        }
+        // command+C / X / V with Alt or Shift are shortcuts, not the clipboard (keybindings.rs)
+        if !ctx.text_edit_focused() {
+            ctx.input_mut(|i| {
+                let m = i.modifiers;
+                crate::keybindings::restore_clipboard_chords(&mut i.events, m);
+            });
         }
         // what is opened joins the map as a layer, as in a GIS (File > Close all starts again)
         if self.kb_consume_global(ctx, Action::NewProject) {
@@ -2304,6 +2316,10 @@ impl State {
         // and the ROI's vertices)
         if self.contents.focused && !ctx.egui_wants_keyboard_input() && self.kb_consume(ctx, Action::RemoveLayer) {
             self.remove_selected(ctx);
+        }
+        // Ctrl+V: a geometry pasted onto the map (not into a text field)
+        if !ctx.egui_wants_keyboard_input() {
+            self.paste_event(ctx);
         }
         self.undo_shortcuts(ctx);
         if ctx.egui_wants_keyboard_input() {
@@ -3497,6 +3513,7 @@ impl eframe::App for JanusApp {
         self.state.log_window(&ctx);
         self.state.notices_ui(&ctx);
         self.state.goto_ui(&ctx);
+        self.state.paste_window(&ctx);
         // what this frame changed, a step to undo
         self.state.pump_undo(&ctx);
         self.shots_frame_end(&ctx);

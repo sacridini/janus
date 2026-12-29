@@ -75,6 +75,7 @@ mod open;
 mod order;
 mod palette;
 mod panels;
+mod paste_ui;
 mod phase;
 mod platform;
 mod polygonize_ui;

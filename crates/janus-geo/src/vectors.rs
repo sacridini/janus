@@ -103,7 +103,7 @@ pub fn is_vector_path(path: &str) -> bool {
     EXTS.contains(&lower_ext(path).as_str())
 }
 
-fn c_string(p: *const c_char) -> String {
+pub(crate) fn c_string(p: *const c_char) -> String {
     if p.is_null() { String::new() } else { unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned() }
 }
 
@@ -112,7 +112,7 @@ fn last_error() -> String {
 }
 
 /// "EPSG:32722", else the CRS's name.
-unsafe fn crs_text(s: gdal_sys::OGRSpatialReferenceH) -> String {
+pub(crate) unsafe fn crs_text(s: gdal_sys::OGRSpatialReferenceH) -> String {
     let (auth, code) =
         unsafe { (gdal_sys::OSRGetAuthorityName(s, null_mut()), gdal_sys::OSRGetAuthorityCode(s, null_mut())) };
     if !auth.is_null() && !code.is_null() {
@@ -122,7 +122,7 @@ unsafe fn crs_text(s: gdal_sys::OGRSpatialReferenceH) -> String {
     if name.is_null() { "unknown CRS".into() } else { c_string(name) }
 }
 
-unsafe fn wkt2(s: gdal_sys::OGRSpatialReferenceH) -> String {
+pub(crate) unsafe fn wkt2(s: gdal_sys::OGRSpatialReferenceH) -> String {
     let fmt = CString::new("FORMAT=WKT2_2019").unwrap();
     let mut opts = [fmt.as_ptr(), std::ptr::null()];
     let mut w: *mut c_char = null_mut();
@@ -147,7 +147,7 @@ unsafe fn add_points(g: gdal_sys::OGRGeometryH, r: &mut Ring) {
 }
 
 /// The parts of a (multi, collection, curved) geometry; `kind` the highest seen.
-unsafe fn collect(g: gdal_sys::OGRGeometryH, f: &mut Feature) {
+pub(crate) unsafe fn collect(g: gdal_sys::OGRGeometryH, f: &mut Feature) {
     unsafe {
         if g.is_null() || gdal_sys::OGR_G_IsEmpty(g) != 0 {
             return;
@@ -205,7 +205,7 @@ unsafe fn collect(g: gdal_sys::OGRGeometryH, f: &mut Feature) {
 
 /// A point on a feature, in its coordinates: inside an area (plane::interior_point; its box's centre if it has
 /// none), a line's centroid, a point's own.
-fn anchor(f: &Feature) -> Option<(f64, f64)> {
+pub(crate) fn anchor(f: &Feature) -> Option<(f64, f64)> {
     match f.kind {
         Kind::Area => plane::interior_point(&f.parts).or_else(|| {
             let b = plane::bounds(&f.parts)?;
@@ -541,7 +541,7 @@ impl Drop for FeatureReader {
 }
 
 /// WGS 84 with x = longitude.
-fn wgs84() -> SpatialRef {
+pub(crate) fn wgs84() -> SpatialRef {
     let mut s = SpatialRef::new().expect("a spatial reference");
     let name = CString::new("WGS84").unwrap();
     unsafe { gdal_sys::OSRSetWellKnownGeogCS(s.to_c_hsrs(), name.as_ptr()) };
@@ -599,6 +599,11 @@ impl Placer {
             p.set_lon_lat(src.as_ref().or(dst.as_ref()));
         }
         Ok(p)
+    }
+
+    /// Whether coordinates are transformed to another CRS on the way to pixels.
+    pub fn reprojects(&self) -> bool {
+        self.to_raster.is_some()
     }
 
     /// Only `to_lon_lat` (from the file's CRS; it fails without one).

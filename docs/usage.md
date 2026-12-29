@@ -457,6 +457,7 @@ Claude Desktop (`claude_desktop_config.json`):
 | Pixel series | hover (exact once the mouse rests) |
 | Command palette | `Ctrl+K` (or `Ctrl+Shift+P`; View → Command palette): type what you want (`bfast`, `evi`, `swipe`, `export png`, a layer's name): the menus' commands, every tool, the display modes, the spectral indices the active layer has the bands for (shown on it), the open layers (make active, zoom to), the panels, and the **features of the vector layers with labels** whose label holds what you type (any case; *Go to feature: ...*, up to 50: the map moves to it, picked in the attribute table); each with its category and keys, the ones used last first; arrows and `Enter`, or a click; one that cannot run now is faint, the reason on hover. `Esc` or a click outside closes it |
 | Go to a coordinate | `Ctrl+G` (View → Go to coordinate...): latitude and longitude in decimal degrees (`-23.55, -46.63`; a decimal comma works when no point is used: `-23,55 -46,63`), or in degrees, minutes and seconds with or without the hemisphere (`23°33'S 46°38'W`, `23 33 S 46 38 W`, `O` for west too); UTM as zone + `N`/`S` (the hemisphere) or a latitude band (`23S 333000 7394000`, `23 K 333000 7394000`); `EPSG:code x y`; two numbers past the degrees' range are `x y` in the layer's CRS; `px column row` a pixel; **MGRS** too (`23K NQ 04514 96985`, with or without spaces: the cell's south-west corner), and a lone `N` or `S` after the zone is the hemisphere, any other letter a latitude band. The window shows where it lands (the pixel, or that it is off the layer); `Enter` or *Go* centres the map there (zoomed in to a screen point a pixel at least) with a mark that fades, and *Drop a pin there* adds a pin. `--goto PLACE` on the command line |
+| Paste a geometry | `Ctrl+V` over the map (`Cmd+V` on macOS; also **Edit → Paste geometry...** and the command palette): WKT, GeoJSON or rows copied from QGIS, without making a file first. A small window says what it is and where it lands, then **Use as ROI**, **Add as layer**, **Drop pins** or **Use as transect** (see *Vector layers*) |
 | Copy a coordinate | **Right click** the map where no pin is near (on a vector feature, *Copy coordinate* is at the end of its menu): the point clicked as *latitude, longitude* (decimal), degrees-minutes-seconds, **UTM** (`23S 504515 7496985`, the zone and the hemisphere), **MGRS** (`23K NQ 04514 96985`), the layer's (or the map's) CRS as `x y`, and the pixel (`column row`); a click copies it. UTM and MGRS are Janus' own (Krüger series, within nanometres of PROJ's) and are not offered beyond 84°N and 80°S (no UPS) |
 | Measure distance and area | `U` (View → **Measure distance and area**): each click is a vertex (a drag still pans); the distance along the line is written beside each vertex and, from three vertices, the polygon they close is filled with its **area and perimeter**. A box over the map gives the last segment, the total, the area and the perimeter, with *Copy*. Geodesic on the WGS 84 ellipsoid (geographiclib) where the layer is georeferenced, in pixels where it is not; it works on the map in a vector layer's CRS and over vector layers alone. A double click or `Enter` ends the line (a new click starts another), `Backspace` takes the last vertex back, `Esc` leaves; `T` and `R` turn it off, and it turns them off |
 | Saved views | View → **Saved views**: a name and *Save view* keep the view (its centre in longitude and latitude and its width in metres, so any layer in any CRS goes back to the same area; a layer without a CRS: its pixels), the date shown and the layers shown; a click on one goes back to it (the date by its label, the layers shown by their names when any is open), `x` deletes it. Kept in the settings; also in the palette (*Saved view: name*) |
@@ -1869,6 +1870,24 @@ read as longitude and latitude).
   table opened on its layer, its row picked, scrolled to and highlighted on
   the map), *Zoom to feature*, and over a series *Use as ROI* (a polygon) or
   *Follow as transect* (a line), as `Alt` + click does.
+- **A geometry pasted** (`Ctrl+V` with no text field in use, **Edit → Paste
+  geometry...**, or the command palette): the text is read as WKT (any case,
+  `Z`/`M` variants, `MULTI*`, `GEOMETRYCOLLECTION`, several geometries one a
+  line or separated by `;`, EWKT's `SRID=32723;`), as GeoJSON (a geometry, a
+  feature or a collection, with its properties; an old `crs` member is
+  honoured) or as the table QGIS puts on the clipboard (`wkt_geom` and a
+  column per field). The CRS is the one the text states; else longitude and
+  latitude (WGS 84) when every coordinate fits ±180/±90; else the active
+  layer's. The window shows it and lets it be changed (WGS 84, the active
+  layer's, or an EPSG code), and *Swap x and y* takes text written as latitude,
+  longitude (it says when swapping would land on the layer). Then:
+  **Use as ROI** (polygons; several are united, so overlaps do not cancel),
+  **Add as layer** (anything, saved as a GeoPackage in the `pasted` folder of
+  Janus's data folder and opened as a vector layer, with or without a series),
+  **Drop pins** (at most 50 points, those on the image) or **Use as transect**
+  (one line). The map moves to the geometry if it is not wholly in view, and
+  `Ctrl+Z` takes the ROI or the pins back. Any other text pasted only gives a
+  notice.
 - **A polygon as the ROI**: `Alt` + click it. Its holes are left out; the
   statistics, box plots, embeddings' local PCA and the scatter use the pixels
   whose centres are inside, on every layer.

@@ -2,8 +2,8 @@
 //! several at once, at the default font and at a large one, and checked: (434) opened, (435) its own size, centred on
 //! the main window, (436) asked far too large, its maximum, (437) far too small, its minimum, (438) then no change
 //! over some frames. A fitted window never has an empty strip under its content, hides nothing unless it is as tall as
-//! it may be, and is never narrower than its content; a filling one shows its rows whole at its minimum. Then 299, the
-//! end.
+//! it may be, and is never narrower than its content; a filling one shows its rows whole at its minimum. Then 440
+//! (ui_test_paste.rs).
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -52,6 +52,8 @@ fn windows(s: &State) -> Vec<Entry> {
     }
     entry!("Shortcuts and usage", "help", |s| s.help_popup = true, |s| s.help_popup = false);
     entry!("Go to", "Go to", |s| s.nav.goto_open = true, |s| s.nav.goto_open = false);
+    entry!("Paste geometry", "Paste geometry", |s| s.open_paste("POINT (-46.6 -23.5)".into()), |s| s.paste.open =
+        false);
     entry!("Error", "error", |s| s.error_popup = Some("self-test".into()), |s| s.error_popup = None);
     entry!("Map info", "Map info", |s| s.web.info = Some(crate::web_layers::WebInfo::sample()), |s| s.web.info = None);
     entry!("Properties", "layer properties window", |s| s.props.show = true, |s| s.props.show = false);
@@ -247,7 +249,7 @@ impl State {
                         if wrong > 0 {
                             return fail(&format!("{wrong} windows outside their limits (above)"));
                         }
-                        next(st, 299);
+                        next(st, 440); // Paste geometry (440-446, ui_test_paste.rs), then 299
                         return None;
                     }
                     self.test_font(ctx, LARGE);
