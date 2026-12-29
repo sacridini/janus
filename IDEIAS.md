@@ -1161,7 +1161,7 @@ Time series analysis
 | 56a | O `TsaUi`, a janela com as três abas, os formulários das etapas e a cadeia numa tarefa (por arquivo, uma subpasta e uma proveniência por etapa); um teste da cadeia contra as ferramentas rodadas uma a uma (os mesmos valores) |
 | 56b | O *To look at* e o gráfico do pixel sob o cursor |
 | 56c | O *Copy Python* da cadeia (as chamadas de `janus_zeit::python::calls` em sequência, os nomes das variáveis encadeados, conferido no Zeit) e o *Use in Classification* |
-| 56d | O `--selftest-ui`, as capturas (`--shots tsa`), a página no site e a documentação: o autoteste e a documentação feitos; capturas e página do site pendentes |
+| 56d | O `--selftest-ui`, as capturas (`--shots tsa`), a página no site e a documentação: feito (o autoteste e a documentação em 2026-11-07; as capturas e a página `site/tsa.html` 1.37.0, 2026-12-29) |
 
 - **Feito (2026-11-07):** `crates/janus-app/src/tsa.rs`, tudo numa janela só (338b683, b3a2040,
   931a443, d06b8e8). 56a: o `TsaUi`, as três abas, os formulários das etapas (os mesmos
@@ -1187,7 +1187,8 @@ Time series analysis
   liberada com o Interpolate ligado, o gráfico do pixel com a série de análise do tamanho da grade
   do Interpolate, a cadeia padrão numa tarefa com a pasta raiz, as subpastas, os mapas e as
   séries, o *Copy Python* e o *Use in Classification*), e a seção "Time series analysis (FORCE)"
-  do `docs/usage.md`. Falta: as capturas (`--shots tsa`) e a página do site.
+  do `docs/usage.md`. As capturas (`--shots tsa`, `shots_tsa.rs`) e a página do site
+  (`site/tsa.html`, sobre a série de EVI do oeste da França) ficaram prontas 1.37.0, 2026-12-29.
 
 ### FORCE: a janela Analysis-ready data (fase 57, 2026-11-07)
 
@@ -1357,7 +1358,7 @@ harmonizada, *Copy Python*, *Use in Time series analysis*). Tools → *Analysis-
 | 53 | — | **Prévia** de uma ferramenta na ROI ou num recorte, antes da cena inteira | concluída (sem versão) |
 | 54 | — | **Projeto** (`.janus`): salvar, abrir, recentes, reabrir a última sessão | concluída (sem versão) |
 | 55 | — | **Desfazer global** (`Ctrl+Z`: fechar camadas, estilo, ordem, pinos, ROI) | concluída (sem versão) |
-| 56 | — | **Janela Time series analysis (FORCE TSA)**: a cadeia das 8 ferramentas do TSA numa janela (Input, Steps, Output), *To look at*, gráfico do pixel, *Copy Python* da cadeia, *Use in Classification* | concluída (sem versão; capturas e página do site pendentes) |
+| 56 | — | **Janela Time series analysis (FORCE TSA)**: a cadeia das 8 ferramentas do TSA numa janela (Input, Steps, Output), *To look at*, gráfico do pixel, *Copy Python* da cadeia, *Use in Classification* | concluída (sem versão; capturas e página do site: 1.37.0, 2026-12-29) |
 | 57 | 1.19.0 | **Janela Analysis-ready data (FORCE Level 2)**: NBAR, ajuste espectral, Tasseled Cap e ImproPhe numa cadeia, a série multibanda entre as etapas, prévia na ROI com a cortina de antes e depois | concluída |
 | 58 | 1.20.0 | **Relatório de falha**: gancho de panic e minidump das falhas nativas, aviso na abertura seguinte, restaurar a sessão, issue preenchida (nada enviado sozinho) | concluída |
 | 59 | 1.20.0 | **A porta de entrada**: boas-vindas, dados de exemplo dos guias, "?" de cada janela para a página do método, referências no hover dos parâmetros | concluída |
@@ -1376,6 +1377,9 @@ termina.
 ### O que está em aberto (2026-12-29)
 
 As principais pendências, conferidas no código nesta data. Sobras menores de cada versão ficam no histórico dela.
+
+Feito nesta data: colar WKT ou GeoJSON (`Ctrl+V` sobre o mapa ou Edit → Paste geometry...; commit 52b04e5,
+1.37.0).
 
 **Análise**
 - BFAST Monitor com história estável (hoje usa a história inteira). → Análise
@@ -2461,7 +2465,8 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   com 300 x 300 px e três raios, dentro de 25%). Falta: um tile a tempo (a janela inteira em memória limita
   a uns 1 500 x 1 500 px com 100 datas de 6 bandas), o `resmerge` do Sentinel-2 de 20 m para 10 m e a série grossa ser lida só
   na janela no Copy Python. (O `resmerge` veio na 1.18.0, dentro do Level 1C para reflectância.)
-- 1.17.0 também: a janela Time series analysis (fase 56, menos as capturas e a página do site); o site
+- 1.17.0 também: a janela Time series analysis (fase 56, menos as capturas e a página do site, feitas
+  na 1.37.0); o site
   novo (a história Explorar, Detectar, Provar, o demo no navegador, o catálogo de métodos, as trilhas de
   guias, busca, vídeos curtos, docs e News); os scripts do histórico de Python com o Zeit (load_raster e
   save_raster: warp 50 -> 18 linhas, zonal 320 -> 100, regularize 238 -> 32) e o Copy Python da
@@ -2699,6 +2704,13 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   os mosaicos mensais do Sentinel-1 no lugar do GRD sem calibração; poucos valores negativos não impedem os dB. Falta:
   arrastar as bordas à mão, também num Mac; abrir um mosaico do CDSE (precisa de chaves S3) e ver se é linear ou dB;
   `ZEIT_DEFAULTS` diz 365.25 para o `period` do `interpolate`, e o Zeit diz None (o resultado é o mesmo).
+- 1.37.0: toda janela abre no centro da principal (só o tamanho é lembrado); colar WKT, GeoJSON ou linhas do QGIS
+  com `Ctrl+V` como ROI, camada, pinos ou transecto (`paste_ui.rs`, `janus_geo::paste`; autoteste 440-446); os
+  atalhos `Ctrl+Alt+C`, `Ctrl+Alt+V` e `Ctrl+Shift+C` voltam a chegar ao Janus; o guia `site/tsa.html` com o tour
+  `--shots tsa`; no gráfico do pixel do TSA, as datas da fenologia são losangos sobre a série; o nome de um mapa de
+  resultado fica acima da barra de cores, e a data da série não aparece quando só há resultados à vista. Falta: um
+  `Ctrl+V` de verdade no teclado, também num Mac; os GeoPackages em `pasted/` se acumulam; um texto de dezenas de MB
+  segura a interface por alguns segundos.
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
