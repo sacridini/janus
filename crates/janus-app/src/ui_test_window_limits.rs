@@ -1,8 +1,9 @@
 //! `--selftest-ui` stages 434-439: the sizes of the OS windows. Every window of `entries` (and a few more) is opened,
-//! several at once, at the default font and at a large one, and checked: (434) its own size, (436) asked far too
-//! large, its maximum, (437) far too small, its minimum, (438) then no change over some frames. A fitted window never
-//! has an empty strip under its content, hides nothing unless it is as tall as it may be, and is never narrower than
-//! its content; a filling one shows its rows whole at its minimum. Then 299, the end.
+//! several at once, at the default font and at a large one, and checked: (434) opened, (435) its own size, centred on
+//! the main window, (436) asked far too large, its maximum, (437) far too small, its minimum, (438) then no change
+//! over some frames. A fitted window never has an empty strip under its content, hides nothing unless it is as tall as
+//! it may be, and is never narrower than its content; a filling one shows its rows whole at its minimum. Then 299, the
+//! end.
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -10,7 +11,7 @@ use std::time::Instant;
 use egui::{Id, Vec2, vec2};
 
 use super::UiTest;
-use super::calc_detach_tests::{Entry, entries};
+use super::calc_detach_tests::{Entry, entries, off_centre};
 use crate::app::State;
 use crate::panels::SizeReport;
 
@@ -27,7 +28,7 @@ const SMALLER: Vec2 = vec2(60.0, 60.0);
 struct Kept {
     /// the font size before the test's, 0 before it starts
     font: i32,
-    geoms: Vec<(String, [f32; 4])>,
+    sizes_before: Vec<(String, [f32; 2])>,
     /// the round (0: the default font, 1: the large one) and the batch's first window
     round: usize,
     at: usize,
@@ -114,7 +115,7 @@ impl State {
         let kept = guard.get_or_insert_with(Kept::default);
         if kept.font == 0 {
             kept.font = self.settings.s.font_size;
-            kept.geoms = crate::panels::detach_geoms(ctx);
+            kept.sizes_before = crate::panels::detach_sizes(ctx);
             self.test_font(ctx, crate::theme::DEFAULT_FONT_SIZE);
             // nothing else open: its windows would be in the way
             println!("[{:5.1} s] window limits: {} windows", t0.elapsed().as_secs_f64(), windows(self).len());
@@ -138,11 +139,13 @@ impl State {
             *same = if (now - *last).length() < 0.5 { *same + 1 } else { 0 };
             *last = now;
         }
-        let settled = st.frames >= 12 && kept.sizes.iter().all(|s| s.1 >= 6);
+        // (a window that opens may take 20 frames to get to its place)
+        let least = if stage == 435 { 24 } else { 12 };
+        let settled = st.frames >= least && kept.sizes.iter().all(|s| s.1 >= 6);
         let slow = st.since.is_some_and(|s| s.elapsed().as_secs_f64() > 6.0);
         match stage {
             434 => {
-                crate::panels::set_detach_geoms(ctx, Vec::new());
+                crate::panels::set_detach_sizes(ctx, Vec::new());
                 for e in &batch {
                     (e.open)(self);
                 }
@@ -171,6 +174,15 @@ impl State {
                     if let Some(what) = check(e.name, *size, r, stage == 437) {
                         kept.wrong += 1;
                         println!("FAIL (stage {stage}): (font {font}) {what}");
+                    }
+                    if stage == 435
+                        && let Some((at, want)) = off_centre(ctx, r.viewport)
+                    {
+                        kept.wrong += 1;
+                        println!(
+                            "FAIL (stage {stage}): (font {font}) {} not centred: at {at:?}, should be at {want:?}",
+                            e.name
+                        );
                     }
                     let lim = match stage {
                         436 if r.limits.max.y.is_finite() => r.limits.max,
@@ -229,7 +241,7 @@ impl State {
                     (kept.at, kept.round) = (0, kept.round + 1);
                     if kept.round == 2 {
                         self.test_font(ctx, kept.font);
-                        crate::panels::set_detach_geoms(ctx, std::mem::take(&mut kept.geoms));
+                        crate::panels::set_detach_sizes(ctx, std::mem::take(&mut kept.sizes_before));
                         let wrong = kept.wrong;
                         *guard = None;
                         if wrong > 0 {

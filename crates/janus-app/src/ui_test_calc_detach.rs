@@ -256,23 +256,32 @@ impl State {
 /// Where 413-419 move the calculator's OS window: its outer position and inner size.
 const TARGET: [f32; 4] = [150.0, 120.0, 620.0, 420.0];
 
-/// The geometry kept for the only window that has one (the stages clear the list first).
-fn kept_geom(ctx: &egui::Context) -> Option<(String, [f32; 4])> {
-    let all = crate::panels::detach_geoms(ctx);
+/// The size kept for the only window that has one (the stages clear the list first).
+fn kept_size(ctx: &egui::Context) -> Option<(String, [f32; 2])> {
+    let all = crate::panels::detach_sizes(ctx);
     if all.len() == 1 { all.into_iter().next() } else { None }
 }
 
-fn near(a: [f32; 4], b: [f32; 4]) -> bool {
+fn near(a: [f32; 2], b: [f32; 2]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 3.0)
 }
 
+/// Where the OS window of this viewport is and where it would be centred on the main one, when it is not there. None
+/// too where the system does not say (Wayland).
+pub(super) fn off_centre(ctx: &egui::Context, vid: egui::ViewportId) -> Option<(egui::Pos2, egui::Pos2)> {
+    let (main, outer) = ctx.input(|i| (i.viewport().outer_rect, i.raw.viewports.get(&vid).and_then(|v| v.outer_rect)));
+    let (main, outer) = main.zip(outer)?;
+    let want = crate::panels::centred(main, outer.size());
+    ((outer.min - want).length() > 3.0).then_some((outer.min, want))
+}
+
 impl State {
-    /// `--selftest-ui` stages 413-419: a detached window remembers its OS window's place. 413 detaches the
-    /// calculator with nothing kept; 414 moves and resizes its OS window with viewport commands; 415 checks the
-    /// geometry kept follows, and that the settings text holds it and reads back, and brings the window back; 416
-    /// detaches it again; 417 checks it opened where it was (the builder got the kept place), then keeps a place on a
-    /// screen that is not there and brings it back; 418 detaches it; 419 checks it opened at its size but not at the
-    /// impossible position, then puts everything back.
+    /// `--selftest-ui` stages 413-419: a detached window remembers its OS window's size and opens centred on the main
+    /// window. 413 detaches the calculator with nothing kept; 414 moves and resizes its OS window with viewport
+    /// commands; 415 checks the size kept follows, and that the settings text holds it and reads back, and brings the
+    /// window back; 416 detaches it again; 417 checks it opened with that size, centred rather than where it was left,
+    /// then changes the size kept and brings it back; 418 detaches it; 419 checks it opened with that size, centred,
+    /// then puts everything back.
     pub(super) fn test_detach_geom(&mut self, st: &mut UiTest, t0: Instant, ctx: &egui::Context) -> Option<i32> {
         let stage = st.stage;
         let fail = |what: &str| {
@@ -288,22 +297,38 @@ impl State {
         let id = State::calc_window_id();
         let wait = |st: &mut UiTest, n: usize| {
             st.frames += 1;
+            ctx.request_repaint();
             st.frames < n
         };
+        // the calculator's OS window has the kept size and is centred on the main one
+        let opened = |size: [f32; 2]| -> Result<(), String> {
+            let Some((vid, _)) = crate::panels::detached_viewport(ctx, id) else {
+                return Err("the calculator should be in a viewport of its own".into());
+            };
+            let Some((_, g)) = kept_size(ctx) else { return Err("the size should be kept".into()) };
+            if !near(g, size) {
+                return Err(format!("the window should open with the kept size {size:?}, it has {g:?}"));
+            }
+            match off_centre(ctx, vid) {
+                Some((at, want)) => Err(format!("the window should open centred, at {want:?}: it is at {at:?}")),
+                None => Ok(()),
+            }
+        };
+        let [_, _, w, h] = TARGET;
         match stage {
             413 => {
-                crate::panels::set_detach_geoms(ctx, Vec::new());
+                crate::panels::set_detach_sizes(ctx, Vec::new());
                 self.calc.show = true;
-                next(st, "window geometry: the calculator opened with no place kept");
+                next(st, "window geometry: the calculator opened with no size kept");
             }
             414 => {
-                if wait(st, 10) {
+                if wait(st, 24) {
                     return None;
                 }
                 let Some((vid, _)) = crate::panels::detached_viewport(ctx, id) else {
                     return fail("the calculator should be in a viewport of its own");
                 };
-                let [x, y, w, h] = TARGET;
+                let [x, y, ..] = TARGET;
                 ctx.send_viewport_cmd_to(vid, egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
                 ctx.send_viewport_cmd_to(vid, egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
                 next(st, "window geometry: its OS window moved and resized");
@@ -312,20 +337,20 @@ impl State {
                 if wait(st, 14) {
                     return None;
                 }
-                let Some((_, g)) = kept_geom(ctx) else {
-                    return fail(&format!("one geometry should be kept: {:?}", crate::panels::detach_geoms(ctx)));
+                let Some((_, g)) = kept_size(ctx) else {
+                    return fail(&format!("one size should be kept: {:?}", crate::panels::detach_sizes(ctx)));
                 };
-                if !near(g, TARGET) {
-                    return fail(&format!("the kept geometry {g:?} should follow the window to {TARGET:?}"));
+                if !near(g, [w, h]) {
+                    return fail(&format!("the kept size {g:?} should follow the window to {w} x {h}"));
                 }
-                if self.settings.s.detached_geoms != crate::panels::detach_geoms(ctx) {
-                    return fail("the settings should hold the geometry kept");
+                if self.settings.s.detached_sizes != crate::panels::detach_sizes(ctx) {
+                    return fail("the settings should hold the size kept");
                 }
                 let text = crate::settings::to_ini(&self.settings.s, &self.basemap.ui);
                 if !text.contains("DetachedWindow=")
-                    || crate::settings::parse(&text).0.detached_geoms != vec![kept_geom(ctx)?]
+                    || crate::settings::parse(&text).0.detached_sizes != vec![kept_size(ctx)?]
                 {
-                    return fail("the settings text should hold the geometry and read it back");
+                    return fail("the settings text should hold the size and read it back");
                 }
                 self.calc.show = false;
                 next(
@@ -344,40 +369,34 @@ impl State {
                 next(st, "window geometry: opened again");
             }
             417 => {
-                if wait(st, 14) {
+                if wait(st, 24) {
                     return None;
                 }
-                let Some((_, g)) = kept_geom(ctx) else { return fail("the geometry should still be kept") };
-                if !near(g, TARGET) {
-                    return fail(&format!("the window should open where it was ({TARGET:?}), it is at {g:?}"));
+                if let Err(what) = opened([w, h]) {
+                    return fail(&what);
                 }
-                // a place on a screen that is not there
                 self.calc.show = false;
-                let (title, _) = kept_geom(ctx)?;
-                crate::panels::set_detach_geoms(ctx, vec![(title, [100000.0, 100000.0, 580.0, 350.0])]);
-                next(st, &format!("window geometry: opened where it was ({g:?}); an impossible place kept"));
+                let (title, _) = kept_size(ctx)?;
+                crate::panels::set_detach_sizes(ctx, vec![(title, [580.0, 350.0])]);
+                next(st, "window geometry: opened with its size, centred; another size kept");
             }
             418 => {
                 if wait(st, 5) {
                     return None;
                 }
                 self.calc.show = true;
-                next(st, "window geometry: opened with the impossible place");
+                next(st, "window geometry: opened with the other size");
             }
             419 => {
-                if wait(st, 14) {
+                if wait(st, 24) {
                     return None;
                 }
-                let Some((_, g)) = kept_geom(ctx) else { return fail("the geometry should be kept") };
-                if g[0] > 50000.0 || g[1] > 50000.0 {
-                    return fail(&format!("an impossible position should not be used: {g:?}"));
-                }
-                if (g[2] - 580.0).abs() > 3.0 || (g[3] - 350.0).abs() > 3.0 {
-                    return fail(&format!("the saved size should be kept when the position is not: {g:?}"));
+                if let Err(what) = opened([580.0, 350.0]) {
+                    return fail(&what);
                 }
                 self.calc.show = false;
-                crate::panels::set_detach_geoms(ctx, Vec::new());
-                next(st, &format!("window geometry: the impossible place left out, the size kept ({g:?})"));
+                crate::panels::set_detach_sizes(ctx, Vec::new());
+                next(st, "window geometry: the other size taken, centred");
                 st.stage = 430; // the title bar (430-433), then 299
             }
             _ => {}
@@ -415,7 +434,7 @@ impl State {
         }
         match stage {
             430 => {
-                crate::panels::set_detach_geoms(ctx, Vec::new());
+                crate::panels::set_detach_sizes(ctx, Vec::new());
                 self.speckle.show = true;
                 self.zeit.jobs.push(crate::zeit::Job {
                     title: "title bar test".into(),
@@ -467,10 +486,10 @@ impl State {
                 if progress_of(ctx, id).is_none_or(|p| p.fraction != 0.75) {
                     return fail("collapsed, the title bar should follow the run");
                 }
-                if let Some((_, g)) = kept_geom(ctx)
-                    && (g[3] - was.y).abs() > 3.0
+                if let Some((_, g)) = kept_size(ctx)
+                    && (g[1] - was.y).abs() > 3.0
                 {
-                    return fail(&format!("the place kept should have the open window's size: {g:?}, was {was:?}"));
+                    return fail(&format!("the size kept should be the open window's: {g:?}, was {was:?}"));
                 }
                 crate::panels::set_collapsed(ctx, id, false);
                 next(st, &format!("title bar: collapsed to it ({now:?}), the run followed; expanding"));
@@ -486,7 +505,7 @@ impl State {
                     self.zeit.jobs.remove(i);
                 }
                 self.speckle.show = false;
-                crate::panels::set_detach_geoms(ctx, Vec::new());
+                crate::panels::set_detach_sizes(ctx, Vec::new());
                 next(st, "title bar: its size back; everything put back");
                 st.stage = 434; // the windows' size limits (434-439, ui_test_window_limits), then 299
             }

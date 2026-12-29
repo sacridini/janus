@@ -145,9 +145,9 @@ pub struct Settings {
     pub palette_recent: Vec<String>,
     /// saved layer styles: name, style (style.rs's text)
     pub styles: Vec<(String, String)>,
-    /// where the OS windows of the detached windows were last: title, `[x, y, width, height]` (panels.rs's `Geom`);
-    /// only the place is kept, every window still opens in the main window
-    pub detached_geoms: Vec<(String, [f32; 4])>,
+    /// how large the OS windows of the detached windows were last: title, `[width, height]` (panels.rs's
+    /// `detach_sizes`); their place is not kept, every window opens centred on the main one
+    pub detached_sizes: Vec<(String, [f32; 2])>,
     /// saved views (navigation.rs's text); the minimap shown
     pub saved_views: Vec<String>,
     pub minimap: bool,
@@ -217,7 +217,7 @@ impl Default for Settings {
             favorites: Vec::new(),
             palette_recent: Vec::new(),
             styles: Vec::new(),
-            detached_geoms: Vec::new(),
+            detached_sizes: Vec::new(),
             saved_views: Vec::new(),
             minimap: false,
             recent_projects: Vec::new(),
@@ -353,12 +353,13 @@ pub fn parse(text: &str) -> (Settings, BasemapSetting) {
             ("janus", "DetachedWindow") => {
                 if let Some((title, g)) = v.split_once('\t') {
                     let n: Vec<f32> = g.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                    if let [x, y, w, h] = n[..]
-                        && [x, y, w, h].iter().all(|v| v.is_finite())
+                    // (an older Janus kept the place too, `x,y,width,height`: it is not used)
+                    if let [w, h] | [_, _, w, h] = n[..]
+                        && n.iter().all(|v| v.is_finite())
                         && w > 0.0
                         && h > 0.0
                     {
-                        s.detached_geoms.push((title.to_string(), [x, y, w, h]));
+                        s.detached_sizes.push((title.to_string(), [w, h]));
                     }
                 }
             }
@@ -426,9 +427,9 @@ pub fn to_ini(s: &Settings, b: &crate::basemap::BasemapUi) -> String {
     for v in &s.saved_views {
         out += &format!("SavedView={v}\n");
     }
-    for (title, [x, y, w, h]) in &s.detached_geoms {
+    for (title, [w, h]) in &s.detached_sizes {
         if !title.contains(['\t', '\n', '\r']) {
-            out += &format!("DetachedWindow={title}\t{x},{y},{w},{h}\n");
+            out += &format!("DetachedWindow={title}\t{w},{h}\n");
         }
     }
     out += &format!("Minimap={}\n", i32::from(s.minimap));
@@ -588,14 +589,14 @@ impl State {
                 h.color = theme::cursor_series();
             }
         }
-        // the OS windows' places: the file's into the context once, then the context's back when they moved
-        if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("detached geoms loaded"))).is_none() {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new("detached geoms loaded"), true));
-            crate::panels::set_detach_geoms(ctx, st.s.detached_geoms.clone());
+        // the OS windows' sizes: the file's into the context once, then the context's back when they changed
+        if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("detached sizes loaded"))).is_none() {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("detached sizes loaded"), true));
+            crate::panels::set_detach_sizes(ctx, st.s.detached_sizes.clone());
         } else {
-            let now = crate::panels::detach_geoms(ctx);
-            if now != st.s.detached_geoms {
-                st.s.detached_geoms = now;
+            let now = crate::panels::detach_sizes(ctx);
+            if now != st.s.detached_sizes {
+                st.s.detached_sizes = now;
                 st.changed();
             }
         }
@@ -1239,25 +1240,25 @@ pub(crate) fn fit_slider(ui: &mut Ui, w: f32, widest: &str) {
 mod tests {
     use super::*;
 
-    /// The OS windows' places are written as one line each and read back; a negative position (a screen left of the
-    /// main one) stays, a broken line is left out.
+    /// The OS windows' sizes are written as one line each and read back; an older Janus' line, with the place too,
+    /// is read as its size; a broken line is left out.
     #[test]
     fn detached_windows_round_trip() {
         let bm = crate::basemap::BasemapUi::default();
         let s = Settings {
-            detached_geoms: vec![
-                ("Raster calculator".into(), [-1500.0, 40.0, 640.0, 480.0]),
-                ("Export".into(), [10.0, 20.0, 480.0, 360.0]),
-            ],
+            detached_sizes: vec![("Raster calculator".into(), [640.0, 480.0]), ("Export".into(), [480.0, 360.0])],
             ..Settings::default()
         };
         let text = to_ini(&s, &bm);
-        assert!(text.contains("DetachedWindow=Raster calculator\t-1500,40,640,480\n"));
+        assert!(text.contains("DetachedWindow=Raster calculator\t640,480\n"));
         let (s2, _) = parse(&text);
-        assert_eq!(s2.detached_geoms, s.detached_geoms);
-        let broken = "[Janus][Settings]\nDetachedWindow=A\t1,2,3\nDetachedWindow=B\t1,2,0,5\nDetachedWindow=C\tx\n";
+        assert_eq!(s2.detached_sizes, s.detached_sizes);
+        let older = "[Janus][Settings]\nDetachedWindow=Raster calculator\t-1500,40,640,480\n";
+        assert_eq!(parse(older).0.detached_sizes, vec![s.detached_sizes[0].clone()]);
+        let broken = "[Janus][Settings]\nDetachedWindow=A\t1,2,3\nDetachedWindow=B\t1,2,0,5\n\
+                      DetachedWindow=C\tx\nDetachedWindow=D\t0,5\nDetachedWindow=E\t5,inf\n";
         let (s3, _) = parse(broken);
-        assert!(s3.detached_geoms.is_empty());
+        assert!(s3.detached_sizes.is_empty());
     }
 
     fn recent(vector: bool, inputs: &[&str]) -> RecentEntry {

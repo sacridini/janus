@@ -310,6 +310,8 @@ impl State {
                 .id(egui::Id::new("map view notice"))
                 .collapsible(false)
                 .resizable(false)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.content_rect().center())
                 .show(ctx, |ui| {
                     self.view_notice_ui(ui);
                     ui.weak("The tools that work on the series are hidden until then.");

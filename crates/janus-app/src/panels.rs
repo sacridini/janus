@@ -13,8 +13,8 @@ use crate::theme;
 
 /// A section's title with a line after it (ImGui's SeparatorText).
 /// A window of Janus: naturally an OS window of its own (an egui viewport) that can be moved to another screen,
-/// remembering its position and size across openings and runs. In inline mode (`--shots` / `--screenshot`) or with
-/// `inline_only` it is drawn inside the main window with a thin title bar.
+/// opening centred on the main window and remembering its size across openings and runs. In inline mode (`--shots` /
+/// `--screenshot`) or with `inline_only` it is drawn inside the main window with a thin title bar.
 pub(crate) fn window<'a>(title: impl Into<egui::WidgetText>, ctx: &egui::Context) -> PanelWindow<'a> {
     let style = ctx.global_style();
     let m = style.spacing.window_margin;
@@ -28,7 +28,6 @@ pub(crate) fn window<'a>(title: impl Into<egui::WidgetText>, ctx: &egui::Context
         title: text,
         id,
         open: None,
-        pos: None,
         size: vec2(340.0, 420.0),
         min_size: vec2(240.0, 140.0),
         os_resizable: true,
@@ -264,6 +263,10 @@ pub(crate) struct WindowState {
     seen_run: usize,
     /// The main window owns it (Windows).
     owned: bool,
+    /// Frames since it opened, while its place is not final (`place`).
+    placing: Option<u32>,
+    /// The main window's rectangle last seen while placing.
+    main: Option<Rect>,
 }
 
 impl WindowState {
@@ -453,94 +456,98 @@ fn detached_viewport_id(id: egui::Id) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("detached window", id))
 }
 
-/// The geometry an OS window of a window of Janus had when it was last seen: its outer position and its inner size
-/// in points, `[x, y, width, height]`: what `with_position` and `with_inner_size` take, so that it round-trips.
-pub(crate) type Geom = [f32; 4];
-
-/// The geometries kept, by the window's title (stable between runs, unlike its id's hash). They live in the
-/// context's memory; `pump_settings` carries them to and from the settings file.
-fn geoms_key() -> egui::Id {
-    egui::Id::new("detached windows geometry")
+/// The inner size an OS window of a window of Janus had when it was last seen, in points, `[width, height]`: what
+/// `with_inner_size` takes, so that it round-trips. Its place is not kept: a window opens centred on the main one.
+fn sizes_key() -> egui::Id {
+    egui::Id::new("detached windows size")
 }
 
-pub(crate) fn detach_geoms(ctx: &egui::Context) -> Vec<(String, Geom)> {
-    ctx.data(|d| d.get_temp::<Vec<(String, Geom)>>(geoms_key())).unwrap_or_default()
+/// The sizes kept, by the window's title (stable between runs, unlike its id's hash). They live in the context's
+/// memory; `pump_settings` carries them to and from the settings file.
+pub(crate) fn detach_sizes(ctx: &egui::Context) -> Vec<(String, [f32; 2])> {
+    ctx.data(|d| d.get_temp::<Vec<(String, [f32; 2])>>(sizes_key())).unwrap_or_default()
 }
 
-pub(crate) fn set_detach_geoms(ctx: &egui::Context, geoms: Vec<(String, Geom)>) {
-    ctx.data_mut(|d| d.insert_temp(geoms_key(), geoms));
+pub(crate) fn set_detach_sizes(ctx: &egui::Context, sizes: Vec<(String, [f32; 2])>) {
+    ctx.data_mut(|d| d.insert_temp(sizes_key(), sizes));
 }
 
-/// How many windows' geometries are kept.
-const MAX_GEOMS: usize = 64;
+/// How many windows' sizes are kept.
+const MAX_SIZES: usize = 64;
 
-/// Keeps the geometry of the OS window being drawn (called inside its viewport), when it changed. A minimized window
-/// (the system parks it far away) or one not placed yet is left out. A collapsed one keeps the size it opens to
-/// (`open_size`).
-fn record_geom(ctx: &egui::Context, key: &str, open_size: Option<egui::Vec2>) {
-    let (outer, inner, minimized) = ctx.input(|i| {
-        let v = i.viewport();
-        (v.outer_rect, v.inner_rect, v.minimized)
-    });
-    let (Some(outer), Some(inner)) = (outer, inner) else { return };
+/// Keeps the size of the OS window being drawn (called inside its viewport), when it changed. A minimized window or
+/// one not placed yet is left out. A collapsed one keeps the size it opens to (`open_size`).
+fn record_size(ctx: &egui::Context, key: &str, open_size: Option<egui::Vec2>) {
+    let (inner, minimized) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().minimized));
+    let Some(inner) = inner else { return };
     let size = open_size.unwrap_or(inner.size());
     if minimized == Some(true) || size.x < 100.0 || size.y < 60.0 {
         return;
     }
     // whole points: no jitter from the scale factor's fractions
-    let g = [outer.min.x.round(), outer.min.y.round(), size.x.round(), size.y.round()];
-    let mut all = detach_geoms(ctx);
+    let s = [size.x.round(), size.y.round()];
+    let mut all = detach_sizes(ctx);
     match all.iter_mut().find(|(k, _)| k == key) {
-        Some(e) if e.1 == g => return,
-        Some(e) => e.1 = g,
+        Some(e) if e.1 == s => return,
+        Some(e) => e.1 = s,
         None => {
-            if all.len() >= MAX_GEOMS {
+            if all.len() >= MAX_SIZES {
                 all.remove(0);
             }
-            all.push((key.to_string(), g));
+            all.push((key.to_string(), s));
         }
     }
-    set_detach_geoms(ctx, all);
+    set_detach_sizes(ctx, all);
 }
 
-/// Chooses the initial OS window position and size on a fresh opening: restores saved geometry if its position is
-/// plausible (within a monitor's size of the main window), else keeps the saved size (if any) or `init_size`, and
-/// positions at the caller's `pos` or centered over the main window.
-fn window_start(
-    ctx: &egui::Context,
-    st: &mut WindowState,
-    title: &str,
-    init_size: egui::Vec2,
-    pos: Option<egui::Pos2>,
-) {
-    let (main_outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
-    let saved = detach_geoms(ctx).into_iter().find(|(k, _)| k == title).map(|e| e.1);
-    if let Some([x, y, w, h]) = saved {
-        st.size = Some(vec2(w, h));
-        let saved_pos = egui::pos2(x, y);
-        if plausible_position(saved_pos, main_outer, monitor) {
-            st.at = Some(saved_pos);
-        }
-    } else {
-        st.size = Some(init_size);
-    }
-    if st.at.is_none() {
-        if let Some(p) = pos {
-            st.at = Some(main_outer.map(|r| r.min).unwrap_or_default() + p.to_vec2());
-        } else if let Some(main) = main_outer {
-            let sz = st.size.unwrap_or(init_size);
-            let x = (main.center().x - sz.x * 0.5).max(main.min.x + 16.0);
-            let y = (main.center().y - sz.y * 0.5).max(main.min.y + 36.0);
-            st.at = Some(egui::pos2(x, y));
-        }
-    }
+/// Where a window `size` large goes to be centred on the main one, its title bar kept within reach: not left of the
+/// main window nor above its title bar.
+pub(crate) fn centred(main: Rect, size: egui::Vec2) -> egui::Pos2 {
+    let at = main.center() - size * 0.5;
+    egui::pos2(at.x.round().max(main.left() + 16.0), at.y.round().max(main.top() + 36.0))
 }
 
-/// Is a saved position still on a screen: its top-left within a monitor's size of the main window's rectangle (any
-/// side)? Without the main window's place or the monitor's size nothing says otherwise.
-fn plausible_position(pos: egui::Pos2, main: Option<Rect>, monitor: Option<egui::Vec2>) -> bool {
-    let (Some(main), Some(monitor)) = (main, monitor) else { return true };
-    main.expand2(monitor).contains(pos)
+/// A fresh opening: the size kept (or `init_size`), centred on the main window, and placed again while it settles
+/// (`place`).
+fn window_start(ctx: &egui::Context, st: &mut WindowState, title: &str, main: Option<Rect>, init_size: egui::Vec2) {
+    let saved = detach_sizes(ctx).into_iter().find(|(k, _)| k == title).map(|e| e.1);
+    let size = saved.map_or(init_size, |[w, h]| vec2(w, h));
+    st.size = Some(size);
+    st.at = main.map(|m| centred(m, size));
+    st.placing = Some(0);
+}
+
+/// The frames a window that opens has to get to its place (a system that places windows itself never says it is
+/// there).
+const PLACE_FRAMES: u32 = 20;
+/// The main window's frame from which its rectangle is taken as the one it stays at (it is maximized on the first).
+const MAIN_SETTLED: u64 = 8;
+
+/// Whether a window that opens is in its place after `waited` frames: its size `settled`, `there` where it is wanted,
+/// the main window `still` where it was and past its first `frame`s; or it has waited long enough.
+fn placed(waited: u32, settled: bool, there: bool, still: bool, frame: u64) -> bool {
+    waited >= PLACE_FRAMES || settled && there && still && frame >= MAIN_SETTLED
+}
+
+/// Keeps a window that opens centred on the main one until its size is settled (a fitted one takes its content's
+/// height) and the main window stays where it is. Called in the window's viewport after `size_window`.
+fn place(ctx: &egui::Context, st: &mut WindowState, main: Option<Rect>, settled: bool, frame: u64) {
+    let Some(waited) = st.placing else { return };
+    let mut there = false;
+    if let Some((outer, main)) = ctx.input(|i| i.viewport().outer_rect).zip(main) {
+        let want = centred(main, outer.size());
+        there = (outer.min - want).length() <= 1.5;
+        if !there {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(want));
+        }
+    }
+    let still = st.main == main;
+    st.main = main;
+    let waited = waited + 1;
+    st.placing = (!placed(waited, settled, there, still, frame)).then_some(waited);
+    // the main window's too: it draws this one, and a window not shown yet may not be asked to redraw itself
+    ctx.request_repaint();
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 
 /// The OS window's builder: titled, sized, within its limits, resizable, with icon and initial position. The inner
@@ -571,6 +578,11 @@ fn os_window_builder(
     if let Some(at) = st.at.take() {
         builder = builder.with_position(at);
     }
+    // Windows creates a window visible at its own place and size and moves it then: it is shown once it is sized and
+    // in place. Other systems are left alone: not tested there, and they may not lay out a hidden window.
+    if cfg!(windows) {
+        builder = builder.with_visible(st.placing.is_none());
+    }
     builder
 }
 
@@ -599,7 +611,11 @@ struct Around {
 
 impl Around {
     fn of(ctx: &egui::Context) -> Self {
-        let (main, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
+        // (a minimized window is parked far away: nothing is placed by it)
+        let (main, monitor) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect.filter(|_| v.minimized != Some(true)), v.monitor_size)
+        });
         Self { main, monitor, cap: fitted_height(ctx) * 0.85 }
     }
 
@@ -690,8 +706,10 @@ fn size_window(ctx: &egui::Context, st: &mut WindowState, rules: Rules, around: 
             Some(f) if rules.fitted && f.waited < Given::SETTLED => f.asked,
             _ => now.y.max(limits.min.y).min(limits.max.y),
         };
-        // over the main window it stays within it: moved up rather than off the screen's foot
-        if height > now.y
+        // over the main window it stays within it: moved up rather than off the screen's foot (one that opens is
+        // centred by `place`)
+        if st.placing.is_none()
+            && height > now.y
             && let Some(p) = outer.zip(around.main).and_then(|(o, m)| raised(o, height, m))
         {
             ctx.send_viewport_cmd(OuterPosition(p));
@@ -713,8 +731,7 @@ pub(crate) struct PanelWindow<'a> {
     title: String,
     id: egui::Id,
     open: Option<&'a mut bool>,
-    pos: Option<egui::Pos2>,
-    /// The default size for the OS window when no saved geometry exists.
+    /// The default size for the OS window when no size is kept.
     size: egui::Vec2,
     min_size: egui::Vec2,
     os_resizable: bool,
@@ -752,15 +769,13 @@ impl<'a> PanelWindow<'a> {
         self.win = self.win.collapsible(c);
         self
     }
+    /// Like `current_pos`, `anchor` and `pivot`, counts only for a window drawn inline (`--shots` / `--screenshot`):
+    /// an OS window always opens centred on the main one (`window_start`).
     pub fn default_pos(mut self, p: impl Into<egui::Pos2>) -> Self {
-        let p = p.into();
-        self.pos = Some(p);
         self.win = self.win.default_pos(p);
         self
     }
     pub fn current_pos(mut self, p: impl Into<egui::Pos2>) -> Self {
-        let p = p.into();
-        self.pos = Some(p);
         self.win = self.win.current_pos(p);
         self
     }
@@ -840,7 +855,6 @@ impl<'a> PanelWindow<'a> {
             title,
             id,
             open,
-            pos,
             size,
             min_size,
             os_resizable,
@@ -879,7 +893,7 @@ impl<'a> PanelWindow<'a> {
         };
         let opening = st.begin_frame(frame);
         if opening {
-            window_start(ctx, &mut st, &title, size, pos);
+            window_start(ctx, &mut st, &title, around.main, size);
             let lim = rules.first_limits(&around);
             st.limits = Some(lim);
             st.size = st.size.map(|s| s.max(lim.min).min(lim.max));
@@ -911,8 +925,9 @@ impl<'a> PanelWindow<'a> {
                 toggle_collapsed(ui.ctx(), &mut st);
             }
             let settled = !asked.toggle && (st.collapsed || size_window(ui.ctx(), &mut st, rules, around));
+            place(ui.ctx(), &mut st, around.main, settled, frame);
             if settled || was_collapsed && !asked.toggle {
-                record_geom(ui.ctx(), &title, was_collapsed.then_some(st.open_size).flatten());
+                record_size(ui.ctx(), &title, was_collapsed.then_some(st.open_size).flatten());
             }
             asked.close || ui.input(|i| i.viewport().close_requested())
         });
@@ -1044,7 +1059,7 @@ impl PanelModal {
         };
         let opening = st.begin_frame(frame);
         if opening {
-            window_start(ctx, &mut st, &title, default_size, None);
+            window_start(ctx, &mut st, &title, around.main, default_size);
             let lim = rules.first_limits(&around);
             st.limits = Some(lim);
             st.size = st.size.map(|s| s.max(lim.min).min(lim.max));
@@ -1073,8 +1088,10 @@ impl PanelModal {
                 }
             });
             crate::title_bar::frame(ui, edges(&st, true));
-            if size_window(ui.ctx(), &mut st, rules, around) {
-                record_geom(ui.ctx(), &title, None);
+            let settled = size_window(ui.ctx(), &mut st, rules, around);
+            place(ui.ctx(), &mut st, around.main, settled, frame);
+            if settled {
+                record_size(ui.ctx(), &title, None);
             }
             esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
             asked.close || ui.input(|i| i.viewport().close_requested())
@@ -2449,13 +2466,30 @@ mod tests {
     }
 
     #[test]
-    fn plausible_position_checks_monitor_bounds() {
-        let main = Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(1280.0, 720.0));
-        let monitor = vec2(1920.0, 1080.0);
-        assert!(plausible_position(egui::pos2(150.0, 120.0), Some(main), Some(monitor)));
-        assert!(!plausible_position(egui::pos2(100_000.0, 100_000.0), Some(main), Some(monitor)));
-        assert!(plausible_position(egui::pos2(100_000.0, 100_000.0), None, Some(monitor)));
-        assert!(plausible_position(egui::pos2(100_000.0, 100_000.0), Some(main), None));
+    fn a_window_opens_centred_on_the_main_one() {
+        let at = |min: [f32; 2], size: [f32; 2], window: [f32; 2]| {
+            let main = Rect::from_min_size(egui::pos2(min[0], min[1]), vec2(size[0], size[1]));
+            centred(main, vec2(window[0], window[1]))
+        };
+        // a maximized main window
+        assert_eq!(at([-8.0, -8.0], [2576.0, 1408.0], [480.0, 700.0]), egui::pos2(1040.0, 346.0));
+        // a window taller (and wider) than the main one keeps its title bar within reach
+        assert_eq!(at([-8.0, -8.0], [1000.0, 600.0], [480.0, 900.0]), egui::pos2(252.0, 28.0));
+        assert_eq!(at([100.0, 50.0], [400.0, 600.0], [480.0, 300.0]), egui::pos2(116.0, 200.0));
+        // the main window on a monitor left of the first
+        assert_eq!(at([-2560.0, 0.0], [2560.0, 1400.0], [480.0, 700.0]), egui::pos2(-1520.0, 350.0));
+    }
+
+    #[test]
+    fn a_window_is_placed_once_it_and_the_main_one_are_settled() {
+        assert!(placed(3, true, true, true, MAIN_SETTLED));
+        assert!(!placed(3, false, true, true, 100));
+        assert!(!placed(3, true, false, true, 100));
+        assert!(!placed(3, true, true, false, 100));
+        assert!(!placed(3, true, true, true, MAIN_SETTLED - 1));
+        // whatever happens, not past the limit
+        assert!(!placed(PLACE_FRAMES - 1, false, false, false, 1));
+        assert!(placed(PLACE_FRAMES, false, false, false, 1));
     }
 
     #[test]
