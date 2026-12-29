@@ -1096,7 +1096,7 @@ sim ir da série a um cubo de features ou a um mapa. As 8 ferramentas do TSA (1.
 espalhadas por *Data preparation*, *Temporal dynamics* e *Change detection*, e quem não conhece o
 FORCE não sabe a ordem. A proposta completa está no `IDEAS.md` do Zeit (Fase 23, "O FORCE no
 Janus: duas janelas"); a de Level 2 (correção atmosférica, coregistro, topografia, NBAR, ajuste
-espectral, merge, ImproPhe) vem depois desta.
+espectral, merge, ImproPhe) vem depois desta (feita: fase 57, 1.19.0).
 
 **A janela é só orquestração.** As ferramentas comuns ficam como estão. Cada etapa chama a
 ferramenta que já existe (`janus_zeit::job::run_job`), com os mesmos parâmetros (o
@@ -1275,7 +1275,8 @@ harmonizada, *Copy Python*, *Use in Time series analysis*). Tools → *Analysis-
 - Situação (0.11.0): **Windows** e **Linux x86_64** compilados e testados
   (Linux no WSL, Ubuntu 24.04, com os mesmos autotestes); **macOS** (Apple
   Silicon, macOS 26) compilado da fonte com GDAL do conda, autotestes de UI e do
-  Zeit passando; falta o bundle `.app`.
+  Zeit passando; faltava o bundle `.app` (**feito**: as releases saem com o `Janus.app`
+  num `.dmg`).
 
 | Onde | Windows | Linux | macOS |
 |---|---|---|---|
@@ -1372,8 +1373,63 @@ termina.
 
 ## Ideias (backlog)
 
+### O que está em aberto (2026-12-29)
+
+As principais pendências, conferidas no código nesta data. Sobras menores de cada versão ficam no histórico dela.
+
+**Análise**
+- BFAST Monitor com história estável (hoje usa a história inteira). → Análise
+- Nuvem sem banda de qualidade: o `level2` cobre o Sentinel-2 L1C (Fmask); faltam as outras imagens e uma rede
+  (s2cloudless, CloudSEN12). → ENVI, item 7
+- STARFM e ESTARFM (o ImproPhe cobre parte). → ENVI, item 6
+- Agrupamento espacial local (LISA, Moran) e um atalho para os índices em Spectral analysis. → Menu Tools
+- AOA do Presto e ajuste fino do codificador inteiro. → Área de aplicabilidade; fase 37
+- Validação: desenho sistemático, aleatório simples e em dois estágios; bloco 3 × 3; segmentos com rótulo;
+  área por classe e ano; acurácia por confiança; vários intérpretes ao mesmo tempo num arquivo de rede.
+  → Depois das fases 29–32
+- Hiperespectral: máscaras de qualidade do EnMAP, zigue-zague VNIR/SWIR, PRISMA e EMIT com cena real.
+  → Dados e desempenho
+- Pequenos: `desawtooth` na suavização; máscara de qualidade do MODIS; Tasseled Cap no Display e na
+  calculadora. → Mais do Zeit; ENVI, item 3
+- ImproPhe um bloco (tile) a tempo e `view_band="each"` no NBAR. → histórico, 1.17.0
+
+**Visualizador**
+- Travadinha do mapa depois de separar e devolver o painel (relato de 2026-11-23, sem causa).
+- Barra de escala e seta do norte na tela (hoje só no PNG e na animação).
+- Piscar entre camadas (hoje o `Space` liga e desliga à mão).
+- Relevo sombreado (o terreno tinha ficado de fora no plano das fases 39–47).
+- Busca por nome de lugar (pede um serviço externo).
+- Animação com os painéis de mapa lado a lado e a série do pino no canto. → Depois das fases 20–22
+- Composição temporal como GeoTIFF e em resolução total ao aproximar; longitudes 0–360 centradas em 0.
+  → Dados e desempenho
+- Camadas web: zoom para a extensão de um mapa, TIME do WMTS pela data da série, auditoria de layout do
+  diálogo. → Vetores (2026-11-04)
+
+**Interface**
+- *Visible area* nos mapas das execuções; a seleção de feições no projeto e no desfazer; o range digitado preso
+  ao mínimo e ao máximo do raster; as janelas de ferramentas com o mapa no CRS de um vetor.
+  → histórico, 1.24.0–1.28.0
+- Interpretação: avisar quando o `Shift+E` não vale (modo por ano) e quando o teclado é da interpretação.
+  → Atalhos de teclado
+- Dados de exemplo da fenologia e da validação, com o estilo do guia (um `.janus`). → fase 59
+
+**Plataformas**
+- As janelas novas (1.35.1, 1.36.0) num Mac de verdade, e arrastar as bordas delas à mão. → histórico, 1.36.0
+- Relatório de falha com minidump no Linux e no macOS (hoje só o marcador de saída suja). → fase 58
+
+**A conferir**
+- Mosaico do Sentinel-1 do CDSE: precisa de chaves S3; ver se é linear ou dB. → histórico, 1.36.0
+- `ZEIT_DEFAULTS` diz 365.25 para o `period` do `interpolate`, e o Zeit diz None. → histórico, 1.36.0
+- Licença do EWMACD, não encontrada (perguntar ao autor). As outras foram conferidas em 2026-11-16: LandTrendr com
+  permissão, CODED MIT, twdtw e snic.c compatíveis com a GPL-3. → histórico, 1.15.0
+- `granule_metadata` do Earth Search lido na rede; NetCDF remoto com várias variáveis; CHIRPS contra o
+  rasterio. → histórico, 1.17.0; Dados e desempenho; fase 61
+- Composições prontas por sensor: já há predefinições pelo papel ou comprimento de onda das bandas (0.34.0);
+  ver se ainda falta alguma.
+
 ### Análise
-- Mapa de **quebra**: ano e magnitude da maior queda por pixel (barato na GPU) → fase 12.
+- ~~Mapa de **quebra**: ano e magnitude da maior queda por pixel (barato na GPU)~~ — feito na 0.18.0
+  (fase 12).
 - ~~Mapa de **tendência significativa**~~ — feito na 0.6.0 (Mann-Kendall do Zeit,
   mapa "Significant Sen's slope").
 - ~~**Estimativa de tempo**~~ — feita na 0.8.0 (ver histórico). Ideia original: estimar antes de rodar uma ferramenta lenta (BFAST ~2–3 ms/pixel:
@@ -1383,9 +1439,11 @@ termina.
   — feito na 0.34.0 (ajustado de novo na ponte entre as quebras do Zeit).
 - BFAST Monitor: história estável (o R corta a parte instável da história; o
   Zeit usa a história inteira, o que gera alarmes falsos após uma quebra antiga).
-- Mapa de **diferença** entre duas datas (Δ) → fase 12.
-- ~~**Boxplot por data** da ROI~~ — feito na 0.27.0. Histograma dos valores da série.
-- **Suavização** opcional da série (média móvel, Savitzky-Golay).
+- ~~Mapa de **diferença** entre duas datas (Δ)~~ — feito na 0.18.0 (fase 12).
+- ~~**Boxplot por data** da ROI~~ — feito na 0.27.0. ~~Histograma dos valores da série~~ — há o do painel
+  Display e a densidade da ROI no gráfico.
+- ~~**Suavização** opcional da série (média móvel, Savitzky-Golay)~~ — feita na 0.9.0 (Whittaker e
+  Savitzky-Golay).
 - ~~Para séries intra-anuais: **um ano sobre o outro** (eixo = dia do ano),
   climatologia (média ± desvio por mês)~~ — feito na 0.27.0 (Analysis →
   Seasonal).
@@ -1397,14 +1455,15 @@ termina.
   sobreposição VNIR/SWIR (≈ 950–995 nm) no gráfico; outros produtos (PRISMA
   em HDF5, EMIT em NetCDF) testados com uma cena real.
 - **Cache em resolução total**, em blocos com o tempo contíguo (estilo Zarr) num
-  SSD: série exata e ROI em ~1 ms mesmo com os dados num HD → fase 13.
+  SSD: série exata e ROI em ~1 ms mesmo com os dados num HD → **feito na 0.21.0**
+  (fase 13).
 - Ferramenta "**otimizar dados**": converter para COG com overviews internos.
   Medido em 2026-10-08: ~2,5× mais rápido com os arquivos na RAM (ver
   "Leitura em HD mecânico"); deixado de lado por ora. Se voltar: escolher o
   tamanho do overview alinhado aos níveis do COG.
-- **Exportação** (hoje só "Copy CSV"): mapa visível em PNG, vista e resultados
-  em GeoTIFF → fase 11.
-- **Mapa de fundo** (pedido em 2026-10-08) → fase 15. Sem dependência nova: o
+- ~~**Exportação** (hoje só "Copy CSV"): mapa visível em PNG, vista e resultados
+  em GeoTIFF~~ — feita na 0.19.0 (fase 11).
+- **Mapa de fundo** (pedido em 2026-10-08) → fase 15, **feito na 0.23.0**. Sem dependência nova: o
   GDAL embutido tem o driver WMS/TMS e a `libcurl` já vai no instalador.
   Testado: recorte de ~22×22 km da Esri World Imagery em 1024×1024 px em ~2,3 s
   da internet e ~1,2 s do cache em disco do GDAL. Os tiles estão em EPSG:3857 e
@@ -1418,6 +1477,11 @@ termina.
   da API); longitudes 0–360 dos arquivos de clima centradas em 0 para o
   basemap; o seletor de variáveis para NetCDF remoto; a composição como camada
   (GeoTIFF em resolução total) e em resolução total ao aproximar.
+  - **Feito depois:** a janela do STAC (fases do STAC e 47), com o token do
+    Planetary Computer pedido e renovado pelo Janus. O seletor de variáveis abre
+    URLs pelo mesmo caminho do GDAL (não conferido com um NetCDF remoto). A
+    calculadora e a composição do STAC gravam reduções no tempo em GeoTIFF; a
+    composição do painel Display e as longitudes 0–360 seguem em aberto.
 
 ### Interface
 - **Visualizações sugeridas** (2026-10-08, ordem de prioridade): transecto
@@ -1425,7 +1489,7 @@ termina.
   dia do ano/mês da série; cortina (swipe) entre duas datas ou camadas;
   dispersão entre camadas/datas na ROI; para categóricos, área por classe ao
   longo do tempo e matriz de transição entre duas datas. → cortina e
-  transecto na fase 10; o resto na fase 14.
+  transecto na fase 10; o resto na fase 14. **Feitas** (0.20.0 e 0.27.0).
 - ~~Painel Layers, várias séries ao mesmo tempo, painéis destacáveis, árvore de
   arquivos~~ — feitos na 0.5.0 (detalhes no histórico).
 - ~~Camadas com **CRS diferentes**~~ — feito na 0.22.0 (grade de warp na GPU).
@@ -1441,51 +1505,64 @@ termina.
 
 ### Mais do Zeit (levantamento de 2026-10-10)
 - Feitos na 0.31.0: CODED + NDFI, Tmask, SOM, concordância.
-- **Classificação a partir de pinos** (`zeit.classify`, Random Forest; ótima nos
+- ~~**Classificação a partir de pinos** (`zeit.classify`, Random Forest; ótima nos
   embeddings): pede o scikit-learn no runtime, evitado de propósito na fase 17.
-  O modo "ajustar e aplicar" da ponte (o do SOM) já serve.
+  O modo "ajustar e aplicar" da ponte (o do SOM) já serve.~~ — feita na 1.7.0, em
+  Rust, sem scikit-learn (ver "Random Forest e pinos por classe").
 - ~~**Imagem sintética do CCDC**~~ — feita na 0.34.0 (ferramenta própria: roda o
   CCDC e avalia os modelos na data; não guarda os coeficientes entre rodadas).
 - Ganhos pequenos: `desawtooth` como opção da suavização, filtros de maioria e
   de área mínima (`apply_majority_filter`, `apply_mmu_filter`) nos mapas de
   classe, as regras de qualidade do Zeit (`qc_sentinel2_scl`, `qc_modis_*`).
-- **SNIC** no cubo (segmentos de trajetórias parecidas): puxa para SIG; depois.
+  **Em parte**: os filtros de maioria e de área mínima e o `desawtooth` das
+  classes vieram na 1.2.0 (Post-processing), e a regra do SCL na máscara de QA
+  (1.31.0); faltam o `desawtooth` na suavização e as regras do MODIS.
+- ~~**SNIC** no cubo (segmentos de trajetórias parecidas): puxa para SIG; depois.~~
+  — feito na fase 33 (sem versão).
 - Decisões grandes: **séries por STAC** (compostos anuais da área visível, como
   os embeddings; dependências pesadas e downloads longos) e **interpretação
   visual + acurácia** (`stratified_sample`, rotular os pontos no Janus,
   `accuracy`, Olofsson et al. 2014: o Janus já é quase um TimeSync). A
   rotulação foi feita na 0.33.0 (fase 21); a amostra estratificada e a
-  acurácia com as áreas ajustadas, na 0.37.0 (fases 29–32).
+  acurácia com as áreas ajustadas, na 0.37.0 (fases 29–32). As séries por STAC
+  também foram feitas.
 
 ### Depois das fases 20–22 (2026-10-14)
 - Vetores: desenhar acima de ~2 M vértices por quadro numa textura (hoje o
   resto espera um zoom maior); rótulos de texto dos elementos no mapa; editar
-  vértices de um polígono; salvar a ROI desenhada como vetor.
+  vértices de um polígono; salvar a ROI desenhada como vetor. **Feitos** os
+  quatro (1.12.1; ver "Vetores: OGC, ROI salva e editada...").
 - Extração: perfis ao longo de linhas (o transecto já segue uma linha, fase
   28; falta extrair todas as linhas de uma camada); percentis além da média
-  dos polígonos.
-- Interpretação: confiança do rótulo, dois intérpretes no mesmo arquivo,
-  vários eventos por ponto (como o TimeSync: segmentos com rótulo).
+  dos polígonos. **Feitos**: os perfis de todas as linhas (1.12.1) e os
+  percentis (Zonal statistics over time, fase 45).
+- ~~Interpretação: confiança do rótulo, dois intérpretes no mesmo arquivo,
+  vários eventos por ponto (como o TimeSync: segmentos com rótulo).~~ — feito na
+  0.37.0 (fase 31; segmentos com rótulo não: ver "Depois das fases 29–32").
 - Animação: os painéis de mapa lado a lado num quadro só; a série do pino no
   canto do quadro.
 - Fora: `zeit.ai` (PyTorch), `zeit.plot` (é o próprio Janus), `compute_indices`
   (índices novos ficam melhores na GPU), `harmonize`/`regularize` (só com STAC).
+  Depois vieram os índices da biblioteca (fase 39), o Regularize (fase 40) e o
+  Harmonize (1.8.0).
 
 ### Depois das fases 29–32 (validação, 2026-10-14)
 - A passada dos estratos é sequencial (225 Mpx em 2,3 s; um mapa do Brasil
   inteiro a 30 m, ~10 Gpx, levaria ~2 min): faixas em várias threads, cada
-  uma com o seu leitor, e um escritor em ordem.
+  uma com o seu leitor, e um escritor em ordem. **Feito em parte** (1.0.0): as
+  classes e as contagens de cada faixa rodam em paralelo; a leitura segue faixa
+  a faixa.
 - Desenho de resposta mais rico: segmentos com rótulo como o TimeSync
   (vértices na série), a unidade de avaliação em bloco 3 × 3 (hoje só o
   pixel, como pedido), uma amostra sistemática ou aleatória simples, e a
   amostragem em dois estágios.
 - Estimadores de mais coisas: a área de cada transição entre duas datas de um
-  mapa categórico; a área por classe *e* ano (não só a mudança); a acurácia
-  por nível de confiança do rótulo.
+  mapa categórico (**feito** na fase 10, 1.11.0); a área por classe *e* ano (não
+  só a mudança); a acurácia por nível de confiança do rótulo.
 - Rótulos de vários intérpretes ao mesmo tempo no mesmo arquivo de uma pasta
   compartilhada (hoje: cópias e junção por ponto).
-- A galeria de recortes com o basemap de alta resolução de cada ano (Esri
-  Wayback) quando houver.
+- ~~A galeria de recortes com o basemap de alta resolução de cada ano (Esri
+  Wayback) quando houver.~~ — feita na 1.18.0.
 
 ### Depois da fase 39 (calculadora, 2026-10-25)
 - Medido: os 184 índices que o `spyndex` calcula na mesma grade, todos a no
@@ -1509,7 +1586,8 @@ termina.
 - O limite que ficou: o pool de datasets do GDAL (proxy pool) tem uma trava
   global, e mais threads além de ~4 quase não ganham. Um avaliador próprio dos
   VRTs do Janus (ler os arquivos da série direto, sem o VRT do GDAL no meio,
-  como o leitor das séries já faz) tiraria a trava e o XML do caminho.
+  como o leitor das séries já faz) tiraria a trava e o XML do caminho. **Feito**
+  (`calc::eval`, 1.11.0; ver "Fase 10, o leitor da calculadora...").
 - Fase 39b concluída: os operadores no tempo contra o xarray/pandas numa série
   irregular de 64 datas (`bench/calc-vs-originals.json`, "time"): iguais (até a
   precisão simples), mais rápidos nas reduções, mais lentos numa série devolvida
@@ -1560,7 +1638,8 @@ pergunta do usuário, na ordem de um fluxo de trabalho.
   ou pelo nome do arquivo, ou escolhido; HLS recusado; o NIR largo (B08) fica
   como está; valores em reflectância ou × 10000 (achado como o `scale="auto"`
   do Zeit); juntar com outra série aberta na mesma grade (bandas em comum
-  por papel, nas unidades da primeira), como a lista de cubos do Zeit. Da proposta faltam: agrupamento
+  por papel, nas unidades da primeira), como a lista de cubos do Zeit. Da proposta faltavam (o Random
+  Forest saiu na 1.7.0; os outros dois seguem em aberto): agrupamento
   espacial além do Gi* dos hot spots (LISA, Moran local), classificação de ML
   clássica (Random Forest a partir de pinos/amostras; hoje só deep learning)
   e índices espectrais como ferramenta (hoje vêm da biblioteca ao abrir e da
@@ -1594,8 +1673,8 @@ branqueamento guardado no modelo; recusada com valores colineares, como as
 lacunas preenchidas de uma série, e então a euclidiana, dito no log);
 "Validation & uncertainty > Area of applicability (AOA)..." abre a aba Apply
 com *Only the area of applicability* (`apply::map_aoa`, sem rodar a rede).
-Falta: o kNNDM (fica com a validação cruzada espacial, abaixo) e a AOA do
-Presto (entradas do encoder).
+Falta: o kNNDM (fica com a validação cruzada espacial, abaixo; **feito** na
+1.7.0) e a AOA do Presto (entradas do encoder).
 
 O que já existe:
 - Janus: `crates/janus-ml/src/aoa.rs` (DI e AOA por `zeit_core::aoa`), só para
@@ -1609,7 +1688,7 @@ O que já existe:
   `zeit.train_classifier`). Só a distância euclidiana (a de Mahalanobis do
   CAST não foi portada).
 
-O que falta, e onde:
+O que faltava, e onde (1, 2, 3 e 5 feitos na 1.7.0; do 4 falta o Presto):
 1. **LPD no Janus** (só Janus): `zeit_core::aoa::di` já calcula; o Janus
    passa `lpd = false` (`aoa.rs`, `di`). Um mapa a mais: quantas amostras de
    treino sustentam cada pixel.
@@ -1714,7 +1793,7 @@ gráficos abstratos.
 
 Já existem: swipe, lupa, RGB de três datas, composição, diferença, transecto
 (Hovmöller), Seasonal, Cycles, Bands, Atlas, Similarity, fenologia (ferramenta
-do Zeit). Ideias, na ordem de valor:
+do Zeit). Ideias, na ordem de valor (todas feitas ou já existentes, 1.7.0):
 
 1. **Mapa de "quando verdeja"** (fase harmônica; o primeiro a fazer): para cada
    pixel, o primeiro harmônico anual (somas de v·cos e v·sin do dia do ano,
@@ -1826,7 +1905,7 @@ das amostras virtualizada (filtro, ordem, ir, mudar classe, remover); o
 veredito do último pino. Autoteste 229-230 (um pino com a classe errada é
 apontado). `--window classification`, `--pin X,Y,CLASSE`.
 
-**Próximas (propostas pelo usuário em 2026-10-31, a decidir)**:
+**Próximas (propostas pelo usuário em 2026-10-31; as duas feitas)**:
 - ~~**Uma janela de classificadores em geral**~~ (feito, 2026-10-31): a aba
   Method escolhe entre Random Forest e redes, TWDTW (padrões = média de cada
   classe), o classificador dos embeddings e SOM; TWDTW e embeddings estimados
@@ -2010,7 +2089,7 @@ servidor OGC local.
 Faltou: ~~as capabilities passadas do diálogo ao driver WFS~~ (feito
 2026-11-04: 3,7 s → 1,4 s no IBGE), ~~um WMTS ao vivo~~ (feito: GIBS da NASA), ~~reabrir um projeto com camadas web~~
 (feito), ~~GetFeatureInfo~~ (feito), zoom para a extensão de um mapa, a auditoria de
-layout do diálogo novo.
+layout do diálogo novo (estes dois seguem em aberto).
 
 **Vetores: ROI salva, vértices e perfis de todas as linhas (feito).** A ROI não
 se perde mais ao fechar: View → *Save ROI as vector...* (e a paleta) grava um
@@ -2033,7 +2112,7 @@ pixels. Distâncias em metros também num CRS geográfico sem código EPSG (o WK
 um VRT; vale para o transecto). Autoteste 260–267; guia maps-to-numbers seção
 09.
 
-Faltou: saída em shapefile; o tempo no build release sobre os dados do guia.
+Faltou: ~~saída em shapefile~~ (feita, 1.14.0); o tempo no build release sobre os dados do guia.
 Visto e não investigado: a captura com `--roi` e o mapbiomas_grid (um mapa de
 classes por baixo) nunca dispara (resolvido depois: a ROI limpa ao trocar a
 camada ativa).
@@ -2062,14 +2141,15 @@ estágios 270–274.
 
 Faltou: menos memória (subir em partes, liberar as coordenadas `px` já
 colocadas), busca de feição pelo texto do rótulo, a figura dos rótulos com zoom
-(o `--view` nas capturas).
+(o `--view` nas capturas). **Depois** (1.14.0): menos memória (−43%) e a busca de
+feição pelo rótulo.
 
 Verificação dos rótulos: rebaseados sobre a ROI e o OGC (conflitos só em
 project.rs, nos dois campos novos de VectorEntry, no usage.md e nos blocos do
 autoteste; os dois lados mantidos), fmt e clippy limpos, os testes de janus-app
 (79) e janus-geo passando, o autoteste da interface completo `OK (43.8 s)` com o
 build do agente. O build release e o autoteste depois do rebase ficaram por
-rodar: o trabalho foi encerrado a pedido do usuário.
+rodar: o trabalho foi encerrado a pedido do usuário. (O código saiu na 1.12.1.)
 
 **Alertas oficiais (9542da1, na main, sobre a 1.12.1; sem versão).**
 Validation → Official alerts... (aba Alerts) compara o mapa de datas de mudança
@@ -2298,6 +2378,7 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   (liberar as coordenadas `px`, ~0,9 GB no CAR sintético; as do arquivo em
   f64, 0,85 GB);
   a figura dos rótulos com zoom.
+  (O build já saiu nas releases, e a memória caiu 43% na 1.14.0.)
 - ~~Um crash raro nos testes de janus-geo~~ **Resolvido (f44f4d0, 1.12.1):**
   quatro lugares registravam os drivers do GDAL cada um por si, e dois
   GDALAllRegister ao mesmo tempo corrompiam o heap; derrubou a CI da 1.12.0
@@ -2322,7 +2403,8 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   TempCNN e o L-TAE do janus-ml (do sits; agora dos autores, Pelletier 2019 e
   Garnot & Landrieu 2020). Modelos TempCNN/L-TAE de versões anteriores pedem
   novo treino. Falta resolver: LandTrendr (sem licença publicada) e as
-  licenças de CODED, EWMACD, twdtw e snic.c. Publicado como 1.15.1: a tag
+  licenças de CODED, EWMACD, twdtw e snic.c (conferidas em 2026-11-16; só a do EWMACD não foi
+  encontrada). Publicado como 1.15.1: a tag
   v1.15.0 falhou na CI (cargo fmt e clippy dos arquivos novos do janus-ml).
 - 1.15.2: as capturas do guia de deep learning refeitas com as redes novas
   (`--shots ml`, a pilha Landsat de Rondônia 1690 x 1675 e o MapBiomas 2022 em
@@ -2378,7 +2460,7 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   igual ao do `run_job` (2.462 valores). O estimador é analítico (pixels x área do círculo x camadas, medido
   com 300 x 300 px e três raios, dentro de 25%). Falta: um tile a tempo (a janela inteira em memória limita
   a uns 1 500 x 1 500 px com 100 datas de 6 bandas), o `resmerge` do Sentinel-2 de 20 m para 10 m e a série grossa ser lida só
-  na janela no Copy Python.
+  na janela no Copy Python. (O `resmerge` veio na 1.18.0, dentro do Level 1C para reflectância.)
 - 1.17.0 também: a janela Time series analysis (fase 56, menos as capturas e a página do site); o site
   novo (a história Explorar, Detectar, Provar, o demo no navegador, o catálogo de métodos, as trilhas de
   guias, busca, vídeos curtos, docs e News); os scripts do histórico de Python com o Zeit (load_raster e
@@ -2442,9 +2524,10 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   400-409); em Tools > Data preparation, a correção topográfica (o sol de cada data, o Copernicus
   DEM, autoteste 370-374) e o co-registro das datas pelo AROSICS (global e por pontos de amarração,
   referência data, mediana ou outra camada, autoteste 375-379), com o guia data-preparation.html.
-  Faltam a detecção de nuvens sem QA (Fmask, OmniCloudMask) e a fusão STARFM no app; os menus por
+  Faltam a detecção de nuvens sem QA (Fmask, OmniCloudMask) e a fusão STARFM no app (o Fmask do
+  Sentinel-2 L1C está no `level2`; o resto segue em aberto); os menus por
   hover, a geometria das janelas destacadas, a coluna do CSV e a exportação de figuras "como na
-  tela" ficaram nos worktrees janus-ui e janus-fig, sem merge. A tag ficou sem binários (o
+  tela" ficaram nos worktrees janus-ui e janus-fig, sem merge (entraram na 1.23.0). A tag ficou sem binários (o
   --selftest-zeit do CI rodou a correção topográfica numa série sintética, sem o sol das datas).
 - 1.22.1: o --selftest-zeit deixa de fora a correção topográfica (o sol vem dos metadados das
   cenas e o DEM é baixado) e a normalização radiométrica (as datas sintéticas não têm pixels
@@ -2604,6 +2687,7 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   são a média dos pixels, na potência linear; uma linha por órbita no gráfico; Áreas e Polygonize medem a
   grandeza mostrada. Falta: duas órbitas no mesmo dia (hoje um mosaico só), a opção das órbitas no projeto,
   o Sentinel-1 GRD do CDSE sem calibração, e um valor negativo na amostra que impede a abertura em dB.
+  (Os quatro feitos na 1.36.0.)
 - 1.35.1: o travamento durante leituras remotas no Windows (o fim de uma thread com a libcurl 8.24 dos
   instaladores) resolvido; a barra de título de cada ferramenta é a barra de progresso dela, também colapsada;
   a barra de baixo mostra só a última coisa rodada; os botões principais coloridos; cada ferramenta e diálogo numa
@@ -2661,13 +2745,17 @@ objetos (atributos de segmentos e regras), o hiperespectral avançado
 de anomalias por RX), SAR polarimétrico e interferométrico, termal, LiDAR,
 layout de mapa e um construtor gráfico de fluxos.
 
+**Estado em 2026-12-29:** feitas as de 1 a 5 (o 3 sem o Tasseled Cap no Display e na
+calculadora); a 6 em aberto (o ImproPhe cobre parte); a 7 em parte (o Fmask do
+Sentinel-2 L1C).
+
 **Regras de sempre:** implementar pelos artigos, nunca traduzir código
 sem licença ou de licença incompatível (o núcleo do Zeit e o Janus são GPL-3.0-or-later); comparar com a implementação original em
 resultado **e em tempo**; testes em dados gerados no próprio teste (um
 deslocamento, uma nuvem ou uma mudança conhecidos); um guia no site; o
 `--selftest-ui` cobrindo a janela nova; no máximo 8 threads.
 
-1. **Co-registro entre datas** (Tools → Data preparation).
+1. **Co-registro entre datas** (Tools → Data preparation). **Feito (1.22.0).**
    - **Por quê:** um deslocamento de meio pixel entre datas (Landsat contra
      Sentinel-2, órbitas diferentes, cenas antigas) vira "mudança" nas bordas
      de talhões, estradas e rios, e LandTrendr, CCDC e BFAST o detectam como
@@ -2685,7 +2773,8 @@ deslocamento, uma nuvem ou uma mudança conhecidos); um guia no site; o
      (inteiros e subpixel); contra o AROSICS (resultado e tempo) num par
      Sentinel-2 × Landsat real.
 
-2. **Normalização BRDF (NBAR) e correção topográfica** (Data preparation).
+2. **Normalização BRDF (NBAR) e correção topográfica** (Data preparation). **Feito** (NBAR na
+   1.17.0, topográfica na 1.22.0).
    - **Por quê:** o ângulo de visada (Sentinel-2 de ±10°, Landsat 7 e 8 em
      faixas vizinhas) e o do sol ao longo do ano mudam a reflectância sem
      mudar a superfície; em relevo, a vertente sombreada no inverno parece
@@ -2706,7 +2795,8 @@ deslocamento, uma nuvem ou uma mudança conhecidos); um guia no site; o
      `topocorr` do pacote `landsat` do R; a dispersão das vertentes norte e sul antes e depois.
 
 3. **Tasseled Cap e MNF** (Spectral analysis; o Tasseled Cap também no
-   Display e na calculadora).
+   Display e na calculadora). **Feitos** como ferramentas (TC na 1.17.0, MNF na
+   1.22.0); falta o TC no Display e na calculadora.
    - **Por quê:** o TC (brilho, verdor, umidade e o ângulo) é a entrada usual
      do LandTrendr (TCW, TCA) e de muitas classificações; o MNF separa o
      ruído do sinal num espectro e numa data de muitas bandas, melhor que o
@@ -2747,7 +2837,7 @@ deslocamento, uma nuvem ou uma mudança conhecidos); um guia no site; o
      mapas iguais aos do zeit.eof a 3e-6). A chuva é o CHIRPS v3 (o ERA5 do
      Planetary Computer acaba em 2020-12).
 
-5. **CVA, iMAD e o teste omnibus de Wishart para radar** (Change detection).
+5. **CVA, iMAD e o teste omnibus de Wishart para radar** (Change detection). **Feito (1.22.0).**
    - **Por quê:** a mudança entre duas datas com todas as bandas, não com um
      índice; e a detecção de mudança própria do Sentinel-1, que o filtro de
      speckle prepara mas não faz.
@@ -2779,7 +2869,8 @@ deslocamento, uma nuvem ou uma mudança conhecidos); um guia no site; o
      conferida) em resultado e tempo.
 
 7. **Detecção de nuvem sem banda de qualidade** (Data preparation, junto ao
-   Tmask).
+   Tmask). **Em parte** (1.18.0): o Level 1C para reflectância acha nuvem, sombra
+   e neve pelo Fmask no Sentinel-2 L1C; faltam as outras imagens e a rede.
    - **Por quê:** o Janus mascara nuvem pela banda QA (Fmask, `QA_PIXEL`,
      SCL) e o Tmask acha o que ela perdeu, mas uma imagem sem QA (CBERS,
      cenas antigas, produtos TOA, um recorte exportado sem ela) fica sem
@@ -2916,10 +3007,11 @@ independentes para a maior: 58, 59, 60, 61, 62.
   Testes: o de que toda página existe em `site/` (e as âncoras), o do
   manifesto, do SHA-256 e do endereço, o autoteste 345-349 e a auditoria de
   layout (*welcome* e *samples*). `tools/make_sample_manifest.py` e
-  `tools/samples.example.json`. **Falta**: os recortes dos guias e o asset da
-  release `sample-data-v1` com o `samples.json` (hoje a lista não existe e a
-  janela diz que não achou), o estilo do guia e um `.janus` junto de cada
-  exemplo, e o NDVI da fenologia e o da validação.
+  `tools/samples.example.json`. **Faltava**: os recortes dos guias e o asset da
+  release `sample-data-v1` com o `samples.json`, o estilo do guia e um `.janus`
+  junto de cada exemplo, e o NDVI da fenologia e o da validação. **Em parte**: a
+  release `sample-data-v1` está publicada com o `samples.json` e o NDVI anual de
+  Rondônia; seguem em aberto o estilo, o `.janus` e os outros dois exemplos.
 
 #### Fase 60 — Figuras: o gráfico, o Analysis e o mapa
 
@@ -3025,7 +3117,7 @@ independentes para a maior: 58, 59, 60, 61, 62.
      como camada na sua grade grossa; a calculadora já casa grades
      diferentes por data.
 - **Feito (2026-11-18, 1.20.0): item 1** (o eixo da direita; os dados de
-  clima, item 2, seguem planejados). `chart_axis.rs`: o menu *Series axes* do
+  clima, item 2, vêm no bloco seguinte). `chart_axis.rs`: o menu *Series axes* do
   gráfico (com *All visible layers* e duas camadas ou mais) dá a cada camada
   *Right axis*, *Bars* (barras desde 0, largura 0,8 do passo mediano) e, para
   uma camada que é o resultado de `corr(x, y, lag=k)` da calculadora (o
@@ -3160,7 +3252,7 @@ independentes para a maior: 58, 59, 60, 61, 62.
   janela e um guia no site (calibrar o LandTrendr de Rondônia nos pontos
   do guia de validação).
 - **Feito (2026-11-18, 1.20.0)**: 62a + 62b + 62c (o motor, a janela, o MCP,
-  o histórico Python e o benchmark contra o zeit-cdts; falta o guia do site).
+  o histórico Python e o benchmark contra o zeit-cdts; o guia do site, `tune.html`, veio na 1.21.0).
   `janus-zeit/src/tune.rs` + `tune.json` (o manifesto do que se calibra:
   por ferramenta a saída que é a data, a faixa e a escala de cada parâmetro, os
   3-4 ligados por padrão) roda o núcleo raster do Zeit uma vez por conjunto em
@@ -3208,13 +3300,15 @@ independentes para a maior: 58, 59, 60, 61, 62.
   todos os conjuntos iguais bit a bit. O benchmark achou que o motor no binário
   de teste do `janus-zeit` (alocador do sistema) leva 33 s no BFAST, 2,8× o do
   binário do app (mimalloc, como a extensão do zeit-cdts). O guia do site
-  (Rondônia) continua pendente. Roadmap: concluída (1.20.0).
+  (Rondônia) ficou para depois (feito: `tune.html`, 1.21.0). Roadmap: concluída (1.20.0).
 
 ### Produto
-- "Atualizar Zeit" dentro do app (baixa a wheel nova para o runtime privado).
-- Ferramentas de IA do Zeit como download opcional (PyTorch é pesado).
-- Releases no GitHub com o instalador anexado.
-- Linux (os stubs de `platform.cpp` existem; falta testar).
+- ~~"Atualizar Zeit" dentro do app (baixa a wheel nova para o runtime privado).~~ — deixou de valer: o
+  `zeit-core` é ligado no executável.
+- ~~Ferramentas de IA do Zeit como download opcional (PyTorch é pesado).~~ — deixou de valer: as redes são
+  em Rust (`janus-ml`, fases 34–38).
+- ~~Releases no GitHub com o instalador anexado.~~ — feito.
+- ~~Linux (os stubs de `platform.cpp` existem; falta testar).~~ — feito na 0.10.0.
 - Escala de interface (DPI) para telas 4K: o tamanho da fonte já é ajustável
   (0.25.0). **Feito (2026-11-01, sem versão): as larguras fixas dos widgets**
   crescem com a fonte (`fit.rs`: proporcional à fonte padrão, 13 px igual a
@@ -3230,6 +3324,10 @@ independentes para a maior: 58, 59, 60, 61, 62.
 
 Revisão completa do sistema de keybindings atual e propostas de correções e
 novos atalhos para uso diário, sem sobrecarregar combinações globais.
+
+**Feito (1.34.0)**: os itens 1 a 4 abaixo (a camada ligada ao despacho, ao Settings e à ajuda, as
+correções e os atalhos novos). Falta, do item 2, o aviso do `Shift+E` no modo por ano e o sinal de que o
+teclado é da interpretação. O texto abaixo é a revisão como foi escrita.
 
 #### 1. Pré-requisito estrutural (`keybindings.rs`)
 - `crates/janus-app/src/keybindings.rs` já modela 59 ações, escopos (`Global`,
@@ -3893,7 +3991,8 @@ novos atalhos para uso diário, sem sobrecarregar combinações globais.
 - Ainda dá para ganhar mais nos jobs com os dados num HD: o job relê os
   arquivos originais mesmo quando o cache em resolução total (no SSD) já tem
   tudo. O Python não lê esse formato; o Janus teria que entregar os dados ao
-  processo do Zeit. Fica para depois.
+  processo do Zeit. Fica para depois. (Deixou de valer: o `zeit-core` passou a ser
+  ligado no executável.)
 
 ### 0.25.0 — exportação com destino, tamanho da fonte, árvore que segue, logs do Zeit
 - **Exportar: onde salvar à vista** (pedido em 2026-10-08: o diálogo do sistema
@@ -3966,6 +4065,7 @@ novos atalhos para uso diário, sem sobrecarregar combinações globais.
   tema.
 - Escala da interface (fonte para 4K) ficou de fora: muitas larguras de
   widgets são fixas em pixels e a exportação PNG usa a fonte da interface.
+  (Feita em 2026-11-01: as larguras crescem com a fonte; ver "Produto".)
 - Feita em paralelo com a fase 15; no merge, as etapas do autoteste de threads
   do Zeit passaram de 50–52 (também usadas pelo mapa de fundo) para 60–62.
 
