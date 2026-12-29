@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Time series analysis (FORCE) · Janus</title>
+<meta name="description" content="A step-by-step guide to the Time series analysis window of Janus: FORCE's chain from irregular observations to features, maps of change and land surface phenology in one run, on 25 years of EVI, with what each map says and what it does not.">
+<meta name="theme-color" content="#0F0F0F">
+<link rel="icon" href="favicon.svg?v=4" type="image/svg+xml">
+<link rel="icon" href="favicon.ico?v=4" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=4">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Time series analysis (FORCE) · Janus">
+<meta property="og:description" content="From irregular observations to features, maps of change and phenology in one run: FORCE's TSA chain on 25 years of EVI.">
+<meta property="og:image" content="https://sacridini.github.io/janus/assets/img/tsa/01-series.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexMono-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<!-- build:header -->
+<header class="nav" id="top">
+  <div class="nav-in">
+    <a class="brand" href="./" aria-label="Janus, home"><img class="brand-mark" src="assets/img/janus-simbolo.svg?v=4" alt="" width="36" height="36"><img class="brand-name" src="assets/img/janus-nome.svg?v=4" alt="Janus" width="56" height="28"></a>
+    <nav aria-label="Main" id="site-nav">
+      <ul>
+        <li><a href="./methods.html">Methods</a></li>
+        <li><a href="./guides.html" aria-current="page">Guides</a></li>
+        <li><a href="./demo.html">Demo</a></li>
+        <li><a href="./#install">Install</a></li>
+        <li><a href="./docs.html">Docs</a></li>
+        <li><a href="./news.html">News</a></li>
+      </ul>
+    </nav>
+    <button class="nav-search" type="button" data-search aria-label="Search the site" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K /"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 10l4.2 4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="ns-text">Search</span><kbd>Ctrl K</kbd></button>
+    <a class="btn btn-small" href="https://github.com/sacridini/janus">GitHub</a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+  </div>
+</header>
+<!-- /build:header -->
+
+<main id="main">
+
+<section class="guide-hero">
+  <div class="wrap">
+    <p class="crumbs"><a href="./">Janus</a> / <a href="guides.html">Guides</a> / Time series analysis (FORCE)</p>
+    <p class="eyebrow">Irregular observations · features · trends and phenology</p>
+    <h1>Time series analysis (FORCE).</h1>
+    <p class="lede">A stack of cloudy, unevenly spaced observations is not yet something to map or to classify. FORCE's time series analysis is the chain that turns it into one: a regular series, then numbers for each pixel, then maps of trend and change and the dates of each year's season. In Janus it is one window, <span class="ui">Tools → Time series analysis (FORCE)...</span>, that runs the steps in order as one task. This guide takes 25 years of EVI through it.</p>
+  </div>
+</section>
+
+<div class="wrap guide">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#question">The question</a></li>
+      <li><a href="#data">The example</a></li>
+      <li><a href="#input">The Input tab</a></li>
+      <li><a href="#steps">The steps and their settings</a></li>
+      <li><a href="#pixel">The chain on one pixel</a></li>
+      <li><a href="#run">Running it</a></li>
+      <li><a href="#results">Reading the maps</a></li>
+      <li><a href="#repeat">Doing it again, and classifying</a></li>
+      <li><a href="#limits">What it cannot do</a></li>
+      <li><a href="#refs">References</a></li>
+    </ol>
+  </nav>
+
+  <article class="article">
+
+    <section id="question">
+      <h2><span class="n">01</span>The question</h2>
+      <p>A satellite gives observations when it can: a scene every few days, many of them cloudy, the dates shifted from one year to the next. Almost every question wants something else. A classifier wants the same number of features for every pixel; a trend wants one value a year; a phenology wants a regular curve. <a href="https://doi.org/10.3390/rs11091124">FORCE</a> (Frantz 2019, by David Frantz) answers this with its <strong>time series analysis</strong> (TSA), a chain in which each link reads what the one before it made:</p>
+      <ol>
+        <li><strong>The raw series</strong>, with its quality band, if it has one.</li>
+        <li><strong>Clear-sky observations:</strong> how many observations each pixel really has, and where the gaps are. It reads the raw series.</li>
+        <li><strong>Interpolate:</strong> every pixel's series on a regular grid of dates. From here on this is the <em>analysis series</em>.</li>
+        <li><strong>Standardize</strong> (optional): each pixel's mean removed, or a z-score.</li>
+        <li><strong>The products,</strong> all read from the analysis series: temporal metrics (statistics over all the dates, as maps), fold by period (the same statistics by year, quarter or month), the linear trend of a fold, CAT (change, aftereffect, trend) and polar phenology.</li>
+      </ol>
+      <p>The order is the point. A statistic of a cloudy series is partly a statistic of the clouds, so masking and interpolation come first; the trend and CAT are fitted to one value a year, so they fold the series themselves; the polar phenology reads a regular series or nothing. The eight steps exist as tools of the Tools menu, each with its own window, but someone who does not know FORCE has no reason to know which goes first. The <span class="ui">Time series analysis</span> window knows: it runs the steps that are on, in that order, with the parameters the tools' windows hold, and keeps what each wrote. It computes nothing of its own, so the numbers are those of the tools run one after another. The level before this one, from reflectance to a harmonized series, is the window <a href="docs-usage.html#analysis-ready-data-force">Analysis-ready data</a>.</p>
+    </section>
+
+    <section id="data">
+      <h2><span class="n">02</span>The example</h2>
+      <p>The screenshots use 25 years of <strong>16-day EVI at 250 m</strong> over 170 km of western France (EPSG:3035): 575 dates from 2001-01-01 to 2025-12-19, over 677 × 680 pixels, one multiband GeoTIFF of 622 MB. The image is tilted in its projected rectangle, so 361,196 of the 460,360 pixels have any value. Those have 546 of the 575 dates at the median (523 to 561 for the 5th to 95th percentile): the other dates, mostly cloudy ones, are empty.</p>
+      <figure class="fig">
+        <a href="assets/img/tsa/01-series.jpg"><picture><source type="image/webp" srcset="assets/img/tsa/01-series.webp"><img src="assets/img/tsa/01-series.jpg" alt="The Janus window: the EVI of western France of July 2020 on the map, a pin near its centre, and under it the chart of the pin from 2018 to 2022, one rise and fall a year with breaks where dates are empty." width="1680" height="1050" loading="lazy"></picture></a>
+        <figcaption><b>The series.</b> The map of one date and the pin's EVI over four years. The breaks in the line are dates with no value. The pin has 550 values on the 575 dates.</figcaption>
+      </figure>
+      <p>The dates are 16 days apart, but they start again on each 1 January: 550 of the 574 gaps are 16 days, 18 are 13 days and 6 are 14. A series like that is <strong>irregular</strong> in the sense that matters here, because the polar phenology needs a constant step. The file also has <strong>no quality band</strong>, so nothing says which of its values are thin cloud or haze that was left in. The chain works without one, but it cannot remove what it is not told about (<a href="#limits">limits</a>).</p>
+    </section>
+
+    <section id="input">
+      <h2><span class="n">03</span>The Input tab</h2>
+      <p>Open the series and then the window. It always works on the <strong>active layer</strong>, and its first tab says what it sees there: how many dates, from when to when, whether they are regular, and which quality band, if any.</p>
+      <figure class="fig narrow">
+        <a href="assets/img/tsa/02-input.png"><img src="assets/img/tsa/02-input.png" alt="The Input tab: the series' name, 575 dates from 2001-01-01 to 2025-12-19, irregular dates that Interpolate puts on a regular grid, and no quality band, with where to set one." width="672" height="232" loading="lazy"></a>
+        <figcaption><b>Input.</b> Read this before anything else: it says what the other two tabs will assume.</figcaption>
+      </figure>
+      <p>If the series had a quality band, you would set it in the series' settings, and two steps would use it: <span class="ui">Clear-sky observations</span> would count the observations the band accepts in each window of months, and <span class="ui">Interpolate</span> would ignore the rejected ones, so that a flagged cloud would not enter the curve. See <a href="data-preparation.html#clear-observations">clear-sky observations</a> and <a href="data-preparation.html#interpolate">interpolation</a> in the data preparation guide.</p>
+    </section>
+
+    <section id="steps">
+      <h2><span class="n">04</span>The steps and their settings</h2>
+      <p>The <span class="ui">Steps</span> tab lists the eight steps, each a checkbox with the tool's own parameters under it. The default is Interpolate, Temporal metrics and Fold. Six are on here:</p>
+      <dl class="terms">
+        <dt>Interpolate</dt><dd>Radial basis functions (FORCE's default method), an ensemble of Gaussian kernels of 8, 16 and 32 days, a date every <strong>16 days</strong>, which is the cadence of the series. The grid has 569 dates.</dd>
+        <dt>Temporal metrics</dt><dd>The seven default statistics of each pixel over all 25 years: minimum, 25th percentile, median, 75th percentile, maximum, mean and standard deviation.</dd>
+        <dt>Fold by period</dt><dd>The mean of each calendar year.</dd>
+        <dt>Linear trend of a fold</dt><dd>A least-squares line through the yearly means: its slope per year, offset, R² and a two-sided t test at 95%.</dd>
+        <dt>CAT</dt><dd>The greatest drop from one yearly mean to the next, its year, and the trends before and after it.</dd>
+        <dt>Polar phenology</dt><dd>The start, peak and end of each year's season (<em>DSS</em>, <em>DPS</em>, <em>DES</em>, in days since 1 January) and the seasonal amplitude (<em>VSA</em>). These four replace the default metrics, which are mostly values rather than dates. The start, middle and end of the season are at 0.2, 0.5 and 0.8 of the season's accumulated value.</dd>
+      </dl>
+      <p><span class="ui">Clear-sky observations</span> is off because without a quality band it has no flags to read, and <span class="ui">Standardize</span> is off because the maps here are read in EVI units.</p>
+      <figure class="fig narrow">
+        <a href="assets/img/tsa/03-steps.png"><img src="assets/img/tsa/03-steps.png" alt="The top of the Steps tab: Clear-sky observations off; Interpolate on with its method, step of 16 days and kernel widths; Standardize off; Temporal metrics, Fold by period, Linear trend of a fold and Change, aftereffect, trend on, each with its parameters." width="672" height="994" loading="lazy"></a>
+        <figcaption><b>Steps.</b> The same fields as each tool's own window: change one here and the tool's window sees it.</figcaption>
+      </figure>
+      <h3>To look at</h3>
+      <p>Under the steps, <span class="ui">To look at</span> reads the dates and the settings before the whole image is computed: years with few dates, a first or last year only partly covered, an interpolation grid far from the spacing of the data, a missing quality band, a trend over very few years, and steps the series cannot take. Here it has one green point, that without a quality band the clouds stay in the series. Turn Interpolate off and it turns red: the polar phenology is refused, with the reason.</p>
+      <div class="fig-pair">
+        <figure class="fig">
+          <a href="assets/img/tsa/04-to-look.png"><img src="assets/img/tsa/04-to-look.png" alt="The end of the Steps tab with Interpolate off: a red line says the dates are not evenly spaced; the pixel chart shows the observations as points with no line through them; To look at has one red point for the polar phenology." width="672" height="994" loading="lazy"></a>
+          <figcaption><b>Without Interpolate.</b> The polar phenology says why it cannot run, and what to do.</figcaption>
+        </figure>
+        <figure class="fig">
+          <a href="assets/img/tsa/05-pixel.png"><img src="assets/img/tsa/05-pixel.png" alt="The end of the Steps tab with Interpolate on: the pixel chart shows the observations, the interpolated series as a line, the yearly means, the fitted trends and green diamonds at the dates of each season; To look at has one green point." width="672" height="994" loading="lazy"></a>
+          <figcaption><b>With Interpolate.</b> The same pixel, with the analysis series and what the steps make of it.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="pixel">
+      <h2><span class="n">05</span>The chain on one pixel</h2>
+      <p>Before running 460,000 pixels, run one. Hover the map over a pixel with a clear season and the <span class="ui">Pixel</span> chart of the Steps tab runs the chain on it, and again whenever a parameter changes. The points are the observations and the white line through them the interpolated series on its grid. The coloured lines are the yearly means of the fold and the trends of the linear trend and of CAT, the vertical line is CAT's year of greatest drop, and the diamonds are the dates of each year's season. The key under the chart names the colours.</p>
+      <p>For the pin, at column 270 and row 351, the numbers behind the chart are: 550 of 575 dates with a value; over the 569 grid dates a median EVI of 0.49, from 0.18 to 0.80; a trend of +0.0011 EVI a year in the yearly means (R² 0.30), significant at 95%; a greatest drop of 0.035 in the yearly mean, in 2019, which is 7.6% of the offset; and, from 2001 to 2012, a season that starts between day 103 and day 127 and ends between day 260 and day 276.</p>
+      <p>Temporal metrics give numbers and no line, and a step that fails is listed under the chart with its reason. Read the pixel first: a season that the chart puts in the wrong place will be wrong in the maps too.</p>
+    </section>
+
+    <section id="run">
+      <h2><span class="n">06</span>Running it</h2>
+      <p>The <span class="ui">Output</span> tab has the scope (the whole image, the visible area or the ROI), the folder, <span class="ui">Run</span> and <span class="ui">Copy Python</span>. The run is <strong>one task</strong> in <span class="ui">Tools → Tasks</span>, with a subfolder per step. On the whole image, with 8 threads, it took <strong>23 seconds</strong>, of which about 9 were the interpolation.</p>
+      <figure class="fig narrow">
+        <a href="assets/img/tsa/07-output.png"><img src="assets/img/tsa/07-output.png" alt="The Output tab after the run: whole image, 677 by 680 pixels, the six steps that run, Run and Copy Python, the task done in 23 seconds with its Folder button, and the series to use in the Classification." width="672" height="469" loading="lazy"></a>
+        <figcaption><b>Output,</b> after the run.</figcaption>
+      </figure>
+      <p>What arrives in the Layers panel: the maps (the temporal metrics, the trend and CAT) as result layers named by their step, such as <em>Temporal metrics (FORCE STM): Median</em>; and the series (the interpolated one, the yearly fold and the four phenology metrics, a band per year) as layers named after their files, such as <em>fold_f_mean</em> or <em>polar_metrics_p_DSS</em>. The series you started from stays the active layer.</p>
+    </section>
+
+    <section id="results">
+      <h2><span class="n">07</span>Reading the maps</h2>
+      <p>Colours in these maps run from purple (low) to yellow (high), stretched between the 2nd and the 98th percentile of each layer's values. Read the numbers on the colour bar, not only the colours.</p>
+
+      <h3>Temporal metrics</h3>
+      <figure class="fig">
+        <a href="assets/img/tsa/09-median.jpg"><picture><source type="image/webp" srcset="assets/img/tsa/09-median.webp"><img src="assets/img/tsa/09-median.jpg" alt="The map of the median EVI over 25 years, purple to yellow from 0.25 to 0.51: yellow over a broad area in the south-east and in a patch in the north, dark purple in the north-west and in the upper right." width="1064" height="729" loading="lazy"></picture></a>
+        <figcaption><b>Median EVI, 2001 to 2025,</b> of the interpolated series.</figcaption>
+      </figure>
+      <p>The median over 25 years is 0.38 at the middle pixel of the distribution (0.27 to 0.49 for the 5th to 95th percentile). <strong>It says</strong> how green each place typically is, as one number that every pixel has, which is why metrics like these make good features for a classifier. <strong>It does not say</strong> what grows there, nor when: a place that is very green in summer and bare in winter can have the same median as one that is moderately green all year. The standard deviation (0.11 for the middle pixel) and the other statistics help to tell them apart.</p>
+
+      <h3>The trend of the yearly means</h3>
+      <div class="fig-pair">
+        <figure class="fig">
+          <a href="assets/img/tsa/10-slope.jpg"><picture><source type="image/webp" srcset="assets/img/tsa/10-slope.webp"><img src="assets/img/tsa/10-slope.jpg" alt="The map of the slope of the yearly mean EVI, from -0.0026 to 0.0044 a year: yellow in the south-west, darkest in the east, mixed elsewhere." width="1064" height="729" loading="lazy"></picture></a>
+          <figcaption><b>Slope,</b> EVI per year.</figcaption>
+        </figure>
+        <figure class="fig">
+          <a href="assets/img/tsa/11-significance.jpg"><picture><source type="image/webp" srcset="assets/img/tsa/11-significance.webp"><img src="assets/img/tsa/11-significance.jpg" alt="The map of the significance of the trend in three values: yellow for a significant increase, mostly in the south-west and west, teal for no significant trend over much of the rest, and purple for a significant decrease, scattered mainly in the east." width="1064" height="729" loading="lazy"></picture></a>
+          <figcaption><b>Significance:</b> 1 (yellow) an increase, 0 (teal) none, -1 (purple) a decrease.</figcaption>
+        </figure>
+      </div>
+      <p><strong>144,999 of 361,166 pixels (40.1%) have a significant slope</strong> at 95%: 128,817 increase (35.7%, about 8,051 km², with a median of 0.0023 EVI a year) and 16,182 decrease (4.5%, about 1,011 km², with a median of -0.0024 a year). The increase is concentrated in the south-west of the image; the decreases are scattered, more of them in the east.</p>
+      <p><strong>It does not say why,</strong> and it overstates its certainty. The test is an ordinary t test on 25 yearly values: it does not allow for one year resembling the next, and it is applied to hundreds of thousands of pixels without any correction for that. With independent years and no trend anywhere, about 5% of the pixels would still pass it. For a test that takes a series' memory into account, see <a href="trend-test.html">the trend test guide</a>; a false discovery rate is used in <a href="eof.html#lag">the lagged correlation</a>.</p>
+
+      <h3>CAT: the greatest drop</h3>
+      <div class="fig-pair">
+        <figure class="fig">
+          <a href="assets/img/tsa/12-cat-year.jpg"><picture><source type="image/webp" srcset="assets/img/tsa/12-cat-year.webp"><img src="assets/img/tsa/12-cat-year.jpg" alt="The map of the year of the greatest drop, 2003 to 2025 on the colour bar: a fine mixture of all colours over the whole image, with some darker purple patches of the early years." width="1064" height="729" loading="lazy"></picture></a>
+          <figcaption><b>Year of the greatest drop</b> in the yearly mean.</figcaption>
+        </figure>
+        <figure class="fig">
+          <a href="assets/img/tsa/13-cat-change.jpg"><picture><source type="image/webp" srcset="assets/img/tsa/13-cat-change.webp"><img src="assets/img/tsa/13-cat-change.jpg" alt="The map of the size of the greatest drop, from 0.027 to 0.14 EVI: darker over the southern part, brighter in the north and centre, with dark patches." width="1064" height="729" loading="lazy"></picture></a>
+          <figcaption><b>Size of that drop,</b> in EVI.</figcaption>
+        </figure>
+      </div>
+      <p>The greatest drop of the middle pixel is 0.066 in the yearly mean (0.032 to 0.122 for the 5th to 95th percentile). The most frequent years are 2003 (46,697 pixels), 2016 (45,178), 2009 (43,954), 2005 (35,552), 2022 (26,525) and 2025 (22,213).</p>
+      <p><strong>Nearly every pixel gets a year,</strong> whether or not anything happened to it: among the year-to-year steps one is always the greatest drop. A year in this map is therefore not a detected disturbance. Read it with the size of the drop beside it, and to detect changes use a tool that asks whether one is larger than the noise (<a href="landtrendr.html">LandTrendr</a>, <a href="bfast.html">BFAST</a>, <a href="ccdc.html">CCDC</a>). The speckle of the year map over most of the image is what this looks like.</p>
+
+      <h3>Polar phenology: the start of the season</h3>
+      <figure class="fig">
+        <a href="assets/img/tsa/14-dss.jpg"><picture><source type="image/webp" srcset="assets/img/tsa/14-dss.webp"><img src="assets/img/tsa/14-dss.jpg" alt="The map of the start of the season in 2022, in days since 1 January from -45 to 127: low values in the north-centre, higher in bright patches and lines, and in the south-west a patch where neighbouring pixels take both ends of the scale." width="1064" height="729" loading="lazy"></picture></a>
+        <figcaption><b>Start of the season, 2022,</b> in days since 1 January (day 43 is 12 February). A negative day is before 1 January.</figcaption>
+      </figure>
+      <p>In 2022 the middle pixel's season starts on day 43 (-37 to 107 for the 5th to 95th percentile), peaks on day 123 (3 May) and ends on day 219 (7 August), each the median of its own map. A negative date means that the season began in the previous year: a season belongs to the year it ends in. That is also why the first year, 2001, has a value at only 57,128 pixels, against 361,139 in 2022.</p>
+      <p><strong>It says</strong> when, within each pixel's own year, the accumulated EVI passed 20% of the season's total. <strong>It does not say</strong> when a crop was sown or a forest came into leaf. The method finds one season a year, and where a curve is flat or has two, the start can move a lot for little reason. That may be what the patch with both ends of the scale in the south-west is; look at such pixels on the chart. <a href="phenology.html">Phenology</a> has other methods for a season's dates.</p>
+    </section>
+
+    <section id="repeat">
+      <h2><span class="n">08</span>Doing it again, and classifying</h2>
+      <p>The run's folder keeps the chain's <code>provenance.json</code> (steps, parameters, series, scope and versions) and a <code>rerun.py</code>, and every step has its own in its subfolder. <span class="ui">Provenance...</span> on a result opens it, with <span class="ui">Run again with these parameters...</span>. <span class="ui">Copy Python</span> copies the same script, even before the run. It reads the series once and calls Zeit step by step. These are the calls of the run above, with the file's path shortened, the two folds of the trend and of CAT written once and one of the lines that save the results:</p>
+      <div class="pycode"><pre class="code py" tabindex="0"><code>import zeit
+
+series = zeit.load_raster("EVI_Series.tif", masked=True)
+series = series.squeeze("band", drop=True)
+
+analysis = zeit.interpolate(series, 'rbf', sigma=[8.0, 16.0, 32.0])
+
+metrics = zeit.temporal_metrics(
+    analysis, ['min', 'p25', 'median', 'p75', 'max', 'mean', 'std'])
+fold = zeit.temporal_metrics(analysis, ['mean'], by='year')
+trend = zeit.linear_trend(fold, dim='year')
+cat = zeit.cat(fold, dim='year')
+polar = zeit.polar_metrics(analysis, ['DSS', 'DPS', 'DES', 'VSA'])
+
+zeit.save_raster(metrics, "tsa_python/02_temporal_metrics")</code></pre></div>
+      <p>The series the chain wrote can be features too. <span class="ui">Use in Classification</span> makes the chosen one the active layer and opens the <a href="deep-learning.html">Classification</a>, which takes the dates of the active series as each sample's features. With the yearly mean that is 25 numbers a pixel, in place of 575 observations with gaps.</p>
+      <figure class="fig narrow">
+        <a href="assets/img/tsa/16-use-menu.png"><img src="assets/img/tsa/16-use-menu.png" alt="The Output tab with its list open: the interpolated series, the fold's mean by period and the four polar phenology metrics, to use in the Classification." width="674" height="600" loading="lazy"></a>
+        <figcaption><b>Use in Classification:</b> the series of the chain to choose from.</figcaption>
+      </figure>
+    </section>
+
+    <section id="limits">
+      <h2><span class="n">09</span>What it cannot do</h2>
+      <ul>
+        <li><strong>It does not find clouds.</strong> Without a quality band the values that are there are believed, and a cloudy one that was left in pulls the interpolated curve down. With a quality band <span class="ui">Interpolate</span> ignores the flagged observations; a series without one can be screened first (<a href="data-preparation.html#tmask">Tmask</a>).</li>
+        <li><strong>Interpolated values are not observations.</strong> A gap is filled by what the kernels around it say, or left empty when no data is within reach. The chart shows both.</li>
+        <li><strong>The phenology assumes an index with one season a year.</strong> It counts negative values as zero.</li>
+        <li><strong>A trend and a drop are descriptions.</strong> Neither says what caused them, and the trend's test ignores autocorrelation and the number of pixels tested.</li>
+        <li><strong>One band.</strong> The steps run on the active series and the band it shows. A second index means a second run.</li>
+        <li><strong>Not all of FORCE.</strong> The chain has the eight steps above. FORCE's parameter files, its tiles and its other features are not part of it.</li>
+      </ul>
+    </section>
+
+    <section id="refs">
+      <h2><span class="n">10</span>References</h2>
+      <ul class="refs">
+        <li>Brooks, B.-G. J., Lee, D. C., Pomara, L. Y., Hargrove, W. W. (2020). Monitoring broadscale vegetational diversity and change across North American landscapes using land surface phenology. <em>Forests</em>, 11(6), 606. <a href="https://doi.org/10.3390/f11060606">doi:10.3390/f11060606</a> (the polar metrics)</li>
+        <li>Frantz, D. (2019). FORCE: Landsat + Sentinel-2 analysis ready data and beyond. <em>Remote Sensing</em>, 11(9), 1124. <a href="https://doi.org/10.3390/rs11091124">doi:10.3390/rs11091124</a>. FORCE is GPL-3.0-or-later; the steps of this window are Zeit's ports of its time series analysis.</li>
+        <li>Hird, J. N., Castilla, G., McDermid, G. J., Bueno, I. T. (2016). A simple transformation for visualizing non-seasonal landscape change from dense time series of satellite data. <em>IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing</em>, 9, 3372&ndash;3383. (CAT)</li>
+        <li>Müller, H., Rufin, P., Griffiths, P., Barros Siqueira, A. J., Hostert, P. (2015). Mining dense Landsat time series for separating cropland and pasture in a heterogeneous Brazilian savanna landscape. <em>Remote Sensing of Environment</em>, 156, 490&ndash;499. (temporal metrics)</li>
+        <li>Schwieder, M., Leitão, P. J., Bustamante, M. M. da C., Ferreira, L. G., Rabe, A., Hostert, P. (2016). Mapping Brazilian savanna vegetation gradients with Landsat time series. <em>International Journal of Applied Earth Observation and Geoinformation</em>, 52, 361&ndash;370. (radial basis functions)</li>
+        <li><a href="https://github.com/sacridini/zeit-cdts">Zeit</a>: the library behind the tools of Janus.</li>
+      </ul>
+    </section>
+
+  </article>
+</div>
+
+</main>
+
+<!-- build:footer -->
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <img class="coin" src="assets/img/janus-icone.svg?v=4" alt="" width="96" height="96">
+    <div>
+      <p class="foot-name"><img src="assets/img/janus-nome.svg?v=4" alt="Janus" width="60" height="30"></p>
+      <p>Built in Rust with egui, wgpu and GDAL. Direct3D 12 on Windows, Vulkan on Linux, Metal on macOS.</p>
+    </div>
+    <ul>
+      <li><a href="./methods.html">Methods</a></li>
+      <li><a href="./guides.html">Guides</a></li>
+      <li><a href="./docs.html">Docs</a></li>
+      <li><a href="./news.html">News</a></li>
+      <li><a href="./#cite">Cite</a></li>
+      <li><a href="https://github.com/sacridini/janus/blob/main/LICENSE">License</a></li>
+      <li><a href="https://github.com/sacridini/janus">Source</a></li>
+      <li><a href="https://github.com/sacridini/janus/releases">Releases</a></li>
+      <li><a href="https://github.com/sacridini/janus/issues">Issues</a></li>
+      <li><a href="https://github.com/sacridini/zeit-cdts">Zeit</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="assets/search.js" defer></script>
+<!-- /build:footer -->
+<script src="assets/main.js" defer></script>
+</body>
+</html>

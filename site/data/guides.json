@@ -154,6 +154,23 @@
     "thumb": "assets/img/trend-test/02-ar-pixel.jpg"
   },
   {
+    "slug": "tsa",
+    "title": "Time series analysis (FORCE)",
+    "label": "Irregular series to features",
+    "summary": "FORCE's chain in one window: clear observations, interpolation, temporal metrics, fold, trend, CAT and polar phenology, on 25 years of EVI.",
+    "track": "change",
+    "minutes": 14,
+    "data": null,
+    "learn": [
+      "The question",
+      "The Input tab",
+      "The steps and their settings",
+      "The chain on one pixel"
+    ],
+    "figures": 13,
+    "thumb": "assets/img/tsa/01-series.jpg"
+  },
+  {
     "slug": "hotspots",
     "title": "Emerging hot spots",
     "label": "Annual series",

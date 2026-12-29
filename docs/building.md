@@ -110,6 +110,11 @@ copies the project into the temporary files, runs the 200 sets, runs the whole i
 best set, assesses both maps on the accuracy points, and prints what the guide quotes (`janus --threads 4 --shots tune
 DATA site/assets/img/tune`). Its PNGs become the JPEGs and WebPs of the page with ffmpeg and `tools/make_webp.py`.
 
+`tsa` (a multi-date EVI GeoTIFF, the guide's) goes through the Time series analysis window, runs its chain on the whole
+image (about half a minute on 8 threads), takes the maps, and prints what the guide quotes. `JANUS_TSA_RUN=<a run's
+folder>` opens the products of an earlier run instead (the tour keeps their list in the folder; start it from the same
+working folder if the paths are relative), so the pictures can be redone without running again; `JANUS_SHOTS_CACHE` keeps the run's folder.
+
 ## Data folders
 
 The overview and full-resolution caches, settings, layout, labels and results live in

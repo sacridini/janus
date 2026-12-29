@@ -719,6 +719,22 @@ impl PixelChart {
     }
 }
 
+/// The pixel chart's height, and the number of dates of one step over which they are drawn as marks on the series.
+const CHART_HEIGHT: f32 = 220.0;
+const MANY_DATES: usize = 4;
+
+/// The colour of those marks: apart from the series' own, on which they lie.
+fn marks_colour() -> egui::Color32 {
+    crate::theme::on_plot(egui::Color32::from_rgb(60, 220, 120))
+}
+
+/// The value of the series `line` (x increasing) at `x`, between its two neighbours; None outside it.
+fn series_at(line: &[[f64; 2]], x: f64) -> Option<f64> {
+    let i = line.partition_point(|q| q[0] < x);
+    let (a, b) = (line.get(i.checked_sub(1)?)?, line.get(i)?);
+    Some(a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]))
+}
+
 /// The pixel's series and what the chain does to it, as a chart: the observations (grey, and in the series' colour
 /// where the quality band keeps them), the analysis series as a line and the overlays of each product step under its
 /// name. Under it, the steps that gave no series or failed.
@@ -741,7 +757,7 @@ fn pixel_plot(ui: &mut Ui, v: &PixelView, x: usize, y: usize) {
         .collect();
     let entries = 2 + usize::from(analysis.is_some()) + products.len();
     let mut plot = egui_plot::Plot::new(("tsa pixel", info.id))
-        .height(180.0)
+        .height(CHART_HEIGHT)
         .allow_drag(false)
         .allow_scroll(false)
         .allow_zoom(false)
@@ -752,7 +768,8 @@ fn pixel_plot(ui: &mut Ui, v: &PixelView, x: usize, y: usize) {
         .grid_color(weak.gamma_multiply(0.55))
         .grid_fade(0.9)
         .custom_y_axes(vec![egui_plot::AxisHints::new_y().tick_label_color(weak)]);
-    if crate::fit::legend_fits(ui, 180.0, entries) {
+    let legend = crate::fit::legend_fits(ui, CHART_HEIGHT, entries);
+    if legend {
         plot = plot.legend(
             egui_plot::Legend::default()
                 .position(egui_plot::Corner::LeftTop)
@@ -761,6 +778,14 @@ fn pixel_plot(ui: &mut Ui, v: &PixelView, x: usize, y: usize) {
         );
     }
     plot = if dated { crate::chart::time_axis(plot, Some(weak)) } else { plot };
+    // the series the marks of dates lie on: the analysis series, else the observations
+    let line: Vec<[f64; 2]> = match analysis {
+        Some(a) => (0..a.values.len())
+            .map(|i| [a.days.as_ref().map_or(a.years[i], |d| d[i] as f64 * 86400.0), a.values[i]])
+            .collect(),
+        None => (0..v.raw.len()).map(|t| [at(t), v.raw[t]]).collect(),
+    };
+    let line: Vec<[f64; 2]> = line.into_iter().filter(|q| q[1].is_finite()).collect();
     plot.show(ui, |p| {
         // the observations are on the scale the series came in: not drawn against a standardized series
         if !standardized {
@@ -798,6 +823,24 @@ fn pixel_plot(ui: &mut Ui, v: &PixelView, x: usize, y: usize) {
             let style = crate::zeit::FitStyle::of(slot);
             let name = STEPS[slot].1;
             for o in &r.overlays {
+                // a date a year (the polar phenology's) is a mark on the series, not a line across the chart, which
+                // would hide the data
+                if o.kind == "vlines" && o.x.len() > MANY_DATES {
+                    let pts: Vec<[f64; 2]> =
+                        o.x.iter()
+                            .filter_map(|&xv| {
+                                let x = info.x_from_decimal_year(xv);
+                                series_at(&line, x).map(|y| [x, y])
+                            })
+                            .collect();
+                    p.points(
+                        egui_plot::Points::new(name, egui_plot::PlotPoints::from(pts))
+                            .color(marks_colour())
+                            .radius(4.0)
+                            .shape(egui_plot::MarkerShape::Diamond),
+                    );
+                    continue;
+                }
                 if o.kind == "vlines" {
                     for &xv in &o.x {
                         p.vline(
@@ -832,6 +875,17 @@ fn pixel_plot(ui: &mut Ui, v: &PixelView, x: usize, y: usize) {
             }
         }
     });
+    // a chart too low for its legend says which colour is which under it
+    if !legend && !products.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            // (temporal metrics give rows only: nothing of theirs is drawn)
+            for &(slot, r) in products.iter().filter(|(_, r)| !r.overlays.is_empty()) {
+                let dates = r.overlays.iter().any(|o| o.kind == "vlines" && o.x.len() > MANY_DATES);
+                let colour = if dates { marks_colour() } else { crate::zeit::FitStyle::of(slot).color };
+                ui.colored_label(colour, STEPS[slot].1);
+            }
+        });
+    }
     let (n_clear, n) = (v.clear.iter().filter(|&&c| c).count(), v.clear.len());
     ui.weak(if has_qa {
         format!("Pixel ({x}, {y}): {n_clear} of {n} dates are clear (a value the quality band keeps).")
@@ -998,7 +1052,10 @@ impl State {
         } else if !info.time_is_date {
             ui.colored_label(crate::theme::error(), "No dates were found: the steps need them.");
         }
-        ui.label(format!("Band shown: {}", info.selection_text()));
+        // (empty for a series of one band a date)
+        if !info.selection_text().is_empty() {
+            ui.label(format!("Band shown: {}", info.selection_text()));
+        }
         if info.sel.qa_band > 0 {
             ui.label(format!("Quality band {} (rule: {}).", info.sel.qa_band, info.sel.qa_rule.id()));
         } else {
@@ -1728,6 +1785,16 @@ mod tests {
         let v = pixel_view(&info, &steps, 3, 2, info.t() - 1).unwrap();
         assert!(v.chain.steps[0].1.as_ref().err().unwrap().contains("not evenly spaced"));
         assert!(v.chain.steps[1].1.is_ok());
+    }
+
+    #[test]
+    fn a_series_is_read_between_its_dates() {
+        let line = [[0.0, 1.0], [2.0, 3.0], [3.0, 0.0]];
+        assert_eq!(series_at(&line, 1.0), Some(2.0));
+        assert_eq!(series_at(&line, 2.5), Some(1.5));
+        assert_eq!(series_at(&line, 3.0), Some(0.0));
+        assert_eq!(series_at(&line, -1.0), None);
+        assert_eq!(series_at(&line, 4.0), None);
     }
 
     #[test]

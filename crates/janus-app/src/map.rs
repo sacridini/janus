@@ -643,8 +643,9 @@ impl State {
         self.draw_measure_marks(painter, rect, &at);
     }
 
-    /// A colour bar at the bottom left of a canvas: the colormap and its range's ends.
-    pub(crate) fn colour_bar(painter: &egui::Painter, rect: Rect, cmap: usize, lo: String, hi: String) {
+    /// A colour bar at the bottom left of a canvas: the colormap and its range's ends; returns its top (its name goes
+    /// above it, at any font size).
+    pub(crate) fn colour_bar(painter: &egui::Painter, rect: Rect, cmap: usize, lo: String, hi: String) -> f32 {
         let cm = &janus_gpu::colormaps::all()[cmap];
         // the ends' labels under the bar, inside the canvas at any font size; the bar as wide as they need
         let font = body_font(painter);
@@ -663,6 +664,7 @@ impl State {
         painter.rect_stroke(bar, 0.0, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Outside);
         State::shadowed(painter, b0 + vec2(0.0, 12.0), Align2::LEFT_TOP, &lo);
         State::shadowed(painter, bar.right_top() + vec2(0.0, 12.0), Align2::RIGHT_TOP, &hi);
+        bar.min.y
     }
 
     /// Classes in their colours at the bottom left of `rect` (where a colour bar goes), a square and its name each,
@@ -798,6 +800,8 @@ impl State {
             _ if vectors_only => "Vector layers".to_string(),
             (_, Some(e)) => e.0.clone(),
             (Some(c), None) => c.title(info, d.t),
+            // (no series shown, only results: the date is not theirs)
+            (None, None) if !self.layers.iter().any(|l| l.visible) => String::new(),
             (None, None) => self.map_title(),
         };
         State::canvas_title(&painter, rect, &title);
@@ -909,8 +913,8 @@ impl State {
             let at = Rect::from_min_max(rect.min, rect.max + up);
             if r.classes.is_empty() {
                 let (lo, hi) = (format_g(f64::from(r.lo), 4), format_g(f64::from(r.hi), 4));
-                State::colour_bar(&painter, at, r.cmap, lo, hi);
-                State::shadowed(&painter, at.left_bottom() + vec2(10.0, -50.0), Align2::LEFT_TOP, &r.name);
+                let top = State::colour_bar(&painter, at, r.cmap, lo, hi);
+                State::shadowed(&painter, Pos2::new(at.min.x + 10.0, top - 4.0), Align2::LEFT_BOTTOM, &r.name);
             } else {
                 // a map of classes (an agreement, a classification): its classes in their colours, as exported
                 let keys: Vec<[u8; 4]> = janus_gpu::colormaps::all()[r.cmap].keys().collect();
@@ -924,7 +928,7 @@ impl State {
                     })
                     .collect();
                 let top = State::class_swatches(&painter, at, &items);
-                State::shadowed(&painter, Pos2::new(at.min.x + 10.0, top - 22.0), Align2::LEFT_TOP, &r.name);
+                State::shadowed(&painter, Pos2::new(at.min.x + 10.0, top - 4.0), Align2::LEFT_BOTTOM, &r.name);
             }
         }
 

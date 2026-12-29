@@ -97,6 +97,7 @@ pub struct Shots {
     pub(crate) tune: crate::shots_tune::TuneShots,
     pub(crate) eof: crate::shots_eof::EofShots,
     pub(crate) envi: crate::shots_envi::EnviShots,
+    pub(crate) tsa: crate::shots_tsa::TsaShots,
     pub(crate) dataprep: crate::shots_dataprep::DataprepShots,
     /// the chart shows these years only (decimal years)
     pub(crate) chart_years: Option<(f64, f64)>,
@@ -306,6 +307,7 @@ impl State {
             "alerts" => self.shots_alerts(sh, ctx),
             "tune" => self.shots_tune(sh, ctx),
             "eof" => self.shots_eof(sh, ctx),
+            "tsa" => self.shots_tsa(sh, ctx),
             "envi" => self.shots_envi(sh, ctx),
             "dataprep" => self.shots_dataprep(sh, ctx),
             "snic" | "ml" | "presto" | "folds" => self.shots_ml(sh, ctx),

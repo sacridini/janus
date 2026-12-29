@@ -161,6 +161,9 @@ saves its screenshots in OUT: <code>validation</code> (IN from <code>tools/make_
 <code>landtrendr_two_interpreters.gpkg</code> with its strata raster) calibrates LandTrendr on an interpreted project: it
 copies the project into the temporary files, runs the 200 sets, runs the whole image with the defaults and with the
 best set, assesses both maps on the accuracy points, and prints what the guide quotes (<code>janus --threads 4 --shots tune DATA site/assets/img/tune</code>). Its PNGs become the JPEGs and WebPs of the page with ffmpeg and <code>tools/make_webp.py</code>.</p>
+<p><code>tsa</code> (a multi-date EVI GeoTIFF, the guide's) goes through the Time series analysis window, runs its chain on the whole
+image (about half a minute on 8 threads), takes the maps, and prints what the guide quotes. <code>JANUS_TSA_RUN=&lt;a run's folder&gt;</code> opens the products of an earlier run instead (the tour keeps their list in the folder; start it from the same
+working folder if the paths are relative), so the pictures can be redone without running again; <code>JANUS_SHOTS_CACHE</code> keeps the run's folder.</p>
     </section>
 
     <section>

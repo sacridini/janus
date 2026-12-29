@@ -406,7 +406,7 @@
     "questions": [
       "prepare"
     ],
-    "guide": null
+    "guide": "tsa"
   },
   {
     "id": "fold-by-period",
@@ -421,7 +421,7 @@
       "prepare",
       "seasons"
     ],
-    "guide": null
+    "guide": "tsa"
   },
   {
     "id": "standardize",
@@ -449,7 +449,7 @@
     "questions": [
       "trend"
     ],
-    "guide": null
+    "guide": "tsa"
   },
   {
     "id": "cat",
@@ -464,7 +464,7 @@
       "abrupt",
       "trend"
     ],
-    "guide": null
+    "guide": "tsa"
   },
   {
     "id": "clear-sky-observations",
@@ -492,7 +492,7 @@
     "questions": [
       "seasons"
     ],
-    "guide": null
+    "guide": "tsa"
   },
   {
     "id": "eof",

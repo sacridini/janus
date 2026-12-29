@@ -1024,6 +1024,9 @@ processing thread. Nothing starts at startup and no Python runs.
 
 ## Time series analysis (FORCE)
 
+A worked example, with what each map says and does not say, is in the guide
+[Time series analysis](https://sacridini.github.io/janus/tsa.html).
+
 **Tools → Time series analysis (FORCE)...** is FORCE's TSA as a chain rather than
 a list of tools. It runs the eight tools of the Tools menu that make it, with the
 parameters their own windows hold (change a parameter in either place, the other
@@ -1065,7 +1068,7 @@ The **pixel chart** (Steps tab) follows the pixel last hovered on the map and ru
 the chain on it: the observations (grey, and in the series' colour where the
 quality band keeps them), the analysis series as a line on Interpolate's grid, and
 the overlays of the steps that have them (the trend's line, the fold's values, the
-polar phenology's dates), each in its own colour under the step's name; the steps
+polar phenology's dates, as marks on the series), each in its own colour under the step's name; the steps
 that gave no chart or failed are listed under it. Temporal metrics and Clear-sky
 observations give rows only, no overlay. It is computed off the interface's
 thread, and again when a parameter changes.
@@ -1080,8 +1083,8 @@ open it with **Provenance...**, and **Run again with these parameters...** turns
 the same steps and scope on in this window), `rerun.py` and `job.log`. The maps
 (Temporal metrics, Linear trend, CAT) arrive as result layers and the series
 (Interpolate, Standardize, Fold, Polar phenology, Clear-sky observations) as
-layers, all named by their step (`Temporal metrics: Mean`); the active layer does
-not change.
+layers named after their files (`fold_f_mean`), the maps by their step
+(`Temporal metrics (FORCE STM): Mean`); the active layer does not change.
 
 **Copy Python** copies one script that does in Zeit what the chain does on this
 series and scope, even before it runs: the series read once with `zeit.load_raster`,

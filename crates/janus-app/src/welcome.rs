@@ -90,7 +90,7 @@ pub const NATIVE_PAGES: &[(&str, &str)] = &[
     ("classification", "deep-learning.html"),
     ("fields", "fields.html"),
     ("unmixing", "unmixing.html"),
-    ("tsa", "docs-usage.html#time-series-analysis-force"),
+    ("tsa", "tsa.html"),
     ("ard", "docs-usage.html#analysis-ready-data-force"),
     ("level2", "data-preparation.html#level2"),
     ("tmask", "data-preparation.html#tmask"),
