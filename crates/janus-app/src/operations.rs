@@ -11,10 +11,16 @@ use janus_cube::stac_vrt::sanitize;
 use janus_ml::InputBand;
 use serde_json::{Map, Value, json};
 
-use super::{Call, R, Server, dst_of, out_dir, series_stem, strings, window_of};
+use super::{Call, R, Server, classified_warning, dst_of, out_dir, series_stem, strings, window_of};
 
-static OPERATIONS: LazyLock<Vec<Value>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("operations.json")).expect("operations.json"));
+#[path = "operations_more.rs"]
+mod more;
+
+static OPERATIONS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    let mut ops: Vec<Value> = serde_json::from_str(include_str!("operations.json")).expect("operations.json");
+    ops.iter_mut().for_each(more::complete);
+    ops
+});
 
 /// Entries a list of an answer keeps in the `result` event.
 const MAX_LIST: usize = 200;
@@ -138,6 +144,7 @@ fn arguments(id: &str, a: &mut Value) -> R<()> {
                 }
             }
         }
+        "tsa_chain" | "ard_chain" => split_list(a, "steps"),
         "train_classifier" => {
             if let Some(year) = a["presto_year"].as_str().and_then(|y| y.trim().parse::<i64>().ok()) {
                 a["presto_year"] = json!(year);
@@ -366,6 +373,7 @@ impl Server {
                     outputs.push(e);
                 }
                 json!({
+                    "warnings": classified_warning(&applied, &model).into_iter().collect::<Vec<_>>(),
                     "classes": model.header.classes.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
                     "window": applied.window,
                     "pixels_classified": applied.classified,
@@ -380,6 +388,21 @@ impl Server {
                     outputs.push(output(op, "script", r["python"].clone()));
                 }
                 r
+            }
+            "official_alerts" => {
+                let r = self.official_alerts(&a, c)?;
+                outputs = r.0;
+                r.1
+            }
+            "delineate_fields" => {
+                let r = self.delineate_fields(&a, c)?;
+                outputs = r.0;
+                r.1
+            }
+            "tsa_chain" | "ard_chain" => {
+                let r = if id == "tsa_chain" { self.tsa_chain(&a, c)? } else { self.ard_chain(&a, c)? };
+                outputs = r.0;
+                r.1
             }
             _ => return Err(format!("no operation {id:?}")),
         };

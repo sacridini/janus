@@ -327,5 +327,103 @@
       { "id": "report", "name": "Ranking and scores (JSON)", "kind": "file" },
       { "id": "script", "name": "The same search in Python", "kind": "file" }
     ]
+  },
+  {
+    "id": "official_alerts",
+    "name": "Official deforestation alerts",
+    "category": "Change detection",
+    "description": "INPE's DETER, a vector layer of dated polygons, or GLAD, RADD and integrated alert rasters on a grid: the date of each pixel's first alert and its class or confidence; given a map of change dates, how the two agree.",
+    "params": [
+      { "id": "source", "label": "Alerts", "type": "enum", "options": ["deter-amz", "deter-cerrado", "vector", "glad-l", "glad-s2", "radd", "integrated"], "labels": ["DETER Amazon (INPE)", "DETER Cerrado (INPE)", "A vector layer", "GLAD-L (Landsat, UMD)", "GLAD-S2 (Sentinel-2, UMD)", "RADD (Sentinel-1, Wageningen)", "Integrated alerts (GFW)"], "default": "deter-amz", "optional": true, "help": "DETER and the rasters without files are read over the network." },
+      { "id": "like", "label": "Grid of this raster", "type": "raster", "optional": true, "help": "The alerts' maps take its pixels. Not used when a map of change is given: that one's grid." },
+      { "id": "bbox_lonlat", "label": "Area (longitude, latitude)", "type": "extent_lonlat", "optional": true, "help": "West, south, east, north in degrees; for a grid when no raster gives it." },
+      { "id": "pixel_deg", "label": "Pixel size of that grid", "type": "float", "min": 0.00001, "max": 1, "optional": true, "advanced": true, "unit": "degrees", "help": "Empty: the product's own (0.0001 or 0.00025)." },
+      { "id": "map", "label": "Map of change to compare", "type": "raster", "optional": true, "help": "Change dates (band 1; empty or 0: no change), for example of LandTrendr or CCDC." },
+      { "id": "map_dates", "label": "Its dates as", "type": "enum", "options": ["auto", "decimal", "yearday", "ymd", "days"], "labels": ["Detected", "Decimal years", "Year and day (2019183)", "YYYYMMDD", "Days since 1970"], "default": "auto", "optional": true, "advanced": true },
+      { "id": "files", "label": "Alert files", "type": "rasters", "optional": true, "help": "GeoTIFFs of GLAD (each alert file with its file of dates) or of GFW's encoded alerts. Empty: read for the area.", "when": { "source": ["glad-l", "glad-s2", "radd", "integrated"] } },
+      { "id": "vector", "label": "Alert polygons", "type": "vector", "optional": true, "when": { "source": ["vector"] } },
+      { "id": "layer", "label": "Layer of the file", "type": "text", "optional": true, "advanced": true, "when": { "source": ["vector"] } },
+      { "id": "date_field", "label": "Date field", "type": "field", "of": "vector", "optional": true, "when": { "source": ["vector"] } },
+      { "id": "class_field", "label": "Class field", "type": "field", "of": "vector", "optional": true, "when": { "source": ["vector"] } },
+      { "id": "start", "label": "First day", "type": "date", "optional": true, "help": "Alerts from this day on. Empty: open." },
+      { "id": "end", "label": "Last day", "type": "date", "optional": true, "help": "Included. Empty: open." },
+      { "id": "min_confidence", "label": "Lowest confidence kept", "type": "int", "min": 1, "max": 4, "default": 1, "optional": true, "help": "1 is the product's lowest class. GLAD-L: probable, confirmed. GLAD-S2: most recent only, low, medium, high. RADD: low, high. Integrated: low, high, highest.", "when": { "source": ["glad-l", "glad-s2", "radd", "integrated"] } },
+      { "id": "bin_days", "label": "Width of the lags' bins", "type": "int", "min": 1, "max": 365, "default": 30, "unit": "days", "optional": true, "advanced": true, "help": "Used with a map of change." }
+    ],
+    "outputs": [
+      { "id": "date", "name": "First alert (decimal year)", "kind": "raster", "unit": "year", "colormap": "Viridis" },
+      { "id": "confidence", "name": "Alert class or confidence", "kind": "raster", "unit": "class", "colormap": "Paired" },
+      { "id": "agreement", "name": "Agreement with the map", "kind": "raster", "unit": "class", "colormap": "Agreement" },
+      { "id": "polygons", "name": "Alert polygons fetched", "kind": "vector" },
+      { "id": "summary", "name": "Comparison summary", "kind": "table" },
+      { "id": "classes", "name": "Comparison by class", "kind": "table" },
+      { "id": "alerts", "name": "Comparison by alert", "kind": "table" },
+      { "id": "lags", "name": "Lags between the dates", "kind": "table" }
+    ]
+  },
+  {
+    "id": "delineate_fields",
+    "name": "Field delineation",
+    "category": "Classification & pattern recognition",
+    "description": "The fields of a Sentinel-2 series (red, green, blue, NIR) as parcels, by WRI's Trazo or Fields of The World's network on two composites of the season, or a model trained in Janus.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "model", "label": "Model", "type": "enum", "options": ["trazo3", "trazosa", "trazo2", "trazo1", "ftw-b3", "file"], "labels": ["Trazo3 (South America, best in Mato Grosso)", "TrazoSA (South America only)", "Trazo2 (global FTW + South America)", "Trazo1 (large row crops)", "FTW v3.1 B3 (global, 24 countries)", "A trained model file"], "default": "trazo3", "optional": true },
+      { "id": "model_file", "label": "Model file", "type": "file", "ext": "janusfields", "optional": true, "when": { "model": ["file"] } },
+      { "id": "download", "label": "Download the weights if missing", "type": "bool", "default": false, "optional": true, "help": "The checkpoint is downloaded once into Janus's folder: Trazo about 204 MB from huggingface.co, FTW B3 about 53 MB from github.com, both CC-BY-4.0." },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true },
+      { "id": "season", "label": "Season windows", "type": "enum", "options": ["found", "chosen"], "labels": ["Found in the series (NDVI)", "Chosen dates"], "default": "found", "optional": true, "help": "Two windows of dates: about planting (A) and about harvest (B). Not used by a temporal model." },
+      { "id": "half_days", "label": "Days either side of each window", "type": "int", "min": 5, "max": 90, "default": 21, "unit": "days", "optional": true, "when": { "season": ["found"] } },
+      { "id": "a_start", "label": "Window A first day", "type": "date", "optional": true, "when": { "season": ["chosen"] } },
+      { "id": "a_end", "label": "Window A last day", "type": "date", "optional": true, "when": { "season": ["chosen"] } },
+      { "id": "b_start", "label": "Window B first day", "type": "date", "optional": true, "when": { "season": ["chosen"] } },
+      { "id": "b_end", "label": "Window B last day", "type": "date", "optional": true, "when": { "season": ["chosen"] } },
+      { "id": "year", "label": "Year of the fields", "type": "int", "min": 1980, "max": 2100, "optional": true, "advanced": true, "help": "A temporal model only. Empty: the year the series covers best.", "when": { "model": ["file"] } },
+      { "id": "parcels", "label": "Parcels", "type": "enum", "options": ["watershed", "interiors"], "labels": ["Watershed (neighbours touch)", "Interiors (FTW)"], "default": "watershed", "optional": true },
+      { "id": "seed_percent", "label": "Seeds from", "type": "int", "min": 10, "max": 95, "default": 50, "unit": "%", "optional": true, "advanced": true, "help": "An interior pixel at least this sure seeds a parcel.", "when": { "parcels": ["watershed"] } },
+      { "id": "min_area_ha", "label": "Minimum area", "type": "float", "min": 0, "max": 1000, "default": 0.05, "unit": "ha", "optional": true },
+      { "id": "simplify_m", "label": "Simplify outlines", "type": "float", "min": 0, "max": 200, "default": 15, "unit": "m", "optional": true },
+      { "id": "patch", "label": "Tiles", "type": "enum", "options": ["128", "256", "512"], "labels": ["128 px", "256 px", "512 px"], "default": "256", "optional": true, "advanced": true },
+      { "id": "gpu", "label": "Use the GPU if there is one", "type": "bool", "default": true, "optional": true, "advanced": true }
+    ],
+    "outputs": [
+      { "id": "parcels", "name": "Parcels", "kind": "vector", "dst": "dst" },
+      { "id": "class", "name": "Fields (background, interior, boundary)", "kind": "raster", "unit": "class", "colormap": "Paired" },
+      { "id": "interior", "name": "Field interior probability (%)", "kind": "raster", "unit": "%", "colormap": "Viridis" },
+      { "id": "boundary", "name": "Field boundary probability (%)", "kind": "raster", "unit": "%", "colormap": "Magma" },
+      { "id": "distance", "name": "Distance to the field's edge", "kind": "raster", "unit": "%", "colormap": "Viridis" },
+      { "id": "parcel_ids", "name": "Parcel of each pixel", "kind": "raster", "unit": "parcel" }
+    ]
+  },
+  {
+    "id": "tsa_chain",
+    "name": "Time series analysis (FORCE TSA chain)",
+    "category": "Temporal dynamics",
+    "description": "Steps in the order of FORCE's time series analysis, run as one: clear observations, interpolation, standardization, metrics, folds, trends, change and polar phenology. Each step's files go to its own folder.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true }
+    ],
+    "outputs": [
+      { "id": "maps", "name": "Maps of each step", "kind": "raster" },
+      { "id": "series", "name": "Series of each step", "kind": "series" },
+      { "id": "script", "name": "The chain in Python", "kind": "file" }
+    ]
+  },
+  {
+    "id": "ard_chain",
+    "name": "Analysis-ready data (FORCE ARD chain)",
+    "category": "Data preparation",
+    "description": "NBAR, spectral adjustment to Sentinel-2A, Tasseled Cap and ImproPhe on a series, each on what the steps before it left. Each step's files go to its own folder.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "coarse", "label": "Coarse series to sharpen (ImproPhe)", "type": "series", "optional": true, "help": "In the CRS of the series.", "when": { "steps": ["improphe"] } },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true }
+    ],
+    "outputs": [
+      { "id": "maps", "name": "Maps of each step", "kind": "raster" },
+      { "id": "series", "name": "Series of each step", "kind": "series" },
+      { "id": "script", "name": "The chain in Python", "kind": "file" }
+    ]
   }
 ]

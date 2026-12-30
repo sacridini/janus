@@ -27,7 +27,7 @@ use crate::app::State;
 use crate::zeit::{Job, JobLog, JobState, JobStatus};
 
 /// A GeoPackage fetched this long ago is read again rather than fetched (s).
-const CACHE_AGE_S: u64 = 12 * 3600;
+pub(crate) const CACHE_AGE_S: u64 = 12 * 3600;
 
 /// The web layers' folder in the cache.
 pub fn cache_dir() -> PathBuf {

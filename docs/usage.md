@@ -435,7 +435,8 @@ dates so by itself.
 
 An output also has `unit`, `classes`, `range`, `series`, `vector` and `hidden`
 when they apply. A `{"event":"warning","message":...}` tells of what a run left
-undone (ImproPhe's layers without fine scenes). A failure ends the lines with
+undone or what went badly without failing (ImproPhe's layers without fine
+scenes; an operation's `warnings`, below). A failure ends the lines with
 `{"event":"error","message":"..."}` and the exit code 1. To stop a run, end its
 process. Read the lines by their `event`, and skip any you do not know. Besides
 the results, the folder of a series' run gets `job.json` (what the engine ran) and
@@ -445,15 +446,16 @@ the VRTs it read.
 
 `operations` are what Janus does besides Zeit's tools: download (CHIRPS, STAC),
 prepare a series (regularize, speckle, harmonize, warp, save, build, VRT), the raster
-calculator, train and apply a classifier, vectors and tables, and tuning a change
-tool. Each has `id`, `name`, `category`, `description`, `params` and `outputs`. A
+calculator, train and apply a classifier, vectors and tables, tuning a change
+tool, official deforestation alerts, field delineation and the two FORCE chains. Each has `id`, `name`, `category`, `description`, `params` and `outputs`. A
 job is `{"tool": <id>, "output_dir": ..., <param id>: <value>, ...}`; a dotted id is
 a nested key (`composite.method`: `{"composite": {"method": ...}}`), and a key the
 operation does not have is an error.
 
 A param has `id`, `label`, `type` and may have `default`, `help`, `unit`, `min`,
 `max`, `options`, `labels`, `optional` (may be left out), `advanced` and `when`
-(meaningful only when the params named have one of those values). The types are
+(meaningful only when the params named have one of those values; for a `multi`
+param: when one of the values is among those chosen). The types are
 those of the tools and:
 
 | type | value |
@@ -479,6 +481,37 @@ operation's answer (as the MCP server's), its lists cut at 200 entries.
 { "tool": "regularize", "series": "D:/data/s2", "step": "month", "fill": "linear",
   "output_dir": "D:/results/monthly" }
 ```
+
+An answer may have `warnings`; each is told as a `warning` event before the
+`result`, and is not in it. `train_classifier` warns of the samples left out for
+having a value on fewer than `min_valid` % of the dates (and of the classes left
+with none; the answer has `samples_given` and `samples_left_out`), and fails when
+fewer than two classes keep samples. `classify` warns when no pixel, or under 1%
+of the area's, was classified.
+
+- `official_alerts`: DETER (Amazon or Cerrado, fetched from TerraBrasilis), a
+  `vector` of dated polygons, or GLAD-L, GLAD-S2, RADD or integrated alert rasters
+  (`files`, or read over the network when empty), on the grid of `like`, of `map`,
+  or of `bbox_lonlat`. It writes `date` (the decimal year of each pixel's first
+  alert, within `start` and `end`) and `confidence` (the class, 1 the lowest);
+  `min_confidence` drops the lower ones of a raster product. With `map` (a map of
+  change dates) it also writes the agreement map and the CSVs `summary`,
+  `classes`, `alerts` and `lags`, as Validation > Alerts does.
+- `delineate_fields`: as Tools > Classification & pattern recognition > Field
+  delineation. A checkpoint not on the machine is downloaded only with
+  `"download": true` (204 MB for the Trazo ones, 53 MB for FTW B3, CC-BY-4.0).
+  It writes the `parcels` polygons (`dst`), the `class`, `interior`, `boundary`
+  and `parcel_ids` maps, and `distance` for a temporal model.
+- `tsa_chain` and `ard_chain`: the chains of Time series analysis and of
+  Analysis-ready data. `steps` lists those to run (the windows' defaults when
+  left out), a step's parameters are nested under its id
+  (`{"fold": {"by": "month"}}`), and ARD takes `coarse` (ImproPhe) and `roles`
+  (`{"roles": {"sza": 7}}`). Each step writes into `NN_step` under `output_dir`.
+  The declared outputs `maps` and `series` stand for what the steps write: each
+  event's `id` is `<step>.<output>` (`fold.mean`, `nbar.harmonized`), with
+  `kind` `raster`, `series` or `file`; `hidden` marks what the windows keep from
+  the layers. `script` is the chain in Python. A step the series cannot take is
+  left out and told as a warning.
 
 ## MCP server
 

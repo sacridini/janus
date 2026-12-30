@@ -96,7 +96,7 @@ impl Default for FieldsUi {
 // a few in a list, cloned when chosen: not worth a box
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
-enum Choice {
+pub(crate) enum Choice {
     Checkpoint(&'static fieldnet::Checkpoint),
     File(std::path::PathBuf, FieldHeader),
 }
@@ -160,7 +160,7 @@ fn months_of(info: &CubeInfo, choice: &Choice, year: i32) -> Vec<Vec<usize>> {
 }
 
 /// The year whose months the series covers best (the latest of equals).
-fn best_year(info: &CubeInfo, choice: &Choice) -> i32 {
+pub(crate) fn best_year(info: &CubeInfo, choice: &Choice) -> i32 {
     let mut years = series_years(info);
     if let Some(&last) = years.last() {
         years.push(last + 1);
@@ -186,21 +186,21 @@ pub fn models_dir() -> std::path::PathBuf {
 }
 
 /// The run's choices, taken to its thread.
-struct Spec {
-    info: Arc<CubeInfo>,
-    window: [usize; 4],
-    model: Choice,
-    year: i32,
-    season: Option<Season>,
-    half: i64,
-    method: Parcels,
-    core: u8,
-    min_area_ha: f64,
-    simplify_m: f64,
-    gpu: bool,
-    patch: usize,
-    dir: std::path::PathBuf,
-    stem: String,
+pub(crate) struct Spec {
+    pub info: Arc<CubeInfo>,
+    pub window: [usize; 4],
+    pub model: Choice,
+    pub year: i32,
+    pub season: Option<Season>,
+    pub half: i64,
+    pub method: Parcels,
+    pub core: u8,
+    pub min_area_ha: f64,
+    pub simplify_m: f64,
+    pub gpu: bool,
+    pub patch: usize,
+    pub dir: std::path::PathBuf,
+    pub stem: String,
 }
 
 impl State {
@@ -955,7 +955,7 @@ impl State {
 }
 
 /// The run: the weights, the season, the network over the window, the parcels, their polygons.
-fn run(
+pub(crate) fn run(
     spec: &Spec,
     gpkg: &std::path::Path,
     log: &JobLog,

@@ -180,10 +180,15 @@ fn run_job(args: &[String], cores: usize, out: &Sink, prepare: &dyn Fn(usize)) -
     let server = Server::new(threads);
     let seconds = || (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     if let Some(op) = operation {
-        let (outputs, result) = server.run_operation(op, &job, &call)?;
+        let (outputs, mut result) = server.run_operation(op, &job, &call)?;
         for mut event in outputs {
             event["event"] = json!("output");
             emit(out, &event.to_string());
+        }
+        // what went badly without failing, told on its own
+        let warnings = result.as_object_mut().and_then(|r| r.remove("warnings"));
+        for message in warnings.iter().filter_map(Value::as_array).flatten() {
+            emit(out, &json!({ "event": "warning", "message": message }).to_string());
         }
         emit(out, &json!({ "event": "result", "value": result }).to_string());
         let done = json!({ "event": "done", "folder": dir, "window": result["window"], "seconds": seconds() });
@@ -1151,6 +1156,257 @@ mod tests {
         assert!(csv.starts_with("date,items,cloud\n2024-07-"), "{csv}");
         assert!(gdal::Dataset::open(path_of(&e, "footprints")).is_ok());
         println!("{csv}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn warnings(events: &[Value]) -> Vec<String> {
+        events.iter().filter(|e| e["event"] == "warning").map(|e| e["message"].as_str().unwrap().into()).collect()
+    }
+
+    /// Four dates of one band over [`image`]'s grid: the pixels `gaps` have a value on the first only.
+    fn gappy(dir: &Path, name: &str, gaps: &[usize]) -> String {
+        let series = dir.join(name);
+        std::fs::create_dir_all(&series).unwrap();
+        for (k, day) in ["2020-01-01", "2020-02-01", "2020-03-01", "2020-04-01"].iter().enumerate() {
+            let v = (0..12)
+                .map(|i| if k > 0 && gaps.contains(&i) { f32::NAN } else { (i % 4) as f32 + 0.01 * (i + k) as f32 })
+                .collect();
+            image(&series.join(format!("{day}.tif")), &[("v", None, v)]);
+        }
+        series.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn samples_with_few_dates_and_an_unclassified_area_are_warnings() {
+        setup();
+        let dir = temp("ops-warnings");
+        // the last pixel, alone of its class, has one date of four
+        let series = gappy(&dir, "series", &[11]);
+        let places: Vec<(usize, usize, &str)> = (0..12)
+            .map(|i| {
+                (
+                    i % 4,
+                    i / 4,
+                    if i == 11 {
+                        "water"
+                    } else if i % 4 < 2 {
+                        "veg"
+                    } else {
+                        "soil"
+                    },
+                )
+            })
+            .collect();
+        let vector = points(&dir, "places.geojson", &places);
+        let model = dir.join("forest.janusmodel");
+        let train = |series: &str| {
+            json!({ "tool": "train_classifier", "series": series, "vector": vector, "field": "kind", "trees": 10,
+                "output": model })
+        };
+        let e = operation(&dir, train(&series));
+        assert_eq!(
+            warnings(&e),
+            ["1 of the 12 samples were left out: they have a value on fewer than 50% of the dates (min_valid); no \
+              sample left of water"]
+        );
+        let r = result_of(&e);
+        assert_eq!((r["samples_given"].as_u64(), r["samples_left_out"].as_u64()), (Some(12), Some(1)), "{r}");
+        assert!(r.get("warnings").is_none(), "{r}");
+        // one class left: an error that says why
+        let none = gappy(&dir, "soilless", &[2, 3, 6, 7, 10, 11]);
+        let mut job = train(&none);
+        job["output_dir"] = json!(dir.join("out"));
+        let (code, lines) = answer("run", &[&job_file(&dir, "bad.json", &job)]);
+        let last = lines.last().unwrap();
+        assert!(
+            code == 1 && last.contains("two classes at least") && last.contains("no sample left of soil"),
+            "{last}"
+        );
+        // a series without values enough anywhere: nothing classified, said
+        let empty = gappy(&dir, "empty", &(0..12).collect::<Vec<_>>());
+        let e = operation(&dir, json!({ "tool": "classify", "model": model, "series": empty }));
+        assert_eq!(result_of(&e)["pixels_classified"], 0);
+        assert_eq!(warnings(&e), ["no pixel of the area was classified: the model needs a value on 50% of the dates"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alerts_are_dated_and_compared() {
+        setup();
+        let dir = temp("ops-alerts");
+        // GLAD-S2: alert 1 to 4, alertDate the days since 2018-12-31: 366 is 2020-01-01, 548 is 2020-07-01
+        let (mut alert, mut date) = (vec![0.0f32; 12], vec![0.0f32; 12]);
+        (alert[0], date[0], alert[5], date[5]) = (4.0, 366.0, 2.0, 548.0);
+        let (a, d) = (dir.join("t_alert.tif"), dir.join("t_alertDate.tif"));
+        image(&a, &[("", None, alert)]);
+        image(&d, &[("", None, date)]);
+        let job = |out: &str| {
+            json!({ "tool": "official_alerts", "source": "glad-s2", "files": [a, d], "like": a,
+                "output_dir": dir.join(out) })
+        };
+        let e = operation(&dir, job("all"));
+        let years = band_of(&path_of(&e, "date"), 1);
+        assert_eq!(years[0], 2020.0);
+        assert!((years[5] - (2020.0 + 182.0 / 366.0)).abs() < 1e-3, "{years:?}");
+        assert_eq!(years.iter().filter(|v| v.is_finite()).count(), 2);
+        let confidence = band_of(&path_of(&e, "confidence"), 1);
+        assert_eq!((confidence[0], confidence[5], confidence[1]), (4.0, 2.0, 0.0), "{confidence:?}");
+        assert_eq!(result_of(&e)["pixels_with_alert"], 2);
+        assert!(warnings(&e).is_empty());
+        // a lowest confidence, a window of dates
+        for (key, value) in [("min_confidence", json!(3)), ("end", json!("2020-03-01"))] {
+            let mut j = job(key);
+            j[key] = value;
+            let e = operation(&dir, j);
+            assert_eq!(result_of(&e)["pixels_with_alert"], 1, "{key}");
+        }
+        // against a map of change: one pixel in both
+        let mut change = vec![0.0f32; 12];
+        (change[0], change[1]) = (2020.1, 2020.1);
+        let map = dir.join("change.tif");
+        image(&map, &[("", None, change)]);
+        let mut j = job("compared");
+        j["map"] = json!(map);
+        j.as_object_mut().unwrap().remove("like");
+        let e = operation(&dir, j);
+        let agreement = band_of(&path_of(&e, "agreement"), 1);
+        assert!(agreement[0] != agreement[1] && agreement[1] != agreement[5], "{agreement:?}");
+        assert!(std::fs::read_to_string(path_of(&e, "summary")).unwrap().lines().count() > 1);
+        assert_eq!(result_of(&e)["comparison"]["map_dates"], "decimal years (2019.5, 2019)");
+        // polygons with a date
+        let features = dir.join("polygons.geojson");
+        std::fs::write(
+            &features,
+            std::fs::read_to_string(halves(&dir))
+                .unwrap()
+                .replace("\"kind\":\"a\"", "\"kind\":\"2021-05-02\"")
+                .replace("\"kind\":\"b\"", "\"kind\":\"\""),
+        )
+        .unwrap();
+        let e = operation(
+            &dir,
+            json!({ "tool": "official_alerts", "source": "vector", "vector": features, "date_field": "kind",
+                "like": a, "output_dir": dir.join("vector") }),
+        );
+        let years = band_of(&path_of(&e, "date"), 1);
+        assert!(years[0] > 2021.3 && years[0] < 2021.4 && years[3].is_nan(), "{years:?}");
+        assert_eq!(warnings(&e), ["1 features without a date or a geometry were left out"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two dates of Sentinel-2's red, green, blue and NIR (reflectance).
+    fn rgbn(dir: &Path) -> String {
+        let series = dir.join("s2");
+        std::fs::create_dir_all(&series).unwrap();
+        for (k, day) in ["2020-01-15", "2020-02-15", "2020-03-15", "2020-04-15"].iter().enumerate() {
+            let bands: Vec<(&str, Option<f64>, Vec<f32>)> = ["red", "green", "blue", "nir"]
+                .iter()
+                .enumerate()
+                .map(|(b, n)| (*n, None, vec![0.05 * (b + 1) as f32 + 0.01 * k as f32; 12]))
+                .collect();
+            image(&series.join(format!("{day}.tif")), &bands);
+        }
+        series.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn fields_without_weights_say_what_to_download() {
+        setup();
+        let dir = temp("ops-fields");
+        let series = rgbn(&dir);
+        // (a machine that has the checkpoint runs it instead: nothing to check)
+        let cache = crate::settings::app_data_dir().join("weights");
+        if janus_ml::fieldnet::cached(&cache, janus_ml::fieldnet::checkpoint("trazo1").unwrap()).is_none() {
+            let job = json!({ "tool": "delineate_fields", "series": series, "model": "trazo1",
+                "output_dir": dir.join("out") });
+            let (code, lines) = answer("run", &[&job_file(&dir, "job.json", &job)]);
+            let last = lines.last().unwrap();
+            assert!(code == 1 && last.contains("download to true") && last.contains("204 MB"), "{last}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A real run with the checkpoint of this machine (`cargo test -- --ignored`, JANUS_FIELDS_SERIES a
+    /// Sentinel-2 series): parcels and maps.
+    #[test]
+    #[ignore]
+    fn fields_are_delineated_with_the_checkpoint() {
+        setup();
+        let dir = temp("ops-fields-real");
+        let series = std::env::var("JANUS_FIELDS_SERIES").expect("JANUS_FIELDS_SERIES");
+        let e = operation(
+            &dir,
+            json!({ "tool": "delineate_fields", "series": series, "model": "trazo3", "gpu": false, "patch": 128,
+                "season": "chosen", "a_start": "2000-01-01", "a_end": "2030-01-01", "b_start": "2000-01-01",
+                "b_end": "2030-01-01", "window": [0, 0, 256, 256] }),
+        );
+        let r = result_of(&e);
+        println!("{r}");
+        assert!(Path::new(&path_of(&e, "parcels")).is_file() && Path::new(&path_of(&e, "class")).is_file());
+        println!("{:?}", e.iter().filter(|e| e["event"] == "output").collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_tsa_chain_writes_what_its_tools_write_alone() {
+        setup();
+        let dir = temp("ops-tsa");
+        let series = dated(&dir, "monthly", &[("2020-01-01", 1.0), ("2020-02-01", 2.0), ("2020-04-01", 4.0)], 1.0);
+        let e = operation(
+            &dir,
+            json!({ "tool": "tsa_chain", "series": series, "steps": ["temporal_metrics", "polar_metrics"],
+                "temporal_metrics": { "metrics": ["mean", "max"] } }),
+        );
+        let w = warnings(&e);
+        assert!(w.len() == 1 && w[0].starts_with("Polar phenology"), "{w:?}");
+        assert_eq!(result_of(&e)["steps"], json!(["temporal_metrics"]));
+        let job = json!({ "tool": "temporal_metrics", "series": series, "output_dir": dir.join("alone"),
+            "params": { "metrics": ["mean", "max"] } });
+        let (code, lines) = answer("run", &[&job_file(&dir, "job.json", &job)]);
+        assert_eq!(code, 0, "{lines:?}");
+        let alone = events(&lines);
+        let mut compared = 0;
+        for o in alone.iter().filter(|e| e["event"] == "output") {
+            let id = format!("temporal_metrics.{}", o["id"].as_str().unwrap());
+            let mine = out_of(&e, &id);
+            assert_eq!(band_of(mine["path"].as_str().unwrap(), 1), band_of(o["path"].as_str().unwrap(), 1), "{id}");
+            compared += 1;
+        }
+        assert!(compared >= 2);
+        assert_eq!(band_of(&path_of(&e, "temporal_metrics.m_max"), 1)[0], 4.0);
+        assert!(std::fs::read_to_string(path_of(&e, "script")).unwrap().contains("temporal_metrics"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_ard_chain_writes_what_its_tools_write_alone() {
+        setup();
+        let dir = temp("ops-ard");
+        let series = dir.join("six");
+        std::fs::create_dir_all(&series).unwrap();
+        for (k, day) in ["2020-01-01", "2020-02-01"].iter().enumerate() {
+            let bands: Vec<(&str, Option<f64>, Vec<f32>)> = ["blue", "green", "red", "nir", "swir1", "swir2"]
+                .iter()
+                .enumerate()
+                .map(|(b, n)| (*n, None, vec![0.04 * (b + 1) as f32 + 0.01 * k as f32; 12]))
+                .collect();
+            image(&series.join(format!("{day}.tif")), &bands);
+        }
+        let e =
+            operation(&dir, json!({ "tool": "ard_chain", "series": series, "steps": ["tasseled_cap", "improphe"] }));
+        let w = warnings(&e);
+        assert!(w.len() == 1 && w[0].contains("choose the coarse series"), "{w:?}");
+        let job = json!({ "tool": "tasseled_cap", "series": series, "output_dir": dir.join("alone") });
+        let (code, lines) = answer("run", &[&job_file(&dir, "job.json", &job)]);
+        assert_eq!(code, 0, "{lines:?}");
+        let mut compared = 0;
+        for o in events(&lines).iter().filter(|e| e["event"] == "output") {
+            let id = format!("tasseled_cap.{}", o["id"].as_str().unwrap());
+            let mine = out_of(&e, &id);
+            assert_eq!(mine["kind"], "series");
+            assert_eq!(band_of(mine["path"].as_str().unwrap(), 2), band_of(o["path"].as_str().unwrap(), 2), "{id}");
+            compared += 1;
+        }
+        assert_eq!(compared, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

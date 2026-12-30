@@ -366,6 +366,27 @@ pub fn checkpoint(id: &str) -> Option<&'static Checkpoint> {
     CHECKPOINTS.iter().find(|c| c.id == id)
 }
 
+/// A checkpoint's file already on this machine (in a folder JANUS_WEIGHTS names, or Janus's cache), checked
+/// against its SHA-256; nothing is downloaded.
+pub fn cached(cache: &Path, ck: &Checkpoint) -> Option<std::path::PathBuf> {
+    let name = format!("fields_{}.ckpt", ck.id);
+    let given = std::env::var_os("JANUS_WEIGHTS").map(|d| std::path::PathBuf::from(d).join(&name));
+    given.into_iter().chain([cache.join(&name)]).find(|c| c.exists() && matches_sha256(c, ck))
+}
+
+/// Whether `p` is the checkpoint: its SHA-256, kept beside it once computed.
+fn matches_sha256(p: &Path, ck: &Checkpoint) -> bool {
+    let stamp = std::path::PathBuf::from(format!("{}.sha256", p.display()));
+    if std::fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == ck.sha256) {
+        return true;
+    }
+    let good = std::fs::read(p).is_ok_and(|b| crate::fetch::sha256_hex(&b) == ck.sha256);
+    if good {
+        let _ = std::fs::write(&stamp, ck.sha256);
+    }
+    good
+}
+
 /// A checkpoint's file: in a folder JANUS_WEIGHTS names, or Janus's cache (downloaded on first use and checked
 /// against its SHA-256).
 pub fn weights(
@@ -374,27 +395,12 @@ pub fn weights(
     progress: &dyn Fn(f64),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<std::path::PathBuf, String> {
-    let name = format!("fields_{}.ckpt", ck.id);
-    let ok = |p: &Path| -> bool {
-        let stamp = std::path::PathBuf::from(format!("{}.sha256", p.display()));
-        if std::fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == ck.sha256) {
-            return true;
-        }
-        let good = std::fs::read(p).is_ok_and(|b| crate::fetch::sha256_hex(&b) == ck.sha256);
-        if good {
-            let _ = std::fs::write(&stamp, ck.sha256);
-        }
-        good
-    };
-    let given = std::env::var_os("JANUS_WEIGHTS").map(|d| std::path::PathBuf::from(d).join(&name));
-    for c in given.iter().chain(std::iter::once(&cache.join(&name))) {
-        if c.exists() && ok(c) {
-            return Ok(c.clone());
-        }
+    if let Some(c) = cached(cache, ck) {
+        return Ok(c);
     }
-    let path = cache.join(&name);
+    let path = cache.join(format!("fields_{}.ckpt", ck.id));
     crate::fetch::fetch(ck.url, &path, progress, cancel)?;
-    if !ok(&path) {
+    if !matches_sha256(&path, ck) {
         let _ = std::fs::remove_file(&path);
         return Err(format!("{}: not {}'s checkpoint (its SHA-256 differs)", ck.url, ck.title));
     }

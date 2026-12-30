@@ -64,9 +64,9 @@ const SCOPES: [&str; 3] = ["Whole image", "Visible area", "ROI"];
 /// The roles Tasseled Cap and the spectral adjustment need.
 const SIX: [&str; 6] = ["blue", "green", "red", "nir", "swir1", "swir2"];
 /// The angle roles NBAR reads from bands.
-const ANGLES: [&str; 4] = ["sza", "saa", "vza", "vaa"];
+pub(crate) const ANGLES: [&str; 4] = ["sza", "saa", "vza", "vaa"];
 /// The roles NBAR has parameters for, in the order of its outputs (zeit_core::brdf::ROLES).
-const NBAR_ROLES: [&str; 11] =
+pub(crate) const NBAR_ROLES: [&str; 11] =
     ["coastal", "blue", "green", "red", "rededge1", "rededge2", "rededge3", "nir", "nir08", "swir1", "swir2"];
 /// What the spectral adjustment writes: its output's id and the description of that band in the harmonized series.
 /// Its NIR is the narrow one (B8A, the NIR of FORCE's indices and Tasseled Cap, as OLI's band 5), which the role `nir`

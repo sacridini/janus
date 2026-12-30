@@ -1711,11 +1711,24 @@ impl Server {
         let min_valid = a["min_valid"].as_f64().unwrap_or(50.0).clamp(1.0, 100.0);
         c.progress(0.01, "reading the samples");
         let samples = crate::ml::sample_series(&info, &inputs, &sites, &classes, min_valid);
+        let method = a["method"].as_str().unwrap_or("random_forest");
+        // Presto and U-TAE read their samples their own way: nothing to say of min_valid
+        let given: usize = sites.iter().map(|s| if s.mean { 1 } else { s.pixels.len() }).sum();
+        let left_out = match method {
+            "presto" | "utae" | "u-tae" => 0,
+            _ => given.saturating_sub(samples.0.n),
+        };
+        let warning = left_out_warning(left_out, given, min_valid, &classes, &samples.3);
+        if let Some(w) = &warning
+            && samples.3.iter().filter(|&&n| n > 0).count() < 2
+        {
+            return Err(format!("two classes at least need samples to train: {w}"));
+        }
         if samples.0.n < 10 {
-            return Err(format!("{} samples with enough dates: ten at least", samples.0.n));
+            let why = warning.map_or(String::new(), |w| format!(" ({w})"));
+            return Err(format!("{} samples with enough dates: ten at least{why}", samples.0.n));
         }
         let per_class = samples.3.clone();
-        let method = a["method"].as_str().unwrap_or("random_forest");
         let arch = match method {
             "random_forest" | "forest" | "rf" => janus_ml::Arch::RandomForest(ForestHyper {
                 trees: a["trees"].as_u64().unwrap_or(500).clamp(1, 5000) as usize,
@@ -1867,6 +1880,9 @@ impl Server {
             "area_of_applicability": header.applicability.is_some(),
             "log": log.path,
             "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            "samples_given": given,
+            "samples_left_out": left_out,
+            "warnings": warning.into_iter().collect::<Vec<_>>(),
         }))
     }
 
@@ -1896,11 +1912,49 @@ impl Server {
             "outputs": r.outputs.iter().map(|o| json!({ "name": o["name"], "path": o["path"] })).collect::<Vec<_>>(),
             "window": r.window,
             "pixels_classified": r.classified,
+            "warnings": classified_warning(&r, &model).into_iter().collect::<Vec<_>>(),
             "folder": dir,
             "files": files_of(&dir),
             "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
         }))
     }
+}
+
+/// What to say when samples were left out for having too few dates with a value, and the classes left with none.
+fn left_out_warning(
+    left_out: usize,
+    given: usize,
+    min_valid: f64,
+    classes: &[String],
+    per_class: &[usize],
+) -> Option<String> {
+    if left_out == 0 {
+        return None;
+    }
+    let mut text = format!(
+        "{left_out} of the {given} samples were left out: they have a value on fewer than {min_valid:.0}% of the \
+         dates (min_valid)"
+    );
+    let empty: Vec<&str> = classes.iter().zip(per_class).filter(|(_, n)| **n == 0).map(|(c, _)| c.as_str()).collect();
+    if !empty.is_empty() {
+        text += &format!("; no sample left of {}", empty.join(", "));
+    }
+    Some(text)
+}
+
+/// What to say when a model classified almost none of the window's pixels.
+pub(crate) fn classified_warning(r: &janus_ml::apply::Applied, model: &janus_ml::Model) -> Option<String> {
+    let [x0, y0, x1, y1] = r.window;
+    let pixels = (x1 - x0) * (y1 - y0);
+    if pixels == 0 || r.classified * 100 >= pixels {
+        return None;
+    }
+    let share = r.classified as f64 * 100.0 / pixels as f64;
+    let what = match r.classified {
+        0 => "no pixel of the area was classified".to_string(),
+        n => format!("only {n} of the area's {pixels} pixels ({share:.2}%) were classified"),
+    };
+    Some(format!("{what}: the model needs a value on {:.0}% of the dates", model.header.min_valid))
 }
 
 /// A series' name for its files: its folder's (a file a date), else its file's.
