@@ -345,7 +345,6 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     use gdal::spatial_ref::{AxisMappingStrategy, SpatialRef};
 
@@ -426,12 +425,7 @@ mod tests {
     }
 
     fn quiet() -> Call {
-        Call {
-            out: Arc::new(Mutex::new(std::io::stdout())),
-            token: Value::Null,
-            sent: Mutex::new((0, Instant::now())),
-            stop: Arc::default(),
-        }
+        Call::events(|_, _| {})
     }
 
     fn temp(name: &str) -> std::path::PathBuf {

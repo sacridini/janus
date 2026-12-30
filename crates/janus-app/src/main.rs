@@ -24,6 +24,8 @@ mod chart;
 mod chart_axis;
 mod chips;
 mod classes;
+mod cli;
+mod cli_command;
 mod climate;
 mod colormap_picker;
 mod composite;
@@ -164,6 +166,9 @@ Usage:
                       assistant (Claude Desktop, Claude Code...) describes series, reads their values,
                       runs the raster calculator, Zeit's tools, regularize, warp, zonal statistics, trains
                       and applies a Random Forest; results as files (docs/usage.md, MCP server)
+  jn tools [--json]     Zeit's tools; --json: their parameters, outputs and colormaps, for another program
+  jn run job.json [--threads N]  a Zeit tool without a window, its progress and outputs as JSON lines
+                      (docs/usage.md, Command line without a window)
 
 Inputs:
   folder\\             every raster in the folder, 1 file = 1 date
@@ -520,6 +525,12 @@ fn main() -> eframe::Result<()> {
     // --budget: this run only (0: the Settings value)
     let mut opts = app::Options::default();
     let mut args = std::env::args().skip(1).peekable();
+    // `janus tools` and `janus run job.json`: Zeit's tools without a window (cli.rs); a path of that name still opens
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if cli_command::is_command(&all) {
+        attach_console();
+        std::process::exit(cli::main(&all));
+    }
     // `janus mcp [--threads N]`: the MCP server on the standard input and output (mcp.rs)
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         let all: Vec<String> = std::env::args().skip(2).collect();

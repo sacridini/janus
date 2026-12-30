@@ -7,6 +7,9 @@
 
 use std::process::Command;
 
+#[path = "../cli_command.rs"]
+mod cli_command;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let name = if cfg!(windows) { "janus.exe" } else { "janus" };
@@ -17,9 +20,11 @@ fn main() {
             std::iter::once(dir.join(name)).chain(dir.parent().map(|d| d.join(name))).find(|p| p.is_file())
         })
         .unwrap_or_else(|| name.into());
-    // `jn mcp`: the MCP server, on this process's standard input and output (inherited) until they close
+    // `jn mcp`: the MCP server, on this process's standard input and output (inherited) until they close;
+    // `jn tools` and `jn run`: their answer on this output, and their exit code
     let print = args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "/?" | "--version"))
-        || args.first().is_some_and(|a| a == "mcp");
+        || args.first().is_some_and(|a| a == "mcp")
+        || cli_command::is_command(&args);
     let mut cmd = Command::new(&exe);
     cmd.args(&args);
     if print {

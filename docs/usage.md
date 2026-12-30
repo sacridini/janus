@@ -380,6 +380,48 @@ a small console launcher next to `janus.exe`, the same trick Visual Studio uses 
 `devenv.com`; the one on `PATH` is in the install folder's `bin`, alone, so that
 Janus's DLLs stay out of other programs' way).
 
+## Command line without a window
+
+For another program (a QGIS plugin, a script), Janus lists and runs Zeit's tools
+with no window, and answers in JSON on the standard output.
+
+`jn tools` lists them (id, name, category). `jn tools --json` prints one object:
+`janus` (the version), `protocol` (1), `cores`, `default_threads` (three quarters
+of the cores), `categories` in the menu's order, `tools` (each with what it
+requires, its parameters and its outputs) and `colormaps`: every colormap of
+Janus by name, each `{"kind": ..., "colours": ["#rrggbb", ...]}`. The kind is
+`sequential`, `diverging`, `cyclic`, `qualitative` or `classes` (Janus's own
+colours of a tool's classes); a continuous one has 33 colours equally spaced along
+it, a qualitative one or a `classes` one its own, class k taking the k-th.
+
+`jn run job.json [--threads N]` runs one. The job takes the arguments of the MCP
+server's `run_tool` (below): `tool`, `series`, `params`, `roles`, `window` or
+`bbox` or `bbox_lonlat`, `maps`, `coarse`, `input`, `samples`, `vector`, `field`,
+and `output_dir`, which it must name. Relative paths are taken from the current
+folder.
+
+```json
+{ "tool": "landtrendr", "series": "D:/data/ndvi_annual", "output_dir": "D:/results/landtrendr",
+  "params": { "max_segments": 4 }, "threads": 8 }
+```
+
+The threads are `--threads`, else the job's `threads`, else `default_threads`,
+never more than the cores. Each line of the answer is an event, in this order:
+
+```
+{"event":"start","tool":"landtrendr","name":"LandTrendr","threads":8,"cores":20}
+{"event":"progress","share":0.42,"text":"rows 512/1200, ..."}
+{"event":"output","id":"yod","name":"...","path":"D:\\results\\landtrendr\\landtrendr_yod.tif","colormap":"Viridis"}
+{"event":"done","folder":"D:\\results\\landtrendr","window":[0,0,1200,1200],"seconds":12.3}
+```
+
+An output also has `unit`, `classes`, `range`, `series`, `vector` and `hidden`
+when they apply. A failure ends the lines with
+`{"event":"error","message":"..."}` and the exit code 1. To stop a run, end its
+process. Read the lines by their `event`, and skip any you do not know. Besides
+the results, the folder of a series' run gets `job.json` (what the engine ran) and
+the VRTs it read.
+
 ## MCP server
 
 `janus mcp` (or `jn mcp`) makes Janus a server of the **Model Context Protocol**

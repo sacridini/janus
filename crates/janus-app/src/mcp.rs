@@ -61,7 +61,7 @@ type R<T> = Result<T, String>;
 
 /// The series opened, by their description (opening a folder of hundreds of files takes a moment).
 #[derive(Default)]
-struct Server {
+pub(crate) struct Server {
     series: Mutex<HashMap<String, Arc<CubeInfo>>>,
     threads: usize,
 }
@@ -105,7 +105,7 @@ pub fn serve(threads: usize) -> i32 {
                 calls.lock().unwrap().insert(key.clone(), stop.clone());
                 janus_gdal::thread::spawn(move || {
                     let token = m["params"]["_meta"]["progressToken"].clone();
-                    let ctx = Call { out: out.clone(), token, sent: Mutex::new((0, Instant::now())), stop };
+                    let ctx = Call::new(Told::Client { out: out.clone(), token }, stop);
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.call(&m["params"], &ctx)))
                         .unwrap_or_else(|_| Err("the tool failed (a panic): please report it".into()));
                     calls.lock().unwrap().remove(&key);
@@ -121,17 +121,40 @@ pub fn serve(threads: usize) -> i32 {
     0
 }
 
-/// A call under way: its progress told to the client (at most every 0.25 s), its stop.
-struct Call {
-    out: Out,
-    token: Value,
+/// A progress told as a share of 0 to 1 and a text.
+type Progress = Box<dyn Fn(f64, &str) + Send + Sync>;
+
+/// Who hears how a call goes: nobody, the MCP client (which gave a progress token) or the lines of `janus run`
+/// (cli.rs).
+enum Told {
+    Nobody,
+    Client { out: Out, token: Value },
+    Events(Progress),
+}
+
+/// A call under way: its progress told (at most every 0.25 s), its stop.
+pub(crate) struct Call {
+    to: Told,
     sent: Mutex<(u64, Instant)>,
     stop: Arc<AtomicBool>,
 }
 
 impl Call {
+    fn new(to: Told, stop: Arc<AtomicBool>) -> Call {
+        let to = match to {
+            Told::Client { token: Value::Null, .. } => Told::Nobody,
+            to => to,
+        };
+        Call { to, sent: Mutex::new((0, Instant::now())), stop }
+    }
+
+    /// A call whose progress goes to `told`, as a share of 0 to 1 and a text.
+    pub(crate) fn events(told: impl Fn(f64, &str) + Send + Sync + 'static) -> Call {
+        Call::new(Told::Events(Box::new(told)), Arc::default())
+    }
+
     fn progress(&self, fraction: f64, message: &str) {
-        if self.token.is_null() {
+        if matches!(self.to, Told::Nobody) {
             return;
         }
         let mut s = self.sent.lock().unwrap();
@@ -139,14 +162,18 @@ impl Call {
             return;
         }
         *s = (s.0 + 1, Instant::now());
-        send(
-            &self.out,
-            &json!({
-                "jsonrpc": "2.0",
-                "method": "notifications/progress",
-                "params": { "progressToken": self.token, "progress": (fraction.clamp(0.0, 1.0) * 1000.0).round(), "total": 1000, "message": message },
-            }),
-        );
+        match &self.to {
+            Told::Nobody => {}
+            Told::Client { out, token } => send(
+                out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": { "progressToken": token, "progress": (fraction.clamp(0.0, 1.0) * 1000.0).round(), "total": 1000, "message": message },
+                }),
+            ),
+            Told::Events(told) => told(fraction.clamp(0.0, 1.0), message),
+        }
     }
 }
 
@@ -1365,9 +1392,55 @@ fn vector_features(
     Ok(out)
 }
 
+/// A Zeit tool's run, before it is told: the tool, what its job answered (the outputs as job.rs describes them) and
+/// the folder of its files.
+pub(crate) struct ToolRun {
+    pub(crate) tool: &'static janus_zeit::Tool,
+    pub(crate) result: janus_zeit::job::JobResult,
+    pub(crate) folder: PathBuf,
+}
+
 impl Server {
+    pub(crate) fn new(threads: usize) -> Server {
+        Server { threads, ..Default::default() }
+    }
+
     fn run_tool(&self, a: &Value, c: &Call) -> R<Value> {
         let t0 = Instant::now();
+        let ToolRun { tool, result: r, folder } = self.run_zeit(a, c)?;
+        let name = |o: &Value| o["name"].as_str().or(o["id"].as_str()).map(String::from);
+        let seconds = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        Ok(match tool.input.as_deref() {
+            Some("layers") => json!({
+                "tool": tool.name,
+                "outputs": r.outputs.iter().map(|o| json!({ "name": name(o), "path": o["path"] })).collect::<Vec<_>>(),
+                "folder": folder,
+                "seconds": seconds,
+            }),
+            Some("folder") => json!({
+                "tool": tool.name,
+                "outputs": r.outputs.iter().map(|o| json!({ "name": name(o), "path": o["path"], "unit": o["unit"] })).collect::<Vec<_>>(),
+                "folder": folder,
+                "seconds": seconds,
+            }),
+            _ => json!({
+                "tool": tool.name,
+                "window": r.window,
+                "outputs": r.outputs.iter().map(|o| json!({
+                    "name": name(o),
+                    "path": o["path"],
+                    "unit": o["unit"],
+                    "classes": o.get("classes"),
+                    "class_samples": o.get("class_samples"),
+                })).collect::<Vec<_>>(),
+                "folder": folder,
+                "seconds": seconds,
+            }),
+        })
+    }
+
+    /// `run_tool`'s job, for the MCP's answer and `janus run`'s events.
+    pub(crate) fn run_zeit(&self, a: &Value, c: &Call) -> R<ToolRun> {
         let id = a["tool"].as_str().unwrap_or("");
         let tool = manifest().tool(id).ok_or_else(|| format!("no tool {id:?} (list_tools)"))?;
         if tool.input.as_deref() == Some("layers") {
@@ -1421,20 +1494,8 @@ impl Server {
             spec.samples = crate::methods::sample_pixels(&sites, &info);
         }
         let _ = std::fs::write(dir.join("job.json"), serde_json::to_string_pretty(&spec).unwrap_or_default());
-        let r = janus_zeit::job::run_job(&spec, &|f, m| c.progress(f, m), &c.stop)?;
-        Ok(json!({
-            "tool": tool.name,
-            "window": r.window,
-            "outputs": r.outputs.iter().map(|o| json!({
-                "name": o["name"].as_str().or(o["id"].as_str()),
-                "path": o["path"],
-                "unit": o["unit"],
-                "classes": o.get("classes"),
-                "class_samples": o.get("class_samples"),
-            })).collect::<Vec<_>>(),
-            "folder": dir,
-            "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        }))
+        let result = janus_zeit::job::run_job(&spec, &|f, m| c.progress(f, m), &c.stop)?;
+        Ok(ToolRun { tool, result, folder: dir })
     }
 
     fn regularize(&self, a: &Value, c: &Call) -> R<Value> {
@@ -1916,8 +1977,7 @@ fn dst_of(a: &Value, tool: &str, name: &str) -> R<PathBuf> {
 
 impl Server {
     /// A Zeit tool on maps (agreement...): the maps as its layers parameter, on the first's grid.
-    fn run_on_maps(&self, tool: &janus_zeit::Tool, a: &Value, c: &Call) -> R<Value> {
-        let t0 = Instant::now();
+    fn run_on_maps(&self, tool: &'static janus_zeit::Tool, a: &Value, c: &Call) -> R<ToolRun> {
         let maps = strings(&a["maps"]);
         if maps.len() < 2 {
             return Err(format!("{} runs on two maps or more: give them as maps", tool.name));
@@ -1943,19 +2003,13 @@ impl Server {
             threads: Some(self.threads as i64),
             ..Default::default()
         };
-        let r = janus_zeit::job::run_job(&spec, &|f, m| c.progress(f, m), &c.stop)?;
-        Ok(json!({
-            "tool": tool.name,
-            "outputs": r.outputs.iter().map(|o| json!({ "name": o["name"].as_str().or(o["id"].as_str()), "path": o["path"] })).collect::<Vec<_>>(),
-            "folder": dir,
-            "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        }))
+        let result = janus_zeit::job::run_job(&spec, &|f, m| c.progress(f, m), &c.stop)?;
+        Ok(ToolRun { tool, result, folder: dir })
     }
 
     /// A tool on a folder (Level 1C to surface reflectance): `params.input` is the folder (a .SAFE, or one of them), the
     /// scenes go one at a time to `output_dir/<product>/`.
-    fn run_on_folder(&self, tool: &janus_zeit::Tool, a: &Value, c: &Call) -> R<Value> {
-        let t0 = Instant::now();
+    fn run_on_folder(&self, tool: &'static janus_zeit::Tool, a: &Value, c: &Call) -> R<ToolRun> {
         let mut params: BTreeMap<String, Value> = a["params"]
             .as_object()
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -1975,13 +2029,8 @@ impl Server {
             ..Default::default()
         };
         let _ = std::fs::write(dir.join("job.json"), serde_json::to_string_pretty(&spec).unwrap_or_default());
-        let r = janus_zeit::job::run_job(&spec, &|f, m| c.progress(f, m), &c.stop)?;
-        Ok(json!({
-            "tool": tool.name,
-            "outputs": r.outputs.iter().map(|o| json!({ "name": o["name"].as_str().or(o["id"].as_str()), "path": o["path"], "unit": o["unit"] })).collect::<Vec<_>>(),
-            "folder": dir,
-            "seconds": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-        }))
+        let result = janus_zeit::job::run_job(&spec, &|f, m| c.progress(f, m), &c.stop)?;
+        Ok(ToolRun { tool, result, folder: dir })
     }
 
     fn polygonize(&self, a: &Value, c: &Call) -> R<Value> {
@@ -2160,7 +2209,7 @@ impl Server {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A series of 3 dates of 4 x 3 pixels (value = date * 10 + col), UTM 20S.
@@ -2182,7 +2231,7 @@ mod tests {
 
     /// GDAL's data, plugins and drivers set once: the tests run on threads at once, and two setting them
     /// together crashed (STATUS_ACCESS_VIOLATION)
-    fn setup() {
+    pub(crate) fn setup() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             crate::configure_data();
@@ -2191,12 +2240,7 @@ mod tests {
     }
 
     fn quiet() -> Call {
-        Call {
-            out: Arc::new(Mutex::new(std::io::stdout())),
-            token: Value::Null,
-            sent: Mutex::new((0, Instant::now())),
-            stop: Arc::default(),
-        }
+        Call::new(Told::Nobody, Arc::default())
     }
 
     #[test]
