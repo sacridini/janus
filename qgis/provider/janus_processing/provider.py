@@ -6,13 +6,11 @@ from pathlib import Path
 from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProcessingProvider
 from qgis.PyQt.QtGui import QIcon
 
-from . import catalog, settings
-from .algorithm import JanusAlgorithm, Unsupported, check_supported
+from . import catalog, settings, texts
+from .algorithm import JanusAlgorithm
+from .params import Unsupported, check_supported
 
 HERE = Path(__file__).parent
-
-# the tools of the pilot; None: every tool of the catalogue the plugin can make a form for
-PILOT = ("landtrendr", "ccdc", "phenology")
 
 
 class JanusProvider(QgsProcessingProvider):
@@ -32,11 +30,11 @@ class JanusProvider(QgsProcessingProvider):
 
     def loadAlgorithms(self):
         for tool in self.catalogue["tools"]:
-            if PILOT is not None and tool.get("id") not in PILOT:
-                continue
             try:
+                if "raster" not in tool["modes"]:    # (a tool of one pixel: nothing for a map)
+                    continue
                 check_supported(tool)
-                self.addAlgorithm(JanusAlgorithm(tool, self.program, self.catalogue["colormaps"]))
+                self.addAlgorithm(JanusAlgorithm(texts.tool_for_qgis(tool), self.program, self.catalogue["colormaps"]))
             except Unsupported as e:
                 self._warn(f"{tool['id']} is not in the toolbox: {e}.")
             except Exception as e:  # noqa: BLE001 (a descriptor of a newer Janus must not take the other tools down)
@@ -63,6 +61,12 @@ class JanusProvider(QgsProcessingProvider):
 
     def supportedOutputRasterLayerExtensions(self):
         return ["tif", "tiff"]
+
+    def supportedOutputVectorLayerExtensions(self):
+        return ["gpkg"]
+
+    def defaultVectorFileExtension(self, hasGeometry=True):
+        return "gpkg"
 
     def supportsNonFileBasedOutput(self):
         return False

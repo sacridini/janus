@@ -5,9 +5,12 @@ from qgis.core import (
     Qgis,
     QgsColorRampShader,
     QgsProcessing,
+    QgsProcessingParameterDateTime,
     QgsProcessingParameterDefinition,
+    QgsProcessingParameterField,
     QgsProcessingParameterFile,
     QgsProcessingParameterNumber,
+    QgsProcessingUtils,
 )
 
 
@@ -30,3 +33,9 @@ DOUBLE = _first((Qgis, "ProcessingNumberParameterType.Double"), (QgsProcessingPa
 FOLDER = _first((Qgis, "ProcessingFileParameterBehavior.Folder"), (QgsProcessingParameterFile, "Folder"))
 INTERPOLATED = _first((Qgis, "ShaderInterpolationMethod.Linear"), (QgsColorRampShader, "Interpolated"),
                       (QgsColorRampShader, "Type.Interpolated"))
+VECTOR_POINT = _first((Qgis, "ProcessingSourceType.VectorPoint"), (QgsProcessing, "TypeVectorPoint"))
+VECTOR_POLYGON = _first((Qgis, "ProcessingSourceType.VectorPolygon"), (QgsProcessing, "TypeVectorPolygon"))
+ANY_FIELD = _first((Qgis, "ProcessingFieldParameterDataType.Any"), (QgsProcessingParameterField, "Any"))
+DATE_ONLY = _first((Qgis, "ProcessingDateTimeParameterDataType.Date"), (QgsProcessingParameterDateTime, "Date"))
+RASTER_HINT = _first((QgsProcessingUtils, "LayerHint.Raster"), (Qgis, "ProcessingLayerHint.Raster"))
+VECTOR_HINT = _first((QgsProcessingUtils, "LayerHint.Vector"), (Qgis, "ProcessingLayerHint.Vector"))

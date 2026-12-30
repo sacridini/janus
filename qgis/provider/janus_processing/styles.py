@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The colours a map has in Janus, given to its layer once QGIS has loaded it."""
 
+import random
+
 import numpy as np
 from osgeo import gdal
 from processing.core.ProcessingConfig import ProcessingConfig
@@ -16,6 +18,7 @@ from qgis.PyQt.QtGui import QColor
 from . import compat
 
 SAMPLE = 1000    # the longer side of the reading the colour scale is taken from
+MOST_LABELS = 100_000    # of a map of segments given a colour each
 
 
 def palette(colormaps, name, classes=None):
@@ -86,6 +89,43 @@ def renderer(layer, colormap, scale, classes):
     return r
 
 
+def segment_renderer(layer, colormap, count):
+    """A map of segment labels (thousands): a ramp with a colour of the palette, taken at random, at each label.
+    Interpolated, so that the legend is one bar and not an entry a label."""
+    low, high = count
+    pick = random.Random(1)
+    colours = [QColor(c) for c in colormap["colours"]]
+    ramp = QgsColorRampShader(low, high)
+    ramp.setColorRampType(compat.INTERPOLATED)
+    ramp.setColorRampItemList([QgsColorRampShader.ColorRampItem(k, pick.choice(colours), str(k))
+                               for k in range(low, high + 1)])
+    shader = QgsRasterShader()
+    shader.setRasterShaderFunction(ramp)
+    r = QgsSingleBandPseudoColorRenderer(layer.dataProvider(), 1, shader)
+    r.setClassificationMin(low)
+    r.setClassificationMax(high)
+    return r
+
+
+def labels(path):
+    """(lowest, highest) label of a map of segments; None when there are too many to give each a colour."""
+    ds = gdal.Open(str(path))
+    low, high = (int(v) for v in ds.GetRasterBand(1).ComputeRasterMinMax(False))
+    return (low, max(high, low + 1)) if high - low < MOST_LABELS else None
+
+
+def of(colormaps, path, event, output=None):
+    """(colormap, scale, classes, labels) of a map Janus wrote, from its event (and the output's descriptor)."""
+    output = output or {}
+    classes = event.get("classes")
+    if event.get("unit") == "segment":
+        found = labels(path)
+        return (palette(colormaps, "Glasbey 32"), None, None, found) if found else None
+    colormap = palette(colormaps, event.get("colormap") or output.get("colormap"), classes)
+    scale = None if classes else limits(path, colormap["kind"], event.get("range"))
+    return colormap, scale, classes, None
+
+
 def chosen(algorithm, output):
     """Whether the user chose a style for this output ("Edit rendering styles for outputs") or for every raster."""
     try:
@@ -101,10 +141,10 @@ _painters = []
 
 
 class Painted(QgsProcessingLayerPostProcessorInterface):
-    def __init__(self, algorithm, output, name, colormap, scale, classes):
+    def __init__(self, algorithm, output, name, colormap, scale, classes, segments=None):
         super().__init__()
         self.algorithm, self.output, self.name = algorithm, output, name
-        self.colormap, self.scale, self.classes = colormap, scale, classes
+        self.colormap, self.scale, self.classes, self.segments = colormap, scale, classes, segments
         _painters.append(self)
 
     def postProcessLayer(self, layer, context, feedback):
@@ -113,5 +153,6 @@ class Painted(QgsProcessingLayerPostProcessorInterface):
         if self.name:
             layer.setName(self.name)
         if self.colormap and not chosen(self.algorithm, self.output):
-            layer.setRenderer(renderer(layer, self.colormap, self.scale, self.classes))
+            layer.setRenderer(segment_renderer(layer, self.colormap, self.segments) if self.segments else
+                              renderer(layer, self.colormap, self.scale, self.classes))
             layer.triggerRepaint()
