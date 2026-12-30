@@ -8,6 +8,7 @@ use janus_cube::{BandSelection, QaRule};
 use janus_gpu::{Mode, colormaps};
 
 use crate::app::State;
+use crate::colormap_picker::{self, Offer};
 use crate::display::{MODE_ORDER, POWER_DB_NOTE, Stretch, mode_name_of, range_label};
 use crate::theme;
 
@@ -1191,15 +1192,14 @@ pub(crate) fn colormap_button(ui: &mut Ui, cmap: usize, width: f32) -> egui::Res
             Rect::from_min_max(egui::pos2(x0, rect.min.y), egui::pos2(x0 + rect.width() / n as f32 + 0.5, rect.max.y));
         ui.painter().rect_filled(r, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
     }
-    // the name over it, legible on any colours
+    // the name over it, legible on any colours: outlined in black
     let font = egui::FontId::proportional(crate::fit::scaled(ui, 13.0));
-    ui.painter().text(
-        rect.center() + vec2(1.0, 1.0),
-        egui::Align2::CENTER_CENTER,
-        cm.name,
-        font.clone(),
-        Color32::BLACK,
-    );
+    for (dx, dy) in
+        [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)]
+    {
+        let at = rect.center() + vec2(dx, dy);
+        ui.painter().text(at, egui::Align2::CENTER_CENTER, cm.name, font.clone(), Color32::BLACK);
+    }
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, cm.name, font, Color32::WHITE);
     if resp.hovered() {
         ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
@@ -1454,19 +1454,11 @@ impl State {
             } else {
                 // the colormap: its gradient, the others in a popup (the qualitative ones left out)
                 let cmap = &mut d.cmap[d.mode as usize];
-                let r = colormap_button(ui, *cmap, ui.available_width());
-                let popup = egui::Popup::menu(&r)
-                    .id(egui::Id::new("colormaps"))
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                popup.show(|ui| {
-                    for (i, c) in colormaps::all().iter().enumerate() {
-                        if !c.qualitative && colormap_button(ui, i, crate::fit::scaled(ui, 220.0)).clicked() {
-                            *cmap = i;
-                            dirty = true;
-                            ui.close();
-                        }
-                    }
-                });
+                let width = ui.available_width();
+                if let Some(k) = colormap_picker::button(ui, "colormaps", *cmap, Offer::Continuous, width) {
+                    *cmap = k;
+                    dirty = true;
+                }
             }
             let r = &mut d.ranges[d.mode as usize];
             ui.horizontal(|ui| {

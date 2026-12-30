@@ -25,6 +25,7 @@ mod chart_axis;
 mod chips;
 mod classes;
 mod climate;
+mod colormap_picker;
 mod composite;
 mod contents;
 mod coord_menu;

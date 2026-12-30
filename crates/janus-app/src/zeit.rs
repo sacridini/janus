@@ -15,6 +15,7 @@ use janus_zeit::{Params, PixelInput, PixelResult, Tool, manifest, run_pixel};
 use serde_json::{Value, json};
 
 use crate::app::State;
+use crate::colormap_picker::{self, Offer};
 use crate::theme;
 
 /// Which series of a layer a fit is of.
@@ -1924,6 +1925,8 @@ pub struct ResultLayer {
     pub th: usize,
     pub data: Vec<f32>,
     pub tex: Option<janus_gpu::GpuTexture>,
+    /// how many colours `tex`'s values were folded into (texture_colours)
+    pub tex_colours: usize,
     pub lo: f32,
     pub hi: f32,
     pub visible: bool,
@@ -1958,13 +1961,55 @@ impl ResultLayer {
         self.unit == "segment"
     }
 
-    /// What its texture holds: the values, or for a map of segments each label's colour (1..=the colormap's
-    /// colours), scattered by a multiplicative hash so that neighbouring segments seldom share one.
+    /// How many colours its texture's values were folded into (0: the texture holds the values): a map of segments',
+    /// and a class map's of more classes than its colormap has colours.
+    fn texture_colours(&self) -> usize {
+        let cm = &janus_gpu::colormaps::all()[self.cmap];
+        let n = cm.keys().count().max(1);
+        if self.is_segments() || (cm.qualitative && self.classes.len() > n) { n } else { 0 }
+    }
+
+    /// The colour of class `k` (from 0): the colormap's own of a qualitative one (again past them), else its colour at
+    /// the class's place among them.
+    pub(crate) fn class_colour(&self, k: usize) -> [u8; 4] {
+        let cm = &janus_gpu::colormaps::all()[self.cmap];
+        if cm.qualitative { cm.color(k) } else { cm.sample((k as f32 + 0.5) / self.classes.len().max(1) as f32) }
+    }
+
+    /// The range that gives a class map's value k the colour of `class_colour(k - 1)`.
+    fn class_range(&self) -> (f32, f32) {
+        let cm = &janus_gpu::colormaps::all()[self.cmap];
+        let n = if cm.qualitative { cm.keys().count() } else { self.classes.len() };
+        (0.5, n as f32 + 0.5)
+    }
+
+    /// Its colormap chosen: a class map's range follows it.
+    pub(crate) fn set_colormap(&mut self, cmap: usize) {
+        self.cmap = cmap;
+        if !self.classes.is_empty() {
+            (self.lo, self.hi) = self.class_range();
+        }
+    }
+
+    /// Its texture made from its values.
+    pub(crate) fn upload(&mut self, gpu: &janus_gpu::Gpu) {
+        self.tex = Some(gpu.create_tile(self.tw as u32, self.th as u32, &self.texture_values()));
+        self.tex_colours = self.texture_colours();
+    }
+
+    /// What its texture holds: the values; for a map of segments each label's colour (1..=the colormap's colours),
+    /// scattered by a multiplicative hash so that neighbouring segments seldom share one; for a class map of more
+    /// classes than colours, each value's colour.
     pub(crate) fn texture_values(&self) -> std::borrow::Cow<'_, [f32]> {
-        if !self.is_segments() {
+        if self.texture_colours() == 0 {
             return std::borrow::Cow::Borrowed(&self.data);
         }
         let k = janus_gpu::colormaps::all()[self.cmap].keys().count().max(1) as u32;
+        if !self.is_segments() {
+            // more classes than the colormap has colours: its colours again
+            let repeated = |v: f32| if v >= 1.0 { ((v.round() as u32 - 1) % k + 1) as f32 } else { v };
+            return std::borrow::Cow::Owned(self.data.iter().map(|&v| repeated(v)).collect());
+        }
         let colour = |v: f32| ((v as u32).wrapping_mul(2_654_435_761) >> 16) % k + 1;
         self.data.iter().map(|&v| if v.is_finite() && v >= 0.0 { colour(v) as f32 } else { f32::NAN }).collect()
     }
@@ -1988,14 +2033,10 @@ impl ResultLayer {
             return;
         }
         if !self.classes.is_empty() {
-            let colormaps = janus_gpu::colormaps::all();
-            if self.classes.len() > colormaps[self.cmap].keys().count()
-                && let Some(paired) = janus_gpu::colormaps::by_name("Paired")
-            {
-                self.cmap = paired;
+            if self.classes.len() > janus_gpu::colormaps::all()[self.cmap].keys().count() {
+                self.cmap = janus_gpu::colormaps::for_classes(self.classes.len());
             }
-            self.lo = 0.5;
-            self.hi = colormaps[self.cmap].keys().count() as f32 + 0.5;
+            (self.lo, self.hi) = self.class_range();
             return;
         }
         let v: Vec<f32> = self.data.iter().copied().filter(|x| x.is_finite()).collect();
@@ -2007,7 +2048,7 @@ impl ResultLayer {
         } else {
             (self.lo, self.hi) = janus_cube::stats::sample_percentiles(&v, 2_000_000, 0.02, 0.98);
             // a diverging colormap across 0: its middle colour at 0
-            let diverging = matches!(janus_gpu::colormaps::all()[self.cmap].name, "RdBu" | "BrBG" | "PiYG");
+            let diverging = janus_gpu::colormaps::all()[self.cmap].kind() == janus_gpu::colormaps::Kind::Diverging;
             if diverging && self.lo < 0.0 && self.hi > 0.0 {
                 let m = self.hi.max(-self.lo);
                 (self.lo, self.hi) = (-m, m);
@@ -2884,6 +2925,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
                     th: 0,
                     data: vec![],
                     tex: None,
+                    tex_colours: 0,
                     lo: 0.0,
                     hi: 1.0,
                     visible: first, // the first output (e.g. the year of detection) shown
@@ -2929,7 +2971,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
                         continue;
                     }
                     if let Some(gpu) = &self.gpu {
-                        layer.tex = Some(gpu.create_tile(layer.tw as u32, layer.th as u32, &layer.texture_values()));
+                        layer.upload(gpu);
                     }
                     self.push_result(layer);
                 }
@@ -2978,6 +3020,13 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
     /// A result is first read reduced (at most 4096 px a side, quick); once shown, its copy at full resolution (up
     /// to the GPU's largest texture) is read in the background, or its pixels would not fall on the series'.
     fn upgrade_results(&mut self, ctx: &egui::Context) {
+        // a colormap chosen (or undone) that folds the values in another way
+        if let Some(gpu) = &self.gpu {
+            for r in self.zeit.results.iter_mut().filter(|r| r.tex.is_some() && r.tex_colours != r.texture_colours()) {
+                r.upload(gpu);
+                self.map.dirty = true;
+            }
+        }
         let max = self.render_state.device.limits().max_texture_dimension_2d as usize;
         for r in self.zeit.results.iter_mut() {
             if r.visible && !r.upgrading && (r.tw < r.w || r.th < r.h) && r.w.max(r.h) <= max && !r.data.is_empty() {
@@ -2996,7 +3045,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
             if let Some(r) = self.zeit.results.iter_mut().find(|r| r.path == path) {
                 (r.data, r.tw, r.th) = (data, tw, th);
                 if let Some(gpu) = &self.gpu {
-                    r.tex = Some(gpu.create_tile(tw as u32, th as u32, &r.texture_values()));
+                    r.upload(gpu);
                 }
                 self.map.dirty = true;
             }
@@ -3220,15 +3269,11 @@ pub(crate) fn result_details_ui(ui: &mut Ui, r: &mut ResultLayer, dirty: &mut bo
     if r.is_segments() {
         ui.weak("Each segment a colour (hover: its number)");
     } else if r.classes.is_empty() {
-        let maps = janus_gpu::colormaps::all();
-        ComboBox::from_id_salt("rcmap").selected_text(maps[r.cmap].name).show_ui(ui, |ui| {
-            for (k, m) in maps.iter().enumerate() {
-                if ui.selectable_label(k == r.cmap, m.name).clicked() {
-                    r.cmap = k;
-                    *dirty = true;
-                }
-            }
-        });
+        let width = crate::fit::scaled(ui, 180.0);
+        if let Some(k) = colormap_picker::button(ui, ("result colormap", r.id), r.cmap, Offer::Values, width) {
+            r.set_colormap(k);
+            *dirty = true;
+        }
         ui.horizontal(|ui| {
             let speed = ((r.hi - r.lo) / 300.0).max(1e-6);
             *dirty |= ui.add(egui::DragValue::new(&mut r.lo).speed(speed).max_decimals(4)).changed();
@@ -3241,11 +3286,16 @@ pub(crate) fn result_details_ui(ui: &mut Ui, r: &mut ResultLayer, dirty: &mut bo
     } else {
         // a class map's legend, its names edited in place (Pixel values, Statistics, the areas and the project
         // take them)
-        let cm = &janus_gpu::colormaps::all()[r.cmap];
+        let size = crate::fit::scaled(ui, 180.0);
+        if let Some(k) = colormap_picker::button(ui, ("result palette", r.id), r.cmap, Offer::Classes, size) {
+            r.set_colormap(k);
+            *dirty = true;
+        }
+        let colours: Vec<[u8; 4]> = (0..r.classes.len()).map(|k| r.class_colour(k)).collect();
         let width = crate::fit::scaled(ui, 140.0);
         for (k, c) in r.classes.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                let [cr, cg, cb, _] = cm.sample((k as f32 + 0.5) / cm.keys().count() as f32);
+                let [cr, cg, cb, _] = colours[k];
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(cr, cg, cb));
                 ui.weak(format!("{}", k + 1));
@@ -3409,9 +3459,7 @@ impl State {
                 .collect();
             let name =
                 format!("{}: typical series", r.classes.get(k - 1).cloned().unwrap_or_else(|| format!("class {k}")));
-            let cm = &janus_gpu::colormaps::all()[r.cmap];
-            let n = cm.keys().count().max(1);
-            let [cr, cg, cb, _] = cm.sample(((k - 1) % n) as f32 / (n - 1).max(1) as f32);
+            let [cr, cg, cb, _] = r.class_colour(k - 1);
             plot.line(
                 Line::new(&name, PlotPoints::from(pts.clone()))
                     .color(Color32::from_rgba_unmultiplied(13, 13, 20, 230))
@@ -3603,6 +3651,7 @@ impl ResultLayer {
             th,
             data,
             tex: None,
+            tex_colours: 0,
             lo: 0.0,
             hi: 1.0,
             visible: false,
@@ -3614,6 +3663,38 @@ impl ResultLayer {
             eof: None,
             range: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod class_colour_tests {
+    use super::*;
+
+    #[test]
+    fn class_maps_take_a_palette_of_enough_colours() {
+        let classes = |n: usize| {
+            let mut r = ResultLayer::for_test((1..=n).map(|k| k as f32).collect(), n, 1, "class".into());
+            r.classes = (1..=n).map(|k| k.to_string()).collect();
+            r.cmap = janus_gpu::colormaps::by_name("Paired").unwrap();
+            r.auto_range();
+            r
+        };
+        for (n, name) in [(12, "Paired"), (13, "Tab20"), (21, "Glasbey 32"), (40, "Glasbey 32")] {
+            let r = classes(n);
+            let k = janus_gpu::colormaps::all()[r.cmap].keys().count();
+            assert_eq!((janus_gpu::colormaps::all()[r.cmap].name, r.lo, r.hi), (name, 0.5, k as f32 + 0.5));
+        }
+        // fewer colours chosen than classes: the colours again, on the map as in the legend
+        let mut r = classes(10);
+        let okabe = janus_gpu::colormaps::by_name("Okabe-Ito").unwrap();
+        r.set_colormap(okabe);
+        assert_eq!((r.hi, r.texture_values()[8], r.texture_values()[9]), (8.5, 1.0, 2.0));
+        assert_eq!(r.class_colour(8), r.class_colour(0));
+        // a continuous one: the classes spread over it
+        let viridis = janus_gpu::colormaps::VIRIDIS;
+        r.set_colormap(viridis);
+        assert_eq!((r.lo, r.hi, r.texture_values()[9]), (0.5, 10.5, 10.0));
+        assert_eq!(r.class_colour(9), janus_gpu::colormaps::all()[viridis].sample(0.95));
     }
 }
 

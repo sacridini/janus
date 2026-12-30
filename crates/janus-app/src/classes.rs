@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 use egui::{Color32, Ui};
 use janus_cube::CubeInfo;
-use janus_gpu::{CLASS_LUT_SIZE, Gpu, GpuTexture};
+use janus_gpu::{CLASS_LUT_SIZE, Gpu, GpuTexture, colormaps};
 
+use crate::colormap_picker::{self, Offer};
 use crate::session::Session;
 
 /// More distinct values than this: continuous data.
@@ -136,6 +137,22 @@ impl LayerClasses {
         }
         if !self.list.is_empty() {
             self.state = ClassState::On;
+        }
+        self.lut_dirty = true;
+    }
+
+    /// The qualitative colormap whose colours the classes have, in their order (none: no name shown).
+    fn palette(&self) -> Option<usize> {
+        let of = |cm: &colormaps::Colormap| self.list.iter().enumerate().all(|(k, c)| cm.color(k)[..3] == c.color);
+        colormaps::all().iter().position(|cm| cm.kind() == colormaps::Kind::Qualitative && of(cm))
+    }
+
+    /// Every class its colour of the qualitative colormap `cmap`, in their order (again past them).
+    pub fn recolour(&mut self, cmap: usize) {
+        let cm = &colormaps::all()[cmap];
+        for (k, c) in self.list.iter_mut().enumerate() {
+            let [r, g, b, _] = cm.color(k);
+            c.color = [r, g, b];
         }
         self.lut_dirty = true;
     }
@@ -342,6 +359,18 @@ impl LayerClasses {
         let total: usize = self.list.iter().map(|c| c.count).sum();
         ui.separator();
         ui.label("Classes");
+        ui.horizontal(|ui| {
+            ui.label("Palette");
+            let width = crate::fit::scaled(ui, 180.0);
+            // the one they have now, if they all have one's colours
+            let now = self.palette();
+            if let Some(k) = colormap_picker::button(ui, "class palette", now, Offer::Palettes, width) {
+                self.recolour(k);
+            }
+        });
+        // the names take what the other columns leave (a text field in a grid is else as narrow as its column's title)
+        let scaled = |v| crate::fit::scaled(ui, v);
+        let name = (ui.available_width() - scaled(185.0)).clamp(scaled(80.0), scaled(220.0));
         egui::ScrollArea::vertical().max_height(320.0).id_salt("classes").show(ui, |ui| {
             egui::Grid::new("classes grid").striped(true).num_columns(4).show(ui, |ui| {
                 ui.weak("");
@@ -359,7 +388,7 @@ impl LayerClasses {
                         }
                     });
                     ui.label(c.value.to_string());
-                    ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(crate::fit::scaled(ui, 140.0)));
+                    ui.add_sized([name, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut c.name));
                     ui.weak(format!("{:.1}%", if total > 0 { 100.0 * c.count as f64 / total as f64 } else { 0.0 }));
                     ui.end_row();
                 }
@@ -426,6 +455,24 @@ impl LayerClasses {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_palette_recolours_every_class() {
+        let mut c = LayerClasses {
+            list: (0..9)
+                .map(|k| ClassEntry { value: k, name: format!("{k}"), color: [1, 2, 3], visible: true, count: 1 })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(c.palette(), None);
+        let okabe = colormaps::by_name("Okabe-Ito").unwrap();
+        c.recolour(okabe);
+        assert_eq!(c.list[0].color, [0xe6, 0x9f, 0]);
+        // the ninth class: the first colour again
+        assert_eq!(c.list[8].color, c.list[0].color);
+        assert_eq!(c.palette(), Some(okabe));
+        assert!(c.lut_dirty);
+    }
 
     /// A style given to a layer just opened (a date split out of its series): its classes, once found, take its
     /// names, colours and visibility; the values it does not have, the file's.

@@ -19,6 +19,7 @@ use janus_gpu::colormaps;
 use serde::{Deserialize, Serialize};
 
 use crate::app::State;
+use crate::colormap_picker::{self, Offer};
 
 /// Classes of a graduated style, at least and at most.
 pub const MIN_CLASSES: usize = 2;
@@ -64,6 +65,8 @@ pub struct StyleSpec {
     pub classes: usize,
     /// quantiles, else equal intervals
     pub quantile: bool,
+    /// a categorized style's qualitative colormap, by name (none: Glasbey 32, the classes' colours by default)
+    pub palette: String,
     /// the colours set by hand, by class: "v:" and the value, "o" (Other), "n" (no value), "c:" and a graduated class
     pub colors: Vec<(String, [u8; 3])>,
     /// whether the polygons are filled (with the colour of the layer or of each feature)
@@ -83,6 +86,7 @@ impl Default for StyleSpec {
             colormap: colormaps::all()[colormaps::VIRIDIS].name.to_string(),
             classes: 5,
             quantile: true,
+            palette: String::new(),
             colors: Vec::new(),
             fill: false,
             fill_opacity: DEFAULT_FILL_OPACITY,
@@ -121,6 +125,13 @@ impl StyleSpec {
         }
     }
 
+    /// A categorized style's classes all recoloured with the qualitative colormap `cmap`.
+    pub fn set_palette(&mut self, cmap: usize) {
+        let name = colormaps::all()[cmap].name;
+        self.palette = if name == "Glasbey 32" { String::new() } else { name.to_string() };
+        self.colors.clear();
+    }
+
     /// Whether `other` has other classes or other colours than the ones set by hand here (those are then dropped).
     pub fn classes_differ(&self, other: &StyleSpec) -> bool {
         self.mode != other.mode
@@ -151,6 +162,9 @@ impl StyleSpec {
             self.classes,
             if self.quantile { "quantile" } else { "equal" }
         );
+        if !self.palette.is_empty() {
+            out += &format!(";vpalette={}", esc(&self.palette));
+        }
         if !self.colors.is_empty() {
             let list: Vec<String> = self
                 .colors
@@ -192,6 +206,7 @@ impl StyleSpec {
             colormap: get("vcmap").map(|c| unesc(&c)).unwrap_or(d.colormap),
             classes: get("vclasses").and_then(|c| c.parse().ok()).unwrap_or(d.classes).clamp(MIN_CLASSES, MAX_CLASSES),
             quantile: get("vmethod").as_deref() != Some("equal"),
+            palette: get("vpalette").map(|p| unesc(&p)).unwrap_or_default(),
             colors,
             fill: d.fill,
             fill_opacity: d.fill_opacity,
@@ -222,18 +237,29 @@ pub fn colormap_of(spec: &StyleSpec) -> usize {
     colormaps::by_name(&spec.colormap).filter(|&i| !colormaps::all()[i].qualitative).unwrap_or(colormaps::VIRIDIS)
 }
 
+/// The qualitative colormap of a categorized style (none, or none by that name: Glasbey 32).
+pub fn palette_of(spec: &StyleSpec) -> usize {
+    colormaps::by_name(&spec.palette)
+        .filter(|&i| colormaps::all()[i].qualitative)
+        .unwrap_or_else(|| colormaps::for_classes(usize::MAX))
+}
+
 /// Each class' colour: the one set by hand, else a categorical colour (by order), or a colormap's (by order along
 /// it); grey for no value. Every distinct value has a colour (they repeat past the palette).
 pub fn class_colors(spec: &StyleSpec, classes: &Classes) -> Vec<[u8; 3]> {
     let ranges = classes.keys.iter().filter(|k| matches!(k, Key::Range { .. })).count();
     let cm = &colormaps::all()[colormap_of(spec)];
+    let palette = &colormaps::all()[palette_of(spec)];
     classes
         .keys
         .iter()
         .enumerate()
         .map(|(k, key)| {
             spec.color_of(&color_key(key, k)).unwrap_or_else(|| match key {
-                Key::Value(_) => crate::ml::class_color(k),
+                Key::Value(_) => {
+                    let [r, g, b, _] = palette.color(k);
+                    [r, g, b]
+                }
                 Key::Range { .. } => {
                     let t = if ranges <= 1 { 0.5 } else { k as f32 / (ranges - 1) as f32 };
                     let c = cm.sample(t);
@@ -262,7 +288,7 @@ struct ClassKey {
 }
 
 /// What decides the colours: the colormap, the colours set by hand, the alpha.
-type LookKey = (String, Vec<(String, [u8; 3])>, u8);
+type LookKey = (String, String, Vec<(String, [u8; 3])>, u8);
 
 struct Computed {
     key: ClassKey,
@@ -447,7 +473,7 @@ impl StyleState {
             self.classes = Some(Computed { key, classes: classify(&self.spec, &values), look: None });
             changed = true;
         }
-        let look: LookKey = (self.spec.colormap.clone(), self.spec.colors.clone(), alpha);
+        let look: LookKey = (self.spec.colormap.clone(), self.spec.palette.clone(), self.spec.colors.clone(), alpha);
         if let Some(c) = self.classes.as_mut()
             && c.look.as_ref() != Some(&look)
         {
@@ -586,21 +612,15 @@ impl State {
                         });
                 });
                 if spec.mode == Mode::Graduated {
-                    let mut cm = colormap_of(&spec);
-                    let r = crate::panels::colormap_button(ui, cm, ui.available_width());
-                    egui::Popup::menu(&r)
-                        .id(egui::Id::new("vector style colormaps"))
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| {
-                            for (i, c) in colormaps::all().iter().enumerate() {
-                                if !c.qualitative
-                                    && crate::panels::colormap_button(ui, i, crate::fit::scaled(ui, 220.0)).clicked()
-                                {
-                                    cm = i;
-                                    ui.close();
-                                }
-                            }
-                        });
+                    let width = ui.available_width();
+                    let cm = colormap_picker::button(
+                        ui,
+                        "vector style colormaps",
+                        colormap_of(&spec),
+                        Offer::Continuous,
+                        width,
+                    )
+                    .unwrap_or_else(|| colormap_of(&spec));
                     spec.colormap = colormaps::all()[cm].name.to_string();
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Classes");
@@ -643,6 +663,18 @@ impl State {
                         ui.colored_label(crate::theme::warning(), "No value of this column is a number.");
                     }
                     let max_w = (ui.available_width() - crate::fit::scaled(ui, 90.0)).max(crate::fit::scaled(ui, 80.0));
+                    if spec.mode == Mode::Categorized {
+                        let width = crate::fit::scaled(ui, 180.0);
+                        let now = palette_of(&spec);
+                        ui.horizontal(|ui| {
+                            ui.label("Palette");
+                            if let Some(k) =
+                                colormap_picker::button(ui, "vector style palette", now, Offer::Palettes, width)
+                            {
+                                spec.set_palette(k);
+                            }
+                        });
+                    }
                     egui::Grid::new("vector style classes").num_columns(3).spacing([8.0, 3.0]).striped(true).show(
                         ui,
                         |ui| {
@@ -701,6 +733,24 @@ mod tests {
 
     fn cat(field: &str) -> StyleSpec {
         StyleSpec { mode: Mode::Categorized, field: field.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_palette_recolours_a_categorized_style() {
+        let mut spec = StyleSpec { mode: Mode::Categorized, field: "use".into(), ..Default::default() };
+        let c = classify(&spec, &text(&["a", "b", "c"]));
+        assert_eq!(class_colors(&spec, &c)[1], crate::ml::class_color(1));
+        spec.set_color("v:a", [9, 9, 9]);
+        let dark = colormaps::by_name("Dark2").unwrap();
+        spec.set_palette(dark);
+        let [r, g, b, _] = colormaps::all()[dark].color(0);
+        assert_eq!(class_colors(&spec, &c)[0], [r, g, b]);
+        // kept in a style's text, and back to the default
+        let t = spec.to_text();
+        let get = |k: &str| t.split(';').filter_map(|p| p.split_once('=')).find(|f| f.0 == k).map(|f| f.1.to_string());
+        assert_eq!(StyleSpec::from_fields(&get), spec);
+        spec.set_palette(colormaps::by_name("Glasbey 32").unwrap());
+        assert!(spec.palette.is_empty() && !spec.to_text().contains("vpalette"));
     }
 
     #[test]
@@ -796,6 +846,7 @@ mod tests {
             colormap: "Plasma".into(),
             classes: 7,
             quantile: false,
+            palette: String::new(),
             colors: Vec::new(),
             fill: true,
             fill_opacity: 0.65,

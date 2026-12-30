@@ -917,13 +917,12 @@ impl State {
                 State::shadowed(&painter, Pos2::new(at.min.x + 10.0, top - 4.0), Align2::LEFT_BOTTOM, &r.name);
             } else {
                 // a map of classes (an agreement, a classification): its classes in their colours, as exported
-                let keys: Vec<[u8; 4]> = janus_gpu::colormaps::all()[r.cmap].keys().collect();
                 let items: Vec<(Color32, &str)> = r
                     .classes
                     .iter()
                     .enumerate()
                     .map(|(k, c)| {
-                        let v = keys.get(k % keys.len().max(1)).copied().unwrap_or([128, 128, 128, 255]);
+                        let v = r.class_colour(k);
                         (Color32::from_rgb(v[0], v[1], v[2]), c.as_str())
                     })
                     .collect();

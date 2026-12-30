@@ -1845,16 +1845,12 @@ impl State {
         }
         if matches!(e.view, View::Similarity | View::Change) || (e.view == View::Direction && e.dir_mode == 1) {
             let v = e.view as usize;
-            egui::ComboBox::from_id_salt("emb cmap")
-                .width(ui.available_width())
-                .selected_text(janus_gpu::colormaps::all()[e.cmap[v]].name)
-                .show_ui(ui, |ui| {
-                    for (k, c) in janus_gpu::colormaps::all().iter().enumerate() {
-                        if ui.selectable_value(&mut e.cmap[v], k, c.name).changed() {
-                            dirty = true;
-                        }
-                    }
-                });
+            let width = ui.available_width();
+            let offer = crate::colormap_picker::Offer::Values;
+            if let Some(k) = crate::colormap_picker::button(ui, "emb cmap", e.cmap[v], offer, width) {
+                e.cmap[v] = k;
+                dirty = true;
+            }
             ui.horizontal(|ui| {
                 let r = &mut e.range[v];
                 let (mut lo, mut hi) = (r.lo, r.hi);

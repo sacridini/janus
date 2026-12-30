@@ -303,7 +303,7 @@ impl State {
             (r.data, r.tw, r.th, r.name, r.unit) = (u.data, u.w, u.h, name, unit);
             r.auto_range();
             if let Some(gpu) = &self.gpu {
-                r.tex = Some(gpu.create_tile(r.tw as u32, r.th as u32, &r.texture_values()));
+                r.upload(gpu);
             }
             self.map.dirty = true;
             return;
@@ -320,7 +320,7 @@ impl State {
         r.run = "calculator live".into();
         r.auto_range();
         if let Some(gpu) = &self.gpu {
-            r.tex = Some(gpu.create_tile(r.tw as u32, r.th as u32, &r.texture_values()));
+            r.upload(gpu);
         }
         self.push_result(r);
         self.calc.live.layer = Some(self.zeit.next_result);

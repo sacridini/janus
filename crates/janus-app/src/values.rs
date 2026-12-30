@@ -335,6 +335,11 @@ impl State {
         match src {
             Src::Result(k) => {
                 let r = &self.zeit.results[k];
+                if !r.classes.is_empty() && !r.is_segments() {
+                    let k = (v.round() as usize).checked_sub(1)?;
+                    let [cr, cg, cb, _] = r.class_colour(k);
+                    return Some(Color32::from_rgb(cr, cg, cb));
+                }
                 (!r.is_segments()).then(|| sample(r.cmap, f64::from(r.lo), f64::from(r.hi)))
             }
             Src::Layer(i) => {

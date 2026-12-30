@@ -39,11 +39,44 @@ FONTS = [
      "OFL-1.1", ROOT / "crates" / "janus-app" / "assets" / "Inter-OFL.txt"),
 ]
 
-# data compiled into the program: name, authors, home, license, its copyright line (under the MIT's text)
+LICENSES = ROOT / "tools" / "licenses"
+APACHE = LICENSES / "Apache-2.0.txt"
+MATPLOTLIB = LICENSES / "matplotlib.txt"
+
+# data compiled into the program: name, authors, home, license, its text: the MIT's under a copyright line, or the
+# parts of another's (texts and files)
 DATA = [
     ("Awesome Spectral Indices (the raster calculator's catalogue of indices: formulas, bands, constants)",
      "David Montero Loaiza and contributors", "https://github.com/awesome-spectral-indices/awesome-spectral-indices",
      "MIT", "Copyright (c) 2021 David Montero Loaiza"),
+    # the colormaps (crates/janus-gpu/src/colormaps_data.rs, tools/make_colormaps.py)
+    ("cmocean (the colormaps Thermal, Haline, Algae, Ice, Matter, Rain, Balance and Phase)", "Kristen M. Thyng",
+     "https://github.com/matplotlib/cmocean", "MIT", "Copyright (c) 2015 Kristen M. Thyng"),
+    ("Scientific colour maps, from cmcrameri (the colormaps Batlow, Lajolla, Bamako, Davos, Oleron, Vik, Roma, Cork "
+     "and RomaO)", "Fabio Crameri", "https://www.fabiocrameri.ch/colourmaps", "MIT",
+     "Copyright (c) 2020 Fabio Crameri"),
+    ("ColorBrewer (the colormaps Blues to RdPu, RdBu, BrBG, PiYG, Spectral, RdYlGn, RdYlBu, PuOr, PRGn and the "
+     "qualitative ones of its names)", "Cynthia Brewer, Mark Harrower and The Pennsylvania State University",
+     "https://colorbrewer2.org", "Apache-2.0",
+     ["This product includes color specifications and designs developed by Cynthia Brewer\n"
+      "(http://colorbrewer.org/).\n\n"
+      "Copyright (c) 2002 Cynthia Brewer, Mark Harrower, and The Pennsylvania State University.", APACHE]),
+    ("Turbo (the colormap)", "Google LLC (design: Anton Mikhailov)",
+     "https://gist.github.com/mikhailov-work/ee72ba4191942acecc03fe6da94fc73f", "Apache-2.0",
+     ["Copyright 2019 Google LLC.", APACHE]),
+    ("magma and inferno (the colormaps; Viridis and Plasma too)",
+     "Nathaniel J. Smith, Stefan van der Walt and Eric Firing", "https://github.com/BIDS/colormap", "CC0-1.0",
+     ["Released under the CC0 license / public domain dedication:\n"
+      "http://creativecommons.org/publicdomain/zero/1.0/"]),
+    ("matplotlib (the colormaps Cividis, Tab10, Tab20, Terrain and Coolwarm: Cividis of Nunez, Anderton and Renslow, "
+     "Coolwarm of Kenneth Moreland)", "the Matplotlib Development Team", "https://matplotlib.org",
+     "Matplotlib license", [MATPLOTLIB]),
+]
+
+# colours given in their authors' publications, with no license to carry: credited
+CREDITS = [
+    "The colormap Okabe-Ito: Okabe, M. and Ito, K. (2008), Color Universal Design, https://jfly.uni-koeln.de/color/",
+    "The colormaps Tol bright and Tol muted: Paul Tol, https://sronpersonalpages.nl/~pault/",
 ]
 
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
@@ -199,7 +232,13 @@ def write(path, version, shipped, conda_prefix):
     lines += ["DATA IN THE PROGRAM", ""]
     for name, by, url, lic, text in DATA:
         lines.append(f"  {name}, by {by}: {lic} ({url})")
-        add(f"{text}\n\n{MIT}", f"data {name.split(' (')[0]}")
+        work = f"data {name.split(' (')[0]}"
+        if isinstance(text, str):
+            add(f"{text}\n\n{MIT}", work)
+        else:
+            for part in text:
+                add(read(part) if isinstance(part, Path) else part, work)
+    lines += [f"  {credit}" for credit in CREDITS]
     lines.append("")
 
     cs = crates()

@@ -663,15 +663,7 @@ impl State {
                 let mut l =
                     Legend { caption: top.name.clone(), cmap: None, lo: top.lo, hi: top.hi, classes: Vec::new() };
                 if !top.classes.is_empty() {
-                    let keys: Vec<[u8; 4]> = janus_gpu::colormaps::all()[top.cmap].keys().collect();
-                    l.classes = top
-                        .classes
-                        .iter()
-                        .enumerate()
-                        .map(|(k, c)| {
-                            (keys.get(k % keys.len().max(1)).copied().unwrap_or([128, 128, 128, 255]), c.clone())
-                        })
-                        .collect();
+                    l.classes = top.classes.iter().enumerate().map(|(k, c)| (top.class_colour(k), c.clone())).collect();
                 } else {
                     l.cmap = Some(top.cmap);
                 }

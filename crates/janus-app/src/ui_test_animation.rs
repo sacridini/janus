@@ -462,6 +462,7 @@ impl State {
                                 th: 0,
                                 data: Vec::new(),
                                 tex: None,
+                                tex_colours: 0,
                                 lo: 0.0,
                                 hi: 1.0,
                                 visible: false, // not drawn (no texture)

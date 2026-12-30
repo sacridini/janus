@@ -290,43 +290,8 @@ fn counts_of(sites: &[Site], classes: &[String]) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// Colours for classes, each as unlike those before it as can be: Tableau 10's (without its grey), then each the
-/// farthest in CIELAB from all before it (Glasbey et al. 2007's greedy choice, of lightness 30-88 and chroma over 25,
-/// on a grid of 8 levels a channel).
-const CLASS_PALETTE: [[u8; 3]; 32] = [
-    [31, 119, 180],
-    [255, 127, 14],
-    [44, 160, 44],
-    [214, 39, 40],
-    [148, 103, 189],
-    [140, 86, 75],
-    [227, 119, 194],
-    [188, 189, 34],
-    [23, 190, 207],
-    [0, 0, 248],
-    [248, 24, 248],
-    [0, 248, 0],
-    [24, 88, 56],
-    [216, 224, 176],
-    [0, 248, 192],
-    [0, 80, 232],
-    [248, 0, 120],
-    [208, 200, 248],
-    [104, 96, 0],
-    [248, 168, 120],
-    [136, 8, 168],
-    [144, 16, 80],
-    [168, 240, 32],
-    [152, 72, 0],
-    [248, 120, 136],
-    [32, 248, 120],
-    [224, 0, 168],
-    [96, 176, 128],
-    [176, 232, 128],
-    [88, 64, 104],
-    [192, 136, 0],
-    [32, 120, 232],
-];
+/// The classes' colours by default: Glasbey 32's (janus-gpu's colormaps.rs).
+use janus_gpu::colormaps::GLASBEY as CLASS_PALETTE;
 
 /// Class k's colour by default, as the class map shows it: distinct from those of the classes before it.
 pub fn class_color(k: usize) -> [u8; 3] {
