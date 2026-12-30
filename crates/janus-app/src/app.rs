@@ -437,9 +437,6 @@ impl Options {
 /// The exit code of a tour or a test run in the window (main returns it once the window closed).
 pub static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-/// Set in `on_exit` when background jobs or GDAL/libcurl reads are still in flight after cooperative shutdown.
-pub static FAST_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// Times since the process started (ms), as the C++'s --measure-startup prints them.
 #[derive(Default)]
 pub struct Startup {
@@ -3004,9 +3001,8 @@ impl State {
         }
     }
 
-    /// Cancels background tasks, searches, exports and cache reads, waits briefly for them to stop, and returns
-    /// whether any work is still in flight (requiring a fast process exit to avoid DllMain deadlocks).
-    pub(crate) fn shutdown_jobs(&mut self) -> bool {
+    /// Cancels background tasks, searches, exports and cache reads, and waits briefly for them to stop.
+    pub(crate) fn shutdown_jobs(&mut self) {
         janus_cache::begin_shutdown();
         for j in &self.zeit.jobs {
             j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3036,12 +3032,6 @@ impl State {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         }
-        let pending_pools = self
-            .session
-            .iter()
-            .chain(self.layers.iter().filter_map(|l| l.session.as_ref()))
-            .any(|s| s.s.fg().pending() > 0 || s.s.bg().pending() > 0);
-        any_running() || self.stac.is_searching() || pending_pools
     }
 }
 
@@ -3545,9 +3535,8 @@ impl eframe::App for JanusApp {
     }
 
     fn on_exit(&mut self) {
-        if self.state.shutdown_jobs() {
-            FAST_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        // (what is still under way after it ends with the process: main's fast_exit)
+        self.state.shutdown_jobs();
     }
 }
 

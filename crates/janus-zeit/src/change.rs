@@ -177,13 +177,13 @@ pub fn cva_threshold(x: &[Vec<f64>], y: &[Vec<f64>], p: &Params, stride: usize) 
     let count = x.first().map_or(0, Vec::len);
     let valid: Vec<usize> = (0..count).filter(|&i| x.iter().chain(y).all(|b| b[i].is_finite())).collect();
     let m = valid.len();
+    if m < 20 {
+        return Err(format!("ValueError: CVA: {m} of the pixels sampled are clear at both dates: choose two others"));
+    }
     let pick = |a: &[Vec<f64>]| -> Vec<f64> { a.iter().flat_map(|b| valid.iter().map(|&i| b[i])).collect() };
     let (x1, x2) = (pick(x), pick(y));
     let use_bands: Vec<usize> = (0..nb).collect();
-    let (rho, scales) = cva::cva_sample(&x1, &x2, nb, m.max(1), 1, &use_bands, p.str("scale") == "std", 1, &[]);
-    if rho.len() < 20 {
-        return Err(format!("ValueError: CVA: only {} valid pixels in the sample", rho.len()));
-    }
+    let (rho, scales) = cva::cva_sample(&x1, &x2, nb, m, 1, &use_bands, p.str("scale") == "std", 1, &[]);
     let (value, mut info) = match p.str("threshold") {
         "em" => {
             let (t, fit) =

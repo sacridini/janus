@@ -529,7 +529,7 @@ fn main() -> eframe::Result<()> {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if cli_command::is_command(&all) {
         attach_console();
-        std::process::exit(cli::main(&all));
+        fast_exit(cli::main(&all));
     }
     // `janus mcp [--threads N]`: the MCP server on the standard input and output (mcp.rs)
     if std::env::args().nth(1).as_deref() == Some("mcp") {
@@ -543,7 +543,7 @@ fn main() -> eframe::Result<()> {
                 n => n,
             });
         crash::set_threads(threads);
-        std::process::exit(mcp::serve(threads));
+        fast_exit(mcp::serve(threads));
     }
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -837,28 +837,22 @@ fn main() -> eframe::Result<()> {
     crash::clean_exit();
     run?;
     let rc = app::EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed);
-    if app::FAST_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-        let _ = std::io::stderr().flush();
-        fast_exit(rc);
-    }
-    if rc != 0 {
-        std::process::exit(rc);
-    }
-    Ok(())
+    fast_exit(rc)
 }
 
-/// Terminates the process immediately after session save and `crash::clean_exit()`.
+/// Ends the process at once, when all is saved and closed. The usual exit hung now and then on Windows: it stops
+/// every other thread first and then has GDAL free its pool of writers, which waits for those threads forever.
 fn fast_exit(code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
     #[cfg(windows)]
     {
         unsafe extern "system" {
             fn GetCurrentProcess() -> isize;
             fn TerminateProcess(process: isize, exit_code: u32) -> i32;
         }
-        // SAFETY: terminating our own process avoids DllMain deadlocks with GDAL/libcurl worker threads still in
-        // flight after session save and `crash::clean_exit()` have completed.
+        // SAFETY: our own process; no DllMain runs, and none is needed
         unsafe {
             let _ = TerminateProcess(GetCurrentProcess(), code as u32);
         }
@@ -869,8 +863,7 @@ fn fast_exit(code: i32) -> ! {
         unsafe extern "C" {
             fn _exit(status: std::ffi::c_int) -> !;
         }
-        // SAFETY: `_exit` exits immediately without running atexit handlers that could deadlock on in-flight
-        // GDAL/libcurl threads after session save and `crash::clean_exit()`.
+        // SAFETY: no exit handler runs (they could wait for GDAL's and libcurl's threads), and none is needed
         unsafe { _exit(code) }
     }
     #[cfg(not(any(windows, unix)))]

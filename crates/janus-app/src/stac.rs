@@ -215,11 +215,6 @@ impl StacUi {
             s.cancel.store(true, Ordering::Relaxed);
         }
     }
-
-    /// True while a STAC catalog search thread is still active.
-    pub(crate) fn is_searching(&self) -> bool {
-        self.searching.is_some()
-    }
 }
 
 impl StacUi {
