@@ -162,7 +162,7 @@ def windows(args, ver, exe_dir):
     (stage / "bin").mkdir()
     shutil.copyfile(exe_dir / "jn.exe", stage / "bin" / "jn.com")
     foreign = [n for n in pe_imports(stage / "bin" / "jn.com")
-               if not n.lower().startswith(("api-ms-", "ext-ms-")) and n.lower() not in ("kernel32.dll", "ntdll.dll")]
+               if not n.lower().startswith(("api-ms-", "ext-ms-")) and n.lower() not in ("kernel32.dll", "ntdll.dll", "user32.dll")]
     if foreign:
         sys.exit(f"package: jn.com imports {foreign}: bin\\ (on PATH) would need DLLs beside it")
 

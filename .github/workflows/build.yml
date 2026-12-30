@@ -195,6 +195,59 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # the QGIS plugin in each version of QGIS it is for (qgis/README.md), with the Janus of the tar.xz: every tool, its
+  # results those of Janus alone and the data's known answers; what needs the internet is left out
+  qgis-test:
+    needs: build
+    # (without a Mac's build too: only Linux's package is used)
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        qgis: ["3.34-noble", "3.40-noble", "3.44-noble", "4.4-resolute"]
+    container: qgis/qgis:${{ matrix.qgis }}
+    name: QGIS ${{ matrix.qgis }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: janus-Linux
+          path: dist
+      - name: Janus
+        shell: bash
+        run: |
+          command -v xz || (apt-get update -qq && apt-get install -y -qq xz-utils)
+          mkdir -p /opt/janus && tar -xJf dist/janus-*-linux-x86_64.tar.xz -C /opt/janus --strip-components=1
+          /opt/janus/janus --version
+      # put into a profile by Janus itself, switched on and listed by QGIS's own command line
+      - name: Installed by Janus, listed by qgis_process
+        shell: bash
+        run: |
+          export JANUS_QGIS_PROFILES=/tmp/q XDG_RUNTIME_DIR=/tmp QT_QPA_PLATFORM=offscreen
+          v=$(echo "${{ matrix.qgis }}" | cut -c1); mkdir -p "/tmp/q/QGIS$v/profiles/default"
+          /opt/janus/janus qgis install
+          export QGIS_CUSTOM_CONFIG_PATH="/tmp/q/QGIS$v"
+          qgis_process plugins enable janus_qgis
+          qgis_process list > /tmp/list.txt
+          grep -c "janus:" /tmp/list.txt
+          grep -q "janus:landtrendr" /tmp/list.txt && grep -q "janus:calculate" /tmp/list.txt
+      - name: Tests
+        shell: bash
+        env:
+          JANUS_EXE: /opt/janus/janus
+          JANUS_TEST_THREADS: "4"
+          JANUS_TEST_LIMIT: "900"
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          rc=0
+          python3 qgis/tests/run.py || rc=1
+          python3 qgis/tests/answers.py || rc=1
+          python3 qgis/tests/answers_operations.py TestPreparation TestCalculator TestTables TestLoaded TestClassifier \
+            TestAlerts TestChains TestTuning || rc=1
+          exit $rc
+
   # published with whatever was built: macOS' runners sometimes never come (the job cancelled after waiting), and
   # Windows and Linux are not held back by it; re-running the failed job later runs this again and adds its .dmg
   release:
