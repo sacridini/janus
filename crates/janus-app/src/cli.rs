@@ -1,15 +1,18 @@
-//! `janus tools` and `janus run <job.json>`: Zeit's tools and Janus's own operations without a window, for another
-//! program (a QGIS plugin, a script). `tools --json` is the catalogue, one JSON object; `run` takes a job (the
+//! `janus tools`, `janus run <job.json>` and `janus open <request.json>`: Zeit's tools and Janus's own operations
+//! without a window, for another program (a QGIS plugin, a script). `tools --json` is the catalogue, one JSON object;
+//! `run` takes a job (the
 //! arguments of the MCP server's `run_tool`, mcp.rs, which runs it, or an operation's parameters, operations.rs) and
 //! tells how it goes as JSON lines: start, progress, an output each, an operation's answer, then done, or error (and
-//! the exit code 1). `janus qgis` puts the QGIS plugin into the user's profiles, takes it out or checks it
-//! (qgis_plugin.rs), in plain sentences.
+//! the exit code 1). `janus open` shows a request's files in the window of Janus already open, else in a new one
+//! (inbox.rs), and ends with done, saying which, or error. `janus qgis` puts the QGIS plugin into the user's profiles,
+//! takes it out or checks it (qgis_plugin.rs), in plain sentences.
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use janus_zeit::{CATEGORIES, manifest};
 use serde_json::{Value, json};
@@ -24,6 +27,9 @@ const PROTOCOL: u32 = 1;
 const COLOURS: usize = 33;
 
 const RUN_USAGE: &str = "janus run job.json [--threads N]";
+const OPEN_USAGE: &str = "janus open request.json";
+/// How long `open` waits for the window already open to take its request.
+const OPEN_WAIT: Duration = Duration::from_secs(8);
 const QGIS_USAGE: &str = "usage: janus qgis [status | install | remove [--of-this-janus]]";
 
 /// Where the answers go: the standard output, or a test's buffer.
@@ -41,13 +47,14 @@ fn fail(to: &Sink, message: &str) -> i32 {
     1
 }
 
-/// The command `args` name ("tools", "run" or "qgis" first: cli_command.rs); the exit code.
+/// The command `args` name ("tools", "run", "open" or "qgis" first: cli_command.rs); the exit code.
 pub fn main(args: &[String]) -> i32 {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let out: Sink = Arc::new(Mutex::new(Box::new(std::io::stdout())));
     match args.split_first() {
         Some((c, rest)) if c == "tools" => tools(rest, cores, &out),
         Some((c, rest)) if c == "qgis" => qgis(rest, &Place::here(), &out),
+        Some((c, rest)) if c == "open" => open(rest, &out),
         Some((_, rest)) => run(rest, cores, &out, &limit_threads),
         None => 1,
     }
@@ -119,6 +126,51 @@ fn tools(args: &[String], cores: usize, out: &Sink) -> i32 {
         }
         _ => fail(out, "janus tools takes only --json"),
     }
+}
+
+/// `open`: the request's files shown in Janus, the window already open or a new one.
+fn open(args: &[String], out: &Sink) -> i32 {
+    let shown = request_of(args).and_then(|req| {
+        crate::platform::allow_foreground();
+        crate::inbox::hand_over(&crate::inbox::dir(), &req, OPEN_WAIT, &|| {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            crate::platform::start_window(&exe).map_err(|e| format!("could not start {}: {e}", exe.display()))
+        })
+    });
+    match shown {
+        Ok(which) => {
+            emit(out, &json!({ "event": "done", "in": which }).to_string());
+            0
+        }
+        Err(e) => fail(out, &e),
+    }
+}
+
+/// The request of `open`'s file, checked, its local files by their absolute paths (the window that opens them may
+/// have another current folder).
+fn request_of(args: &[String]) -> Result<Value, String> {
+    let [file] = args else { return Err(format!("open takes the request's file ({OPEN_USAGE})")) };
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let mut req: Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{file}: not JSON: {e}"))?;
+    let wrong = || format!("{file}: paths is a list of files or folders, or of lists of the files of one series");
+    let paths = req.get_mut("paths").and_then(Value::as_array_mut).filter(|p| !p.is_empty()).ok_or_else(wrong)?;
+    for entry in paths {
+        let files = match entry {
+            Value::Array(a) if !a.is_empty() => a.as_mut_slice(),
+            Value::Array(_) => return Err(wrong()),
+            one => std::slice::from_mut(one),
+        };
+        for f in files {
+            let path = f.as_str().filter(|p| !p.is_empty()).ok_or_else(wrong)?;
+            // what is no file here stays as given: /vsi..., NETCDF:"...", URLs, wildcards
+            if Path::new(path).exists() {
+                let full = std::path::absolute(path).map_err(|e| format!("{path}: {e}"))?;
+                *f = json!(full.to_string_lossy());
+            }
+        }
+    }
+    Ok(req)
 }
 
 /// `qgis`: the plugin in the profiles of `place`, a sentence each; the exit code.
@@ -691,6 +743,31 @@ mod tests {
     }
 
     #[test]
+    fn open_checks_its_request() {
+        let dir = temp("open");
+        let file = dir.join("request.json");
+        let of = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            request_of(&[file.to_string_lossy().into_owned()])
+        };
+        // a file that is here (the crate's folder is the tests' current one), others kept as given, a BOM
+        let req =
+            of("\u{feff}{\"paths\": [\"Cargo.toml\", [\"/vsicurl/x.tif\", \"n_*.tif\"]], \"expression\": \"b1\"}")
+                .unwrap();
+        let first = req["paths"][0].as_str().unwrap();
+        assert!(Path::new(first).is_absolute() && first.ends_with("Cargo.toml"), "{first}");
+        assert_eq!(req["paths"][1], json!(["/vsicurl/x.tif", "n_*.tif"]));
+        assert_eq!(req["expression"], "b1");
+        for bad in ["[]", "{}", "{\"paths\": []}", "{\"paths\": \"a.tif\"}", "{\"paths\": [\"\"]}"] {
+            assert!(of(bad).unwrap_err().contains("paths is a list"), "{bad}");
+        }
+        assert!(of("{\"paths\": [[]]}").is_err() && of("{\"paths\": [[1]]}").is_err());
+        assert!(of("{\"paths\": [[[\"a\"]]]}").is_err() && of("paths").unwrap_err().contains("not JSON"));
+        assert!(request_of(&[]).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_command_or_a_path() {
         let is = |args: &[&str]| is_command(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
         // "tools", "run" and "qgis" are no paths where the tests run
@@ -698,6 +775,7 @@ mod tests {
         assert!(is(&["run", "--threads", "4", "JOB.JSON"]));
         assert!(is(&["qgis"]) && is(&["qgis", "status"]) && is(&["qgis", "install"]) && is(&["qgis", "nonsense"]));
         assert!(is(&["qgis", "remove", "--of-this-janus"]));
+        assert!(is(&["open", "request.json"]) && is(&["open"]));
         assert!(!is(&[]) && !is(&["series.tif"]) && !is(&["mcp"]) && !is(&["--version"]));
     }
 

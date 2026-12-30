@@ -484,7 +484,7 @@
     "label": "QGIS plugin",
     "summary": "Janus's tools in QGIS's Processing toolbox: the inputs, the CPU cores, the maps as layers, batch runs and Python.",
     "track": "explore",
-    "minutes": 6,
+    "minutes": 7,
     "data": null,
     "learn": [
       "What it needs",

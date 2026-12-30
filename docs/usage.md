@@ -515,6 +515,29 @@ of the area's, was classified.
   the layers. `script` is the chain in Python. A step the series cannot take is
   left out and told as a warning.
 
+### Showing files in Janus
+
+`jn open request.json` shows files in the window of Janus already open, as
+layers, and brings it to the front; with no window, it starts one. This is how
+another program hands files to Janus. The request is a JSON object:
+
+```json
+{ "paths": ["D:/results/yod.tif", "D:/data/plots.gpkg",
+            ["D:/data/ndvi_2019.tif", "D:/data/ndvi_2020.tif", "D:/data/ndvi_2021.tif"]],
+  "expression": "(b4 - b3) / (b4 + b3)" }
+```
+
+Each entry of `paths` is a layer: a file or folder, or a list of the files of
+one series, a file a date. `expression` (the raster calculator's, or an index's
+name) and `places` (pins, `{"col": ..., "row": ..., "class": ...}` in the active
+layer's pixels) may be left out. A relative path of a file that exists is taken
+from the current folder; `/vsi...`, `NETCDF:"..."`, URLs and wildcards are kept
+as written. The answer is one line, `{"event":"done","in":"open"}` or
+`{"event":"done","in":"new"}`, or `{"event":"error","message":"..."}` with the
+exit code 1; it comes once the request is taken or the new window started, not
+when the files are read. A request that no window takes in two minutes is
+dropped. `JANUS_INBOX` names another folder for the requests (tests).
+
 ## MCP server
 
 `janus mcp` (or `jn mcp`) makes Janus a server of the **Model Context Protocol**

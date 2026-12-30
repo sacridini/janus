@@ -20,8 +20,18 @@ fn main() {
             std::iter::once(dir.join(name)).chain(dir.parent().map(|d| d.join(name))).find(|p| p.is_file())
         })
         .unwrap_or_else(|| name.into());
+    // `jn open`: the window that shows the request may come to the front, which Windows lets the program in front
+    // grant, and the processes it starts (platform.rs, allow_foreground)
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a == "open") {
+        // SAFETY: no pointers
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+            AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
     // `jn mcp`: the MCP server, on this process's standard input and output (inherited) until they close;
-    // `jn tools`, `jn run` and `jn qgis`: their answer on this output, and their exit code
+    // `jn tools`, `jn run`, `jn open` and `jn qgis`: their answer on this output, and their exit code
     let print = args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "/?" | "--version"))
         || args.first().is_some_and(|a| a == "mcp")
         || cli_command::is_command(&args);

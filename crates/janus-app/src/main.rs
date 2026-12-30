@@ -170,6 +170,8 @@ Usage:
   jn tools [--json]     Zeit's tools; --json: their parameters, outputs and colormaps, for another program
   jn run job.json [--threads N]  a Zeit tool without a window, its progress and outputs as JSON lines
                       (docs/usage.md, Command line without a window)
+  jn open request.json  files shown in the window of Janus already open, else in a new one (docs/usage.md,
+                      Command line without a window)
   jn qgis [install | remove [--of-this-janus]]  Janus's tools in QGIS: the plugin put into the user's
                       QGIS profiles, taken out, or (jn qgis alone) checked
 
@@ -528,7 +530,8 @@ fn main() -> eframe::Result<()> {
     // --budget: this run only (0: the Settings value)
     let mut opts = app::Options::default();
     let mut args = std::env::args().skip(1).peekable();
-    // `janus tools`, `janus run job.json`, `janus qgis`: without a window (cli.rs); a path of that name still opens
+    // `janus tools`, `janus run job.json`, `janus open request.json`, `janus qgis`: without a window of their own
+    // (cli.rs); a path of that name still opens
     let all: Vec<String> = std::env::args().skip(1).collect();
     if cli_command::is_command(&all) {
         attach_console();
@@ -581,6 +584,8 @@ fn main() -> eframe::Result<()> {
             "--crash-test" => opts.crash_test = args.next().filter(|m| matches!(m.as_str(), "panic" | "native")),
             "--screenshot" => opts.screenshot = args.next().map(Into::into),
             "--detach-map" => opts.detach_map = true,
+            // `janus open` starting a window for its request (not in the help)
+            "--for-request" => opts.for_request = true,
             "--settings" => opts.settings_open = true,
             "--interface" => opts.interface = args.next(),
             "--profile-tour" => opts.profile_tour = true,

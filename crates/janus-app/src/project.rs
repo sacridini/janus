@@ -774,7 +774,11 @@ impl State {
             if let Some(p) = self.project.startup.take() {
                 self.open_project(&p, ctx);
             }
-            let interactive = self.opts.inputs.is_empty() && !self.opts.scripted() && self.opts.screenshot.is_none();
+            // a window started for a request (`janus open`) shows that alone
+            let interactive = self.opts.inputs.is_empty()
+                && !self.opts.for_request
+                && !self.opts.scripted()
+                && self.opts.screenshot.is_none();
             if interactive && self.settings.s.reopen_last && !self.settings.no_save {
                 self.reopen_session(ctx);
             }

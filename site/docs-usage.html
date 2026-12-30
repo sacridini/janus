@@ -68,6 +68,7 @@
       <li><a href="#command-line-without-a-window">Command line without a window</a>
         <ol>
           <li><a href="#januss-operations">Janus's operations</a></li>
+          <li><a href="#showing-files-in-janus">Showing files in Janus</a></li>
         </ol>
       </li>
       <li><a href="#mcp-server">MCP server</a></li>
@@ -593,6 +594,23 @@ event's <code>id</code> is <code>&lt;step&gt;.&lt;output&gt;</code> (<code>fold.
 the layers. <code>script</code> is the chain in Python. A step the series cannot take is
 left out and told as a warning.</li>
 </ul>
+<h3 id="showing-files-in-janus">Showing files in Janus<a class="anchor" href="#showing-files-in-janus" aria-label="Link to this section"></a></h3>
+<p><code>jn open request.json</code> shows files in the window of Janus already open, as
+layers, and brings it to the front; with no window, it starts one. This is how
+another program hands files to Janus. The request is a JSON object:</p>
+<div class="code-wrap doc-code"><div class="code-bar">json</div><pre class="code"><code class="language-json">{ "paths": ["D:/results/yod.tif", "D:/data/plots.gpkg",
+            ["D:/data/ndvi_2019.tif", "D:/data/ndvi_2020.tif", "D:/data/ndvi_2021.tif"]],
+  "expression": "(b4 - b3) / (b4 + b3)" }</code></pre></div>
+<p>Each entry of <code>paths</code> is a layer: a file or folder, or a list of the files of
+one series, a file a date. <code>expression</code> (the raster calculator's, or an index's
+name) and <code>places</code> (pins, <code>{"col": ..., "row": ..., "class": ...}</code> in the active
+layer's pixels) may be left out. A relative path of a file that exists is taken
+from the current folder; <code>/vsi...</code>, <code>NETCDF:"..."</code>, URLs and wildcards are kept
+as written. The answer is one line, <code>{"event":"done","in":"open"}</code> or
+<code>{"event":"done","in":"new"}</code>, or <code>{"event":"error","message":"..."}</code> with the
+exit code 1; it comes once the request is taken or the new window started, not
+when the files are read. A request that no window takes in two minutes is
+dropped. <code>JANUS_INBOX</code> names another folder for the requests (tests).</p>
     </section>
 
     <section>

@@ -417,6 +417,8 @@ pub struct Options {
     pub web_layers: Vec<String>,
     /// --alerts SOURCE[,KEY=VALUE...]: a map of change against official alerts (screenshots, alerts_ui.rs)
     pub alerts: Vec<String>,
+    /// --for-request (`janus open`, cli.rs): a window started to show a request of the inbox, so starting empty
+    pub for_request: bool,
 }
 
 impl Options {
@@ -3103,6 +3105,10 @@ impl eframe::App for JanusApp {
     /// Translucent panels: nothing under them (the theme's clear colour, alpha 0).
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::clear_color()
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.state.wake_for_inbox(ctx);
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
