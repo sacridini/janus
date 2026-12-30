@@ -1,0 +1,18 @@
+[general]
+name=Janus
+qgisMinimumVersion=3.34
+qgisMaximumVersion=4.99
+supportsQt6=True
+hasProcessingProvider=yes
+version=0.1.0
+description=Janus's raster time series tools (LandTrendr, CCDC, phenology) in the Processing toolbox
+about=Change detection and phenology of raster time series, computed by Janus. This plugin needs Janus installed on this computer: https://github.com/sacridini/janus/releases
+author=Eduardo Lacerda
+homepage=https://github.com/sacridini/janus
+repository=https://github.com/sacridini/janus
+tracker=https://github.com/sacridini/janus/issues
+category=Analysis
+tags=processing,time series,change detection,landtrendr,ccdc,phenology,raster
+icon=icon.svg
+experimental=True
+deprecated=False
