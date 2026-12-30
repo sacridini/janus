@@ -1,5 +1,5 @@
-//! Band roles (src/app_zeit.cpp, guessBandRoles): which band of a date is blue, green, red, NIR, SWIR1, SWIR2 or
-//! thermal, from the band names (RGB composites, the multiband tools).
+//! Band roles (src/app_zeit.cpp, guessBandRoles): which band of a date is blue, green, red, NIR, SWIR1, SWIR2,
+//! thermal or one of the sun and view angles, from the band names (RGB composites, the multiband tools).
 
 use std::collections::BTreeMap;
 
@@ -7,6 +7,9 @@ use crate::CubeInfo;
 
 /// The roles in the order of a surface reflectance stack.
 pub const ROLES: [&str; 7] = ["blue", "green", "red", "nir", "swir1", "swir2", "thermal"];
+
+/// The sun's and the view's zenith and azimuth: the roles of the bands of these very names (Landsat Collection 2's).
+const ANGLES: [&str; 4] = ["sza", "saa", "vza", "vaa"];
 
 /// Role -> band (1..=bands_per_date).
 pub type BandRoles = BTreeMap<&'static str, i32>;
@@ -34,6 +37,10 @@ pub fn guess_band_roles(info: &CubeInfo) -> BandRoles {
             generic = false;
         }
         if n.contains("rededge") || n.contains("qa") || n.contains("fmask") {
+            continue;
+        }
+        if let Some(angle) = ANGLES.into_iter().find(|a| *a == n) {
+            r.entry(angle).or_insert(i as i32 + 1);
             continue;
         }
         for (role, words) in KEYS {
@@ -80,6 +87,9 @@ mod tests {
         let r = guess_band_roles(&named(&["Band 1", "Band 2", "Band 3", "Band 4", "Band 5", "Band 6"]));
         assert_eq!((r["blue"], r["swir2"]), (1, 6));
         assert!(guess_band_roles(&named(&["Band 1", "Band 2", "Band 3"])).is_empty());
+        // the angles by their names alone
+        let r = guess_band_roles(&named(&["red", "nir", "SZA", "SAA", "VZA", "VAA", "visa"]));
+        assert_eq!((r["sza"], r["saa"], r["vza"], r["vaa"], r.len()), (3, 4, 5, 6, 6));
         // radar
         let r = guess_band_roles(&named(&["VV", "VH"]));
         assert_eq!((r["vv"], r["vh"]), (1, 2));

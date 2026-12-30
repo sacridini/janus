@@ -419,16 +419,17 @@ fn catalogue() -> Vec<Value> {
         tool(
             "run_tool",
             "Run a Zeit tool on a series",
-            "Runs one of Zeit's tools on the series (or an area of it): its maps as GeoTIFFs. Level 1C to surface reflectance (`level2`, FORCE's force-l2ps) takes no series: `params.input` is a Sentinel-2 .SAFE folder (or a folder of them, run one at a time; a scene needs 13-18 GiB of memory) and `params.dem` the elevation raster; it writes boa.tif, qai.tif and the other products under `output_dir/<product>/`. ImproPhe takes the series to sharpen as `coarse` (another series in the same CRS; `series` is the fine one, every band of each date). The lagged correlation takes its driver as `coarse` (another series on any grid and in any CRS, e.g. the `series` of climate_data), unless `params.y_mode` is 'file' (a CSV of dates and values in `params.y_file`; its column is `params.y_column`: a header name or a number counted after the date column, empty for the first one that is not named year or filled, so the EOF tool's pcs.csv gives pc1) or 'window_mean'. The tools of two dates take them in `params`, as decimal years (the nearest date of the series; 0: the default): CVA and iMAD `before` (the first date) and `after` (the last), the radiometric normalization `reference` (the first date; the others are normalized to it) and `target` (only that date); MNF takes `date` (0: the last date here) or `scope` 'all_dates'. They read every band of each date (`params.bands`: names or numbers separated by commas, to choose), and CVA's sign sectors the roles red, nir and swir1 (`roles`). TWDTW takes `samples` (places with a class) instead of patterns: each class's mean series becomes its pattern. SOM and k-means (clusters without samples) name each cluster by the class of most of the `samples` (or a vector's) in it, when given. The omnibus change test of Sentinel-1 (`omnibus`) takes the bands `vv` (and `vh`) in `roles`, `enl`, `alpha`, `approximation`, `scale` ('auto' converts dB by 10^(x/10) when the median is negative) and `per_date`; it writes the dates of the first, last and strongest change as decimal years. The topographic correction (`topocorr`) reads every band of each date (`params.bands` to choose) and writes the corrected series (a file a date in `series/`, the quality band kept last) with topo_c.csv and validation.csv: the elevation model is `params.dem_source` 'file' with the raster in `params.dem`, or the Copernicus DEM GLO-30 or GLO-90 downloaded for the series' extent (it needs the network); `params.sun` 'auto' finds each date's sun from its angle bands (`roles` sza, saa), Sentinel-2 granule metadata, STAC item, Landsat MTL or acquisition time, and a date without one stops the run unless `params.missing_sun` is 'fixed' (then `params.sun_zenith` and `params.sun_azimuth`). The co-registration of dates (`coregister`) moves every date to a reference: `params.mode` 'global' (one shift a date) or 'local' (a grid of tie points), `params.reference` 'date' (`params.ref_date`: its number, 0 the date with the most clear pixels), 'composite' (the median of the dates of one sensor, or `params.ref_dates` 'all') or 'layer' (another series as `coarse`, put on this one's grid); it matches `params.band` (automatic: the NIR, else the red, else the first band; the roles must be mapped), leaves the quality band's refusals and a margin (`params.mask_buffer`) out of the windows, and writes the series with each date moved (warped VRTs in `series/`, COGs above 4000 x 4000 pixels or with `params.format` 'cog', the quality band kept last) with shifts.csv, tie_points.csv (local), shifts.gpkg (arrows) and report.txt.",
+            "Runs one of Zeit's tools on the series (or an area of it): its maps as GeoTIFFs. Level 1C to surface reflectance (`level2`, FORCE's force-l2ps) takes no series: `params.input` is a Sentinel-2 .SAFE folder (or a folder of them, run one at a time; a scene needs 13-18 GiB of memory) and `params.dem` the elevation raster; it writes boa.tif, qai.tif and the other products under `output_dir/<product>/`. ImproPhe takes the series to sharpen as `coarse` (another series in the same CRS; `series` is the fine one, every band of each date). The lagged correlation takes its driver as `coarse` (another series on any grid and in any CRS, e.g. the `series` of climate_data), unless `params.y_mode` is 'file' (a CSV of dates and values in `params.y_file`; its column is `params.y_column`: a header name or a number counted after the date column, empty for the first one that is not named year or filled, so the EOF tool's pcs.csv gives pc1) or 'window_mean'. The tools of two dates take them in `params`, as decimal years (the nearest date of the series; 0: the default): CVA and iMAD `before` (the first date) and `after` (the last), the radiometric normalization `reference` (the first date; the others are normalized to it) and `target` (only that date); MNF takes `date` (0: the job's `date`, else the last) or `scope` 'all_dates'. They read every band of each date (`params.bands`: names or numbers separated by commas, to choose), and CVA's sign sectors the roles red, nir and swir1 (`roles`). TWDTW takes `samples` (places with a class) or a `vector` and its class `field` instead of `params.patterns`: each class's mean series becomes its pattern. `unmix` and `unmix_spectrum` take the same instead of `params.endmembers`, one endmember a class: `unmix` the bands of each date (with `date`, the mean of the class's pixels at it, else their median over the pixels and all the dates, clouds masked), `unmix_spectrum` the mean spectrum of its pixels. `date` is also the map's date (MNF's and the CCDC synthetic image's default). SOM and k-means (clusters without samples) name each cluster by the class of most of the `samples` (or a vector's) in it, when given. The omnibus change test of Sentinel-1 (`omnibus`) takes the bands `vv` (and `vh`) in `roles`, `enl`, `alpha`, `approximation`, `scale` ('auto' converts dB by 10^(x/10) when the median is negative) and `per_date`; it writes the dates of the first, last and strongest change as decimal years. The topographic correction (`topocorr`) reads every band of each date (`params.bands` to choose) and writes the corrected series (a file a date in `series/`, the quality band kept last) with topo_c.csv and validation.csv: the elevation model is `params.dem_source` 'file' with the raster in `params.dem`, or the Copernicus DEM GLO-30 or GLO-90 downloaded for the series' extent (it needs the network); `params.sun` 'auto' finds each date's sun from its angle bands (`roles` sza, saa), Sentinel-2 granule metadata, STAC item, Landsat MTL or acquisition time, and a date without one stops the run unless `params.missing_sun` is 'fixed' (then `params.sun_zenith` and `params.sun_azimuth`). The co-registration of dates (`coregister`) moves every date to a reference: `params.mode` 'global' (one shift a date) or 'local' (a grid of tie points), `params.reference` 'date' (`params.ref_date`: its number, 0 the date with the most clear pixels), 'composite' (the median of the dates of one sensor, or `params.ref_dates` 'all') or 'layer' (another series as `coarse`, put on this one's grid); it matches `params.band` (automatic: the NIR, else the red, else the first band; the roles must be mapped), leaves the quality band's refusals and a margin (`params.mask_buffer`) out of the windows, and writes the series with each date moved (warped VRTs in `series/`, COGs above 4000 x 4000 pixels or with `params.format` 'cog', the quality band kept last) with shifts.csv, tie_points.csv (local), shifts.gpkg (arrows) and report.txt.",
             with(
                 json!({
                     "tool": { "type": "string" },
                     "series": series_schema(),
                     "params": { "type": "object", "description": "the tool's parameters by id (describe_tool); the rest at their defaults" },
                     "roles": { "type": "object", "description": "multiband tools: the band of each role, e.g. {\"red\": 3, \"nir\": 4}" },
-                    "samples": { "type": "array", "items": place_schema(), "description": "TWDTW: places with a class (its patterns); SOM, k-means: places with a class naming the clusters" },
+                    "samples": { "type": "array", "items": place_schema(), "description": "TWDTW, unmixing: places with a class (its patterns, its endmembers); SOM, k-means: places with a class naming the clusters" },
                     "vector": { "type": "string", "description": "instead of samples: a vector file of samples (points or polygons)" },
                     "field": { "type": "string", "description": "its class field" },
+                    "date": { "type": "string", "description": "the map's date, \"YYYY-MM-DD\" or a year: the series' nearest (the last by default)" },
                     "maps": { "type": "array", "items": { "type": "string" }, "description": "tools on maps (agreement...): two or more rasters, the first's grid" },
                     "coarse": series_schema(),
                     "input": { "type": "string", "description": "tools on a folder (level2): the Level 1C .SAFE folder, or a folder of them (same as params.input)" },
@@ -1453,6 +1454,10 @@ impl Server {
         if let Some(why) = crate::zeit::applicability(tool, &info) {
             return Err(format!("{} cannot run on this series: {why}", tool.name));
         }
+        let date = match &a["date"] {
+            Value::Null => None,
+            v => Some(date_index(&info, v)?),
+        };
         let mut params: BTreeMap<String, Value> = a["params"]
             .as_object()
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
@@ -1463,13 +1468,17 @@ impl Server {
         if id == "twdtw" && !params.contains_key("patterns") {
             params.insert("patterns".into(), twdtw_patterns(&info, a)?);
         }
+        if matches!(id, "unmix" | "unmix_spectrum") && !params.contains_key("endmembers") {
+            params.insert("endmembers".into(), sampled_endmembers(&info, id, a, date)?);
+        }
         let mut roles = crate::zeit::guess_roles(&info);
         for (k, v) in a["roles"].as_object().into_iter().flatten() {
             roles.insert(k.clone(), v.as_i64().ok_or(format!("roles: {k} is a band number"))? as i32);
         }
         let roles = crate::zeit::roles_for_tool(tool, &info, &roles);
         let dir = out_dir(a, id)?;
-        let mut spec = crate::zeit::base_spec(&info, tool, &params, info.t().saturating_sub(1), self.threads);
+        let map_date = date.unwrap_or(info.t().saturating_sub(1));
+        let mut spec = crate::zeit::base_spec(&info, tool, &params, map_date, self.threads);
         crate::zeit::series_inputs(&info, tool, &roles, &dir.join("series"), &mut spec)?;
         // a lagged correlation whose driver is a CSV file needs no other series
         let by_file = !crate::coregister_ui::needs_other_series(id, &params);
@@ -1904,8 +1913,10 @@ fn open_in_janus(a: &Value) -> R<Value> {
 
 /// TWDTW's patterns from samples: each class's mean series of the shown value at its places.
 fn twdtw_patterns(info: &Arc<CubeInfo>, a: &Value) -> R<Value> {
-    if a["samples"].as_array().is_none_or(Vec::is_empty) {
-        return Err("TWDTW needs samples (places with a class) or params.patterns".into());
+    if a["samples"].as_array().is_none_or(Vec::is_empty) && !a["vector"].is_string() {
+        return Err(
+            "TWDTW needs samples (places with a class), a vector file and its class field, or params.patterns".into()
+        );
     }
     let (sites, classes) = sites_of(info, a)?;
     let shown = [InputBand::shown(info)];
@@ -1933,6 +1944,120 @@ fn twdtw_patterns(info: &Arc<CubeInfo>, a: &Value) -> R<Value> {
         }));
     }
     Ok(Value::Array(out))
+}
+
+/// Unmixing's endmembers from samples, one a class: on a series, the bands of a date (with `date`, the mean of the
+/// class's pixels at it; without, their median over the pixels and the dates), the quality band's none; on a
+/// spectrum, the mean of the class's pixels at each wavelength. The quality band's mask applies.
+fn sampled_endmembers(info: &Arc<CubeInfo>, tool: &str, a: &Value, date: Option<usize>) -> R<Value> {
+    if a["samples"].as_array().is_none_or(Vec::is_empty) && !a["vector"].is_string() {
+        return Err(format!(
+            "{tool} needs samples (places with a class), a vector file and its class field, or params.endmembers"
+        ));
+    }
+    let (sites, classes) = sites_of(info, a)?;
+    if classes.len() < 2 {
+        return Err(format!("two classes at least (got {classes:?})"));
+    }
+    let spectrum = tool == "unmix_spectrum";
+    // the values of an endmember: a spectrum's one (its wavelengths are the dates), a series' every band of a date
+    let inputs: Vec<InputBand> = if spectrum {
+        vec![InputBand::shown(info)]
+    } else {
+        (1..=info.bands_per_date as i32).map(|b| InputBand::source(info, b)).collect()
+    };
+    let dates: Vec<usize> = match date {
+        Some(d) => vec![d],
+        None => (0..info.t()).collect(),
+    };
+    let pixels: Vec<(usize, usize)> = sites.iter().flat_map(|s| s.pixels.iter().copied()).collect();
+    let raw = janus_ml::data::read_points_on(info, &inputs, &pixels, &dates);
+    let (t, b) = (raw.t, raw.b);
+    // each pixel's class
+    let of: Vec<&str> = sites.iter().flat_map(|s| std::iter::repeat_n(s.class.as_str(), s.pixels.len())).collect();
+    let mut out = vec![];
+    for cl in &classes {
+        let idx: Vec<usize> = (0..of.len()).filter(|&i| of[i] == cl).collect();
+        let valid = |dates: std::ops::Range<usize>, k: usize| -> Vec<f64> {
+            idx.iter()
+                .flat_map(|&i| dates.clone().map(move |d| (i * t + d) * b + k))
+                .map(|j| f64::from(raw.values[j]))
+                .filter(|x| x.is_finite())
+                .collect()
+        };
+        let mean = |v: Vec<f64>| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            (!v.is_empty()).then(|| (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0)
+        };
+        let values: Vec<Option<f64>> = if spectrum {
+            (0..t).map(|d| mean(valid(d..d + 1, 0))).collect()
+        } else {
+            (0..b)
+                .map(|k| match (k as i32 + 1 == info.sel.qa_band, date) {
+                    (true, _) => None,
+                    (false, Some(_)) => mean(valid(0..t, k)),
+                    (false, None) => median(valid(0..t, k)),
+                })
+                .collect()
+        };
+        if values.iter().all(Option::is_none) {
+            return Err(format!("the class {cl:?} has no valid value at its places (no data or masked as clouds)"));
+        }
+        let how = match date {
+            Some(d) => format!("mean of {} samples, {}", idx.len(), info.layers[d].label),
+            None if spectrum => format!("mean of {} samples", idx.len()),
+            None => format!("median of {} samples", idx.len()),
+        };
+        out.push(json!({ "name": cl, "from": how, "values": values }));
+    }
+    Ok(Value::Array(out))
+}
+
+/// A job's "date" ("YYYY-MM-DD", or a year: the date nearest its middle, one of that year if any) as the series'
+/// nearest date.
+fn date_index(info: &CubeInfo, v: &Value) -> R<usize> {
+    use janus_cube::dates::{civil_from_days, days_from_civil, decimal_year};
+    let bad = || format!("date: \"YYYY-MM-DD\" or a year, not {v}");
+    let text = match v {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return Err(bad()),
+    };
+    let number = |s: &str, len: usize| {
+        (s.len() == len && s.bytes().all(|c| c.is_ascii_digit())).then(|| s.parse::<u32>().ok()).flatten()
+    };
+    let parts: Vec<&str> = text.split('-').collect();
+    let year = number(parts[0], 4).ok_or_else(bad)? as i32;
+    let day = match parts[1..] {
+        [] => None,
+        [m, d] => {
+            let month = number(m, 2).filter(|m| (1..=12).contains(m)).ok_or_else(bad)?;
+            let day = number(d, 2).filter(|d| (1..=31).contains(d)).ok_or_else(bad)?;
+            let days = days_from_civil(year, month, day);
+            if civil_from_days(days) != (year, month, day) {
+                return Err(bad());
+            }
+            Some(days)
+        }
+        _ => return Err(bad()),
+    };
+    if !info.time_is_date {
+        return Err("date: this layer's bands are not dates".into());
+    }
+    let target = day.map_or(f64::from(year) + 0.5, |d| decimal_year(d as f64 * 86400.0));
+    // how far a date is: an annual series' by its year alone; a year asked, its own dates first
+    let far = |t: usize| {
+        let y = info.decimal_year(t);
+        let other_year = (y.floor() as i32 - year).abs();
+        if info.granularity == janus_cube::TimeGranularity::Year {
+            (other_year, 0.0)
+        } else {
+            (i32::from(day.is_none() && other_year > 0), (y - target).abs())
+        }
+    };
+    let nearest = (0..info.t()).min_by(|&i, &j| far(i).0.cmp(&far(j).0).then(far(i).1.total_cmp(&far(j).1)));
+    nearest.ok_or_else(|| "date: the series has no dates".into())
 }
 
 /// Rasters as maps to count: band 1 of each, or every band of one file (a band a date).

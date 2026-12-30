@@ -397,8 +397,20 @@ it, a qualitative one or a `classes` one its own, class k taking the k-th.
 `jn run job.json [--threads N]` runs one. The job takes the arguments of the MCP
 server's `run_tool` (below): `tool`, `series`, `params`, `roles`, `window` or
 `bbox` or `bbox_lonlat`, `maps`, `coarse`, `input`, `samples`, `vector`, `field`,
-and `output_dir`, which it must name. Relative paths are taken from the current
-folder.
+`date`, and `output_dir`, which it must name. Relative paths are taken from the
+current folder.
+
+Places with a class are `samples`, or a `vector` file (points or polygons) and its
+class `field` (also `layer`, and `max_pixels` taken from each polygon, 50): TWDTW
+makes its patterns from them (each class's mean series), `unmix` and
+`unmix_spectrum` their endmembers (one a class), when `params` has none. `unmix`
+takes each band's median over the class's pixels and all the dates, or with
+`date` the mean of the pixels at that date; `unmix_spectrum` the mean spectrum.
+The quality band's mask applies.
+
+`date` is `"YYYY-MM-DD"` or a year, and names the series' nearest date (a year:
+one of its dates, nearest its middle): the map's date, the last by default, which
+MNF and the CCDC synthetic image use when their own `date` is 0.
 
 ```json
 { "tool": "landtrendr", "series": "D:/data/ndvi_annual", "output_dir": "D:/results/landtrendr",
@@ -442,7 +454,7 @@ answer. Long calls report their progress and stop when the client cancels them.
 | `check_expression` | a raster calculator text planned over named layers: the result (dates or an image), grid, layers read, or the error's line and column |
 | `calculate` | the text computed: a COG per date (or VRTs computed when read) |
 | `list_tools`, `describe_tool` | Zeit's tools, their parameters and outputs |
-| `run_tool` | a Zeit tool on a series or an area of it (BFAST, CCDC, LandTrendr, trends, phenology...); TWDTW from samples (each class's mean series its pattern); the SOM's and k-means' clusters named by the samples' classes; the tools on maps (agreement of change maps) on `maps` |
+| `run_tool` | a Zeit tool on a series or an area of it (BFAST, CCDC, LandTrendr, trends, phenology...); TWDTW from samples or a vector (each class's mean series its pattern), the unmixing's endmembers from them, and `date` as [above](#command-line-without-a-window); the SOM's and k-means' clusters named by the samples' classes; the tools on maps (agreement of change maps) on `maps` |
 | `tune_tool` | a change tool's parameters searched on reference points (a validation project's calibration split, or a vector file with a date field), as [Tuning on samples](#tuning-on-samples): the sets sorted with their scores, the Pareto front, the partial rank correlation of each parameter, the k-fold optimism of the best set; `tune.json` and `tune.py` (the same search in Python) in the folder |
 | `regularize` | a fixed step (16 days, month, year): median, medoid or clearest date, gaps filled |
 | `speckle` | a radar series through Quegan's multitemporal filter or Lee's |

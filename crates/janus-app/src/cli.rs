@@ -343,6 +343,202 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A GeoTIFF of 4 x 3 pixels of 30 m in UTM 20S, a band a slice of `bands`, each with its name and, given, its
+    /// wavelength (nm).
+    fn image(path: &Path, bands: &[(&str, Option<f64>, Vec<f32>)]) {
+        use gdal::Metadata;
+        let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+        let mut srs = gdal::spatial_ref::SpatialRef::from_epsg(32720).unwrap();
+        srs.set_axis_mapping_strategy(gdal::spatial_ref::AxisMappingStrategy::TraditionalGisOrder);
+        let mut d = drv.create_with_band_type::<f32, _>(path, 4, 3, bands.len()).unwrap();
+        d.set_geo_transform(&[500000.0, 30.0, 0.0, 9000000.0, 0.0, -30.0]).unwrap();
+        d.set_spatial_ref(&srs).unwrap();
+        for (k, (name, nm, v)) in bands.iter().enumerate() {
+            let mut b = d.rasterband(k + 1).unwrap();
+            b.set_description(name).unwrap();
+            if let Some(nm) = nm {
+                b.set_metadata_item("wavelength", &nm.to_string(), "").unwrap();
+            }
+            b.write((0, 0), (4, 3), &mut gdal::raster::Buffer::new((4, 3), v.clone())).unwrap();
+        }
+    }
+
+    /// A GeoJSON of points at pixels' centres of [`image`]'s grid, each with its class in "kind".
+    fn points(dir: &Path, name: &str, places: &[(usize, usize, &str)]) -> String {
+        let features: Vec<Value> = places
+            .iter()
+            .map(|&(c, r, kind)| {
+                let at = [500000.0 + 30.0 * (c as f64 + 0.5), 9000000.0 - 30.0 * (r as f64 + 0.5)];
+                json!({ "type": "Feature", "properties": { "kind": kind },
+                    "geometry": { "type": "Point", "coordinates": at } })
+            })
+            .collect();
+        let crs = json!({ "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::32720" } });
+        let p = dir.join(name);
+        std::fs::write(&p, json!({ "type": "FeatureCollection", "crs": crs, "features": features }).to_string())
+            .unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    /// Classes of the columns: 0 the first class, 3 the second (the two between are mixtures).
+    const PLACES: [(usize, usize, &str); 6] =
+        [(0, 0, "veg"), (0, 1, "veg"), (0, 2, "veg"), (3, 0, "soil"), (3, 1, "soil"), (3, 2, "soil")];
+
+    /// The value of each column of a spectrum that is `veg` in column 0, `soil` in column 3 and their mixtures.
+    fn mixed(veg: f32, soil: f32) -> Vec<f32> {
+        (0..12).map(|i| veg + (soil - veg) * (i % 4) as f32 / 3.0).collect()
+    }
+
+    /// The first output of an `id`: its band `band` as fractions, row by row.
+    fn fractions(events: &[Value], id: &str, band: usize) -> Vec<f64> {
+        let o = events.iter().find(|e| e["event"] == "output" && e["id"] == id).unwrap_or_else(|| panic!("{id}"));
+        let ds = gdal::Dataset::open(o["path"].as_str().unwrap()).unwrap();
+        let b = ds.rasterband(band).unwrap();
+        let scale = b.scale().unwrap_or(1.0);
+        let px = b.read_as::<f64>((0, 0), (4, 3), (4, 3), None).unwrap();
+        px.data().iter().map(|v| v * scale).collect()
+    }
+
+    /// Three dates of three bands and an SCL quality band, the values of each date 100 above the last's; the pixel
+    /// of column 0, row 0 a cloud of garbage on the first date.
+    fn multiband(dir: &Path) -> Value {
+        let series = dir.join("multiband");
+        std::fs::create_dir_all(&series).unwrap();
+        for (k, day) in ["2020-01-15", "2020-02-15", "2020-03-15"].iter().enumerate() {
+            let up = 100.0 * k as f32;
+            let mut bands = [(500.0, 2000.0), (3000.0, 2200.0), (1500.0, 3500.0)]
+                .map(|(veg, soil)| ("", None, mixed(veg + up, soil + up)));
+            let mut scl = vec![4.0; 12];
+            if k == 0 {
+                scl[0] = 9.0;
+                for b in &mut bands {
+                    b.2[0] = 9000.0;
+                }
+            }
+            for (b, name) in bands.iter_mut().zip(["B1", "B2", "B3"]) {
+                b.0 = name;
+            }
+            let mut all = bands.to_vec();
+            all.push(("SCL", None, scl));
+            image(&series.join(format!("{day}.tif")), &all);
+        }
+        json!({ "path": series, "qa_band": 4 })
+    }
+
+    #[test]
+    fn twdtw_takes_its_patterns_from_a_vector() {
+        setup();
+        let dir = temp("twdtw");
+        let series = dir.join("series");
+        std::fs::create_dir_all(&series).unwrap();
+        // a crop's cycle in columns 0 and 1, a forest's near constant in 2 and 3
+        for (k, crop) in [0.2, 0.3, 0.6, 0.9, 0.8, 0.5, 0.3, 0.2].into_iter().enumerate() {
+            let v = (0..12).map(|i| if i % 4 < 2 { crop + 0.01 * (i % 2) as f32 } else { 0.8 }).collect();
+            image(&series.join(format!("2020-{:02}-01.tif", k + 1)), &[("ndvi", None, v)]);
+        }
+        let vector = points(&dir, "places.geojson", &[(0, 0, "crop"), (0, 2, "crop"), (3, 0, "forest")]);
+        let job = json!({ "tool": "twdtw", "series": series, "vector": vector, "field": "kind", "output_dir": dir.join("out") });
+        let (code, lines) = answer("run", &[&job_file(&dir, "job.json", &job)]);
+        assert_eq!(code, 0, "{lines:?}");
+        let e = events(&lines);
+        let class = e.iter().find(|e| e["event"] == "output" && e["id"] == "class").unwrap();
+        assert_eq!(class["classes"], json!(["crop", "forest"]), "{class}");
+        assert_eq!(fractions(&e, "class", 1), [1.0, 1.0, 2.0, 2.0].repeat(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmix_takes_its_endmembers_from_a_vector() {
+        setup();
+        let dir = temp("unmix");
+        let series = multiband(&dir);
+        let vector = points(&dir, "places.geojson", &PLACES);
+        let run = |out: &str, date: Value| {
+            let job = json!({ "tool": "unmix", "series": series, "vector": vector, "field": "kind", "date": date,
+                "output_dir": dir.join(out) });
+            let (code, lines) = answer("run", &[&job_file(&dir, "job.json", &job)]);
+            assert_eq!(code, 0, "{lines:?}");
+            events(&lines)
+        };
+        // the fraction of veg (the first class) at a date: 1 where the pixel is its spectrum, 0 where it is soil's
+        let is_pure = |e: &[Value], band: usize, pixels: &[usize]| {
+            let veg = fractions(e, "fraction_1", band);
+            for &row in pixels {
+                assert!((veg[4 * row] - 1.0).abs() < 2e-3, "band {band}: {veg:?}");
+                assert!(veg[4 * row + 3].abs() < 2e-3, "band {band}: {veg:?}");
+            }
+        };
+        // without a date the medians, the second date's values (the cloud left out)
+        is_pure(&run("median", Value::Null), 2, &[0, 1, 2]);
+        // a date: the nearest one's values; the first date without its cloud
+        is_pure(&run("day", json!("2020-03-01")), 3, &[0, 1, 2]);
+        is_pure(&run("first", json!("2020-01-01")), 1, &[1, 2]);
+        is_pure(&run("year", json!(2020)), 3, &[0, 1, 2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmix_spectrum_takes_its_endmembers_from_a_vector() {
+        setup();
+        let dir = temp("spectrum");
+        let scene = dir.join("scene.tif");
+        let bands: Vec<(&str, Option<f64>, Vec<f32>)> = [
+            (450.0, 500.0, 2000.0),
+            (550.0, 900.0, 2200.0),
+            (650.0, 600.0, 2700.0),
+            (850.0, 3500.0, 3000.0),
+            (1650.0, 1500.0, 3500.0),
+        ]
+        .into_iter()
+        .map(|(nm, veg, soil)| ("", Some(nm), mixed(veg, soil)))
+        .collect();
+        image(&scene, &bands);
+        let vector = points(&dir, "places.geojson", &PLACES);
+        let job = json!({ "tool": "unmix_spectrum", "series": scene, "vector": vector, "field": "kind",
+            "output_dir": dir.join("out") });
+        let (code, lines) = answer("run", &[&job_file(&dir, "job.json", &job)]);
+        assert_eq!(code, 0, "{lines:?}");
+        let e = events(&lines);
+        let veg = fractions(&e, "fraction_1", 1);
+        for (got, want) in veg.iter().zip([1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0].repeat(3)) {
+            assert!((got - want).abs() < 1e-3, "{veg:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn samples_and_dates_that_cannot_be_read_are_errors() {
+        setup();
+        let dir = temp("unmix-errors");
+        let series = multiband(&dir);
+        let one = points(&dir, "one.geojson", &PLACES[..3]);
+        let two = points(&dir, "two.geojson", &PLACES);
+        // the second class only at the cloud of the first date
+        let cloud = points(&dir, "cloud.geojson", &[(3, 1, "soil"), (0, 0, "veg")]);
+        let fails = |mut job: Value, what: &str| {
+            job["tool"] = json!("unmix");
+            job["series"] = series.clone();
+            job["output_dir"] = json!(dir.join("out"));
+            let (code, lines) = answer("run", &[&job_file(&dir, "bad.json", &job)]);
+            let last: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+            assert_eq!(code, 1, "{what}: {lines:?}");
+            assert!(last["message"].as_str().unwrap().contains(what), "{what}: {last}");
+        };
+        fails(json!({ "vector": one, "field": "kind" }), "two classes");
+        fails(
+            json!({ "vector": cloud, "field": "kind", "date": "2020-01-15" }),
+            "the class \"veg\" has no valid value",
+        );
+        fails(json!({}), "params.endmembers");
+        fails(json!({ "vector": two }), "field");
+        for bad in
+            [json!("soon"), json!("2020-13-01"), json!("2021-02-29"), json!("2020-01"), json!(2020.5), json!(true)]
+        {
+            fails(json!({ "vector": two, "field": "kind", "date": bad }), "date:");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn errors_are_an_event_and_the_exit_code() {
         setup();
