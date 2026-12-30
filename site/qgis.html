@@ -85,8 +85,14 @@
     <section id="needs">
       <h2><span class="n">02</span>What it needs</h2>
       <p>Janus installed on the computer, and QGIS 3.34 or later.</p>
-      <!-- TODO release: how the installer adds it -->
-      <p>The plugin comes with Janus. Under <span class="ui">Plugins → Janus</span> there are <span class="ui">Settings...</span>, for the CPU cores and the program to use, and <span class="ui">Check installation...</span>.</p>
+      <p>The plugin comes with Janus. Add it to QGIS in one of three ways:</p>
+      <ul>
+        <li>on Windows, tick <span class="ui">Add Janus's tools to QGIS</span> in the installer (the option appears if QGIS was opened at least once);</li>
+        <li>in Janus, <span class="ui">Help → QGIS plugin...</span>, then <span class="ui">Add to QGIS</span>;</li>
+        <li>in a terminal, <code>jn qgis install</code>.</li>
+      </ul>
+      <p>Then close QGIS, open it again and tick <b>Janus</b> in <span class="ui">Plugins → Manage and Install Plugins → Installed</span>. You do this once: when Janus is updated, its tools in QGIS are too.</p>
+      <p>Under <span class="ui">Plugins → Janus</span> there are <span class="ui">Settings...</span>, for the CPU cores and the program to use, and <span class="ui">Check installation...</span>.</p>
     </section>
 
     <section id="tools">

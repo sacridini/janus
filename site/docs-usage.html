@@ -480,7 +480,9 @@ Janus's DLLs stay out of other programs' way).</p>
     <section>
 <h2 id="command-line-without-a-window">Command line without a window<a class="anchor" href="#command-line-without-a-window" aria-label="Link to this section"></a></h2>
 <p>For another program (a QGIS plugin, a script), Janus lists and runs Zeit's tools
-and its own operations with no window, and answers in JSON on the standard output.</p>
+and its own operations with no window, and answers in JSON on the standard output.
+Janus's own plugin for QGIS works this way; <code>jn qgis install</code>, or <strong>Help → QGIS
+plugin...</strong>, adds it to QGIS (<a href="docs-install.html#in-qgis">Install</a>).</p>
 <p><code>jn tools</code> lists them (id, name, category), Zeit's tools first. <code>jn tools --json</code>
 prints one object:
 <code>janus</code> (the version), <code>protocol</code> (1), <code>cores</code>, <code>default_threads</code> (three quarters
