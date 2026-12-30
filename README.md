@@ -56,6 +56,11 @@ Accuracy and error-adjusted areas with confidence intervals (Olofsson et al.
 2014) come live as you label; several interpreters, adjudication, an HTML
 report. [Guide](https://sacridini.github.io/janus/validation.html)
 
+**In QGIS too.** 71 of Janus's tools in the Processing toolbox of QGIS 3.34 or
+later: on the layers you have open, in batch, in models and from Python. Janus
+computes in the background and the maps come back as layers.
+[Guide](https://sacridini.github.io/janus/qgis.html)
+
 ## Install
 
 Download the package for your system from the
@@ -64,7 +69,7 @@ carries GDAL and Zeit.
 
 | System | Package |
 |---|---|
-| Windows | `janus-<version>-setup.exe`: per-user installer, optional `jn` on `PATH` and *Open in Janus* in the right-click menu |
+| Windows | `janus-<version>-setup.exe`: per-user installer, optional `jn` on `PATH`, *Open in Janus* in the right-click menu and Janus's tools in QGIS |
 | macOS 15+ (Apple Silicon) | `janus-<version>-macos-arm64.dmg`: drag Janus to Applications; not notarized, so open it the first time with right click → Open |
 | Linux x86_64 | `janus-<version>-linux-x86_64.tar.xz`: portable, extract and run `jn` |
 

@@ -65,6 +65,7 @@
       <li><a href="#inputs">Giving a tool its inputs</a></li>
       <li><a href="#cores">CPU cores</a></li>
       <li><a href="#results">The results</a></li>
+      <li><a href="#open">Open in Janus</a></li>
       <li><a href="#scripts">Batch, models and Python</a></li>
       <li><a href="#list">The tools</a></li>
       <li><a href="#next">What next</a></li>
@@ -135,8 +136,18 @@
       </figure>
     </section>
 
+    <section id="open">
+      <h2><span class="n">07</span>Open in Janus</h2>
+      <p>The chart of a pixel, the pins and the fits are in Janus's own window. Right click a layer in QGIS's Layers panel, or select layers and use <span class="ui">Plugins → Janus</span>:</p>
+      <ul>
+        <li><span class="ui">Open in Janus</span> opens the selected layers, raster or vector, each as a layer of Janus.</li>
+        <li><span class="ui">Open as a time series in Janus</span> opens the selected rasters as one series, a file per date. With a single raster selected, it opens its whole folder.</li>
+      </ul>
+      <p>They go to the Janus window already open, or to a new one. Janus reads the same files. A vector layer that is not a whole file (filtered, in a database, in memory) goes as a copy, kept until QGIS closes.</p>
+    </section>
+
     <section id="scripts">
-      <h2><span class="n">07</span>Batch, models and Python</h2>
+      <h2><span class="n">08</span>Batch, models and Python</h2>
       <p>The tools are ordinary Processing algorithms:</p>
       <ul>
         <li><span class="ui">Run as Batch Process...</span> at the bottom of a tool's window runs it on many series.</li>
@@ -161,7 +172,7 @@ print(result[<span class="s">"OUTPUT_YOD"</span>])</code></pre>
     </section>
 
     <section id="list">
-      <h2><span class="n">08</span>The tools</h2>
+      <h2><span class="n">09</span>The tools</h2>
       <div class="tbl-wrap">
         <table class="tbl">
           <thead><tr><th>Group</th><th>Tools</th></tr></thead>
@@ -181,11 +192,11 @@ print(result[<span class="s">"OUTPUT_YOD"</span>])</code></pre>
     </section>
 
     <section id="next">
-      <h2><span class="n">09</span>What next</h2>
+      <h2><span class="n">10</span>What next</h2>
       <ul>
         <li><strong>Follow a guide</strong>: <a href="landtrendr.html?tab=qgis">LandTrendr</a>, <a href="ccdc.html?tab=qgis">CCDC</a>, <a href="unmixing.html">Spectral unmixing</a> and others show their tool in QGIS with pictures.</li>
         <li><strong>Choose a method</strong>: the <a href="methods.html">Methods</a> page, by your data and your question.</li>
-        <li><strong>Look at a pixel</strong>: the chart, the pins and the fits while you change a parameter are in Janus itself, not in QGIS.</li>
+        <li><strong>Look at a pixel</strong>: the chart, the pins and the fits while you change a parameter are in Janus itself: <a href="#open">open the layer there</a>.</li>
       </ul>
     </section>
 
