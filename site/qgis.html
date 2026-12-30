@@ -91,7 +91,7 @@
 
     <section id="tools">
       <h2><span class="n">03</span>Where the tools are</h2>
-      <p>Open <span class="ui">Processing → Toolbox</span> and then <span class="ui">Janus</span>. The groups are the categories of Janus's <span class="ui">Tools</span> menu. Every tool that computes something is there, 67 in all: the change detectors, the classifiers, the raster calculator, data preparation, downloads from satellite catalogs, tables and polygons (<a href="#list">the list is below</a>). What needs a window of its own is only in Janus: the chart, the interpretation of samples, the accuracy of a map.</p>
+      <p>Open <span class="ui">Processing → Toolbox</span> and then <span class="ui">Janus</span>. The groups are the categories of Janus's <span class="ui">Tools</span> menu. Every tool that computes something is there, 71 in all: the change detectors, the classifiers, the raster calculator, data preparation, downloads from satellite catalogs, field delineation, official alerts, tables and polygons (<a href="#list">the list is below</a>). What needs a window of its own is only in Janus: the chart, the interpretation of samples, the accuracy of a map, training a field model.</p>
     </section>
 
     <section id="inputs">
@@ -160,14 +160,14 @@ print(result[<span class="s">"OUTPUT_YOD"</span>])</code></pre>
         <table class="tbl">
           <thead><tr><th>Group</th><th>Tools</th></tr></thead>
           <tbody>
-            <tr><td>Change detection</td><td>Agreement of change maps, BEAST (Bayesian changepoints), BFAST, BFAST Lite, BFAST Monitor, CCDC, CCDC synthetic image, Change vector analysis (CVA), Change, aftereffect, trend (FORCE CAT), CODED (degradation), EWMACD (monitoring), iMAD (iteratively reweighted MAD), LandTrendr, Omnibus change test (Sentinel-1), Recovery (LandTrendr), S-CCD (stochastic CCDC), Tune a change tool.</td></tr>
-            <tr><td>Classification &amp; pattern recognition</td><td>Classify with a model, k-means clustering, Post-processing (classes), SOM clustering, Train a classifier, TWDTW classification.</td></tr>
-            <tr><td>Data preparation</td><td>Build series from files, Build virtual raster, Clear-sky observations (FORCE CSO), Co-register dates (AROSICS), Harmonize sensors, ImproPhe (FORCE), Interpolate (regular grid), Level 1C to surface reflectance (FORCE), NBAR (c-factor), Radiometric normalization (iMAD invariant pixels), Regularize series, Reproject, resample, clip, Save series as, Speckle filter, Spectral adjustment to Sentinel-2A (FORCE), Standardize (FORCE), Tmask (cloud screening), Topographic correction (C, SCS+C).</td></tr>
+            <tr><td>Change detection</td><td>Agreement of change maps, BEAST (Bayesian changepoints), BFAST, BFAST Lite, BFAST Monitor, CCDC, CCDC synthetic image, Change vector analysis (CVA), Change, aftereffect, trend (FORCE CAT), CODED (degradation), EWMACD (monitoring), iMAD (iteratively reweighted MAD), LandTrendr, Official deforestation alerts, Omnibus change test (Sentinel-1), Recovery (LandTrendr), S-CCD (stochastic CCDC), Tune a change tool.</td></tr>
+            <tr><td>Classification &amp; pattern recognition</td><td>Classify with a model, Field delineation, k-means clustering, Post-processing (classes), SOM clustering, Train a classifier, TWDTW classification.</td></tr>
+            <tr><td>Data preparation</td><td>Analysis-ready data (FORCE ARD chain), Build series from files, Build virtual raster, Clear-sky observations (FORCE CSO), Co-register dates (AROSICS), Harmonize sensors, ImproPhe (FORCE), Interpolate (regular grid), Level 1C to surface reflectance (FORCE), NBAR (c-factor), Radiometric normalization (iMAD invariant pixels), Regularize series, Reproject, resample, clip, Save series as, Speckle filter, Spectral adjustment to Sentinel-2A (FORCE), Standardize (FORCE), Tmask (cloud screening), Topographic correction (C, SCS+C).</td></tr>
             <tr><td>Download data</td><td>Download rainfall (CHIRPS), Satellite series from a catalog, Search a catalog for scenes.</td></tr>
             <tr><td>Raster calculator</td><td>Raster calculator.</td></tr>
             <tr><td>Spatial pattern analysis</td><td>Emerging hot spots, SNIC segmentation, Texture (GLCM).</td></tr>
             <tr><td>Spectral analysis</td><td>Minimum Noise Fraction (MNF), NDFI (spectral unmixing), Spectral unmixing (endmembers), Spectral unmixing (spectrum), Tasseled Cap (FORCE).</td></tr>
-            <tr><td>Temporal dynamics</td><td>AR(1) trend (remotePARTS), EOF / principal components, Fold by period (FORCE), Lagged correlation, Linear trend of a fold (FORCE), Mann-Kendall trend, Phenology, Polar phenology (FORCE), Temporal metrics (FORCE STM).</td></tr>
+            <tr><td>Temporal dynamics</td><td>AR(1) trend (remotePARTS), EOF / principal components, Fold by period (FORCE), Lagged correlation, Linear trend of a fold (FORCE), Mann-Kendall trend, Phenology, Polar phenology (FORCE), Temporal metrics (FORCE STM), Time series analysis (FORCE TSA chain).</td></tr>
             <tr><td>Vector &amp; tables</td><td>Areas of each value, Polygonize, Rasterize, Series at points and polygons, Zonal statistics.</td></tr>
           </tbody>
         </table>

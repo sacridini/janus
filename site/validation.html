@@ -445,6 +445,33 @@
         <p class="h">Reproduce it</p>
         <p>With the guide's data, <code>janus --shots alerts data out</code> runs LandTrendr, fetches DETER and GLAD-S2 and saves these screenshots (it needs the network).</p>
       </div>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Make a map of change dates, or open one. The pictures use the <span class="ui">Year of detection</span> of the <a href="landtrendr.html?tab=qgis">LandTrendr guide</a>, saved to a file.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → Official deforestation alerts</span>.</li>
+              <li><span class="ui">Alerts</span> stays at <span class="ui">DETER Amazon (INPE)</span>. In <span class="ui">Map of change to compare</span>, choose the map.</li>
+              <li><span class="ui">First day</span> 1 August 2016, <span class="ui">Last day</span> 31 December 2023.</li>
+              <li>Set <span class="ui">Agreement with the map</span> and <span class="ui">Comparison summary</span> to <span class="ui">Save to temporary file</span>.</li>
+              <li><span class="ui">Run</span>. The alerts are fetched, and the date of each pixel's first alert, its class, the agreement and the summary are added.</li>
+            </ol>
+            <p class="pytabs-note">Without a map of change, give the grid of a raster or an area and the tool only maps the alerts. GLAD, RADD and the integrated alerts are in the same list, and <span class="ui">A vector layer</span> takes your own dated polygons. The samples, their interpretation and the accuracy are done in Janus.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/validation-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/validation-tool.webp"><img src="assets/img/qgis/validation-tool.jpg" alt="The Official deforestation alerts window in QGIS: DETER Amazon, a map of change to compare, first day 1 August 2016, last day 31 December 2023." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/validation-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/validation-map.webp"><img src="assets/img/qgis/validation-map.jpg" alt="QGIS with the Agreement with the map layer over the circle of Rondônia: many small blue patches (only the map), larger purple ones (both) and orange ones (only the alerts)." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Agreement</b>: change in both, only in the map or only in the alerts.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <!-- ===================================================== -->

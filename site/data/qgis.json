@@ -212,28 +212,29 @@
   "note": "The pictures show Rondônia, not the coast of this guide. The test of a whole region (PARTS) is not among the QGIS tools: it is in Janus."
  },
  "tsa": {
-  "tool": "Temporal metrics (FORCE STM)",
+  "tool": "Time series analysis (FORCE TSA chain)",
   "category": "Temporal dynamics",
   "steps": [
-   "Add the EVI stack to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.",
-   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Temporal dynamics → Temporal metrics (FORCE STM)</span>.",
-   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack.",
-   "In <span class=\"ui\">Metrics</span>, tick <span class=\"ui\">Minimum</span>, <span class=\"ui\">Median</span>, <span class=\"ui\">Maximum</span> and <span class=\"ui\">Standard deviation</span>.",
-   "Keep <span class=\"ui\">Open the results in QGIS</span> ticked and <span class=\"ui\">Run</span>. One map per metric is written in the <span class=\"ui\">Folder of the results</span> and added to the project."
+   "Add the series to the map. The pictures use this guide's EVI series.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Temporal dynamics → Time series analysis (FORCE TSA chain)</span>.",
+   "In <span class=\"ui\">Series: layers open in QGIS, or files</span>, choose the series.",
+   "In <span class=\"ui\">Steps</span>, tick <span class=\"ui\">Interpolate</span>, <span class=\"ui\">Temporal metrics</span>, <span class=\"ui\">Fold by period</span> and <span class=\"ui\">Linear trend of a fold</span>. Below, each parameter starts with the name of its step; those of the other steps are not used.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>3470000, 3500000, 2590000, 2620000 [EPSG:3035]</code>.",
+   "<span class=\"ui\">Run</span>. The maps of every step are added in one group, and each step has a folder of its own."
   ],
   "figures": [
    {
     "src": "assets/img/qgis/tsa-tool.jpg",
-    "alt": "The Temporal metrics window in QGIS: one input, the metrics Minimum, Median, Maximum and Standard deviation chosen, Open the results in QGIS ticked and a temporary folder for the results.",
-    "caption": "<b>The tool's window</b>: a list of metrics and one folder for the maps."
+    "alt": "The Time series analysis (FORCE TSA chain) window in QGIS: one input, the steps interpolate, temporal metrics, fold by period and linear trend of a fold, and the parameters of each step.",
+    "caption": "<b>The chain's window</b>: the steps, then the parameters of each."
    },
    {
     "src": "assets/img/qgis/tsa-map.jpg",
-    "alt": "QGIS with the Standard deviation map of the EVI over western France, from dark purple (0.066) to yellow (0.189), with large dark patches in the south-west and small dark spots elsewhere.",
-    "caption": "<b>Standard deviation</b> of the EVI over the 25 years."
+    "alt": "QGIS with the Standard deviation map from dark purple (0.055) to yellow (0.17); the Layers panel lists the interpolated series, the metrics, the yearly means and the trend.",
+    "caption": "<b>The standard deviation of the EVI</b>, one of the ten layers of the run."
    }
   ],
-  "note": "This is one step of the chain, on the series as it is, without the interpolation. In QGIS each step is a tool of its own: <span class=\"ui\">Interpolate (regular grid)</span>, <span class=\"ui\">Fold by period (FORCE)</span>, <span class=\"ui\">Linear trend of a fold (FORCE)</span>, <span class=\"ui\">Change, aftereffect, trend (FORCE CAT)</span> and <span class=\"ui\">Polar phenology (FORCE)</span>."
+  "note": "A step the series cannot take is left out, and the log says why. Each step is also a tool of its own in the toolbox. The folder has <code>rerun.py</code>, the same chain in Python."
  },
  "envi": {
   "tool": "Change vector analysis (CVA)",
@@ -526,5 +527,54 @@
    }
   ],
   "note": "A Janus validation project works as the reference points too, when it has a calibration split. Type the parameters of the best set in the tool's own window to make its maps."
+ },
+ "fields": {
+  "tool": "Field delineation",
+  "category": "Classification &amp; pattern recognition",
+  "steps": [
+   "You need a Sentinel-2 series with red, green, blue and NIR. <span class=\"ui\">Janus → Download data → Satellite series from a catalog</span> downloads one: the pictures use <code>sentinel-2-c1-l2a</code> from September 2023 to July 2024, clouds under 10%, bands <code>red,green,blue,nir</code>, over <code>-55.75, -55.72, -12.60, -12.57 [EPSG:4326]</code>.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Classification &amp; pattern recognition → Field delineation</span>.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the series. <span class=\"ui\">Model</span> stays at Trazo3.",
+   "The first time, tick <span class=\"ui\">Download the weights if missing</span>: 204 MB, kept for the next runs.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Parcels</span>, the map of the fields and the probability of their interior are added."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/fields-tool.jpg",
+    "alt": "The Field delineation window in QGIS: the folder of the series, the model Trazo3, season windows found in the series, 21 days on each side, watershed parcels, a minimum area of 0.05 hectares.",
+    "caption": "<b>The tool's window</b>."
+   },
+   {
+    "src": "assets/img/qgis/fields-map.jpg",
+    "alt": "QGIS with the class map of the fields, green interiors and brown boundaries on light grey, and the outlines of the parcels over it: large fields at the right, small plots in the middle.",
+    "caption": "<b>The parcels</b>, as outlines over the map of the fields."
+   }
+  ],
+  "note": "Each parcel has its area and perimeter in the attribute table. The example is a small area near the one of this guide. A model trained in Janus works too: choose <span class=\"ui\">A trained model file</span>. Training is done in Janus."
+ },
+ "validation": {
+  "tool": "Official deforestation alerts",
+  "category": "Change detection",
+  "steps": [
+   "Make a map of change dates, or open one. The pictures use the <span class=\"ui\">Year of detection</span> of the <a href=\"landtrendr.html?tab=qgis\">LandTrendr guide</a>, saved to a file.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → Official deforestation alerts</span>.",
+   "<span class=\"ui\">Alerts</span> stays at <span class=\"ui\">DETER Amazon (INPE)</span>. In <span class=\"ui\">Map of change to compare</span>, choose the map.",
+   "<span class=\"ui\">First day</span> 1 August 2016, <span class=\"ui\">Last day</span> 31 December 2023.",
+   "Set <span class=\"ui\">Agreement with the map</span> and <span class=\"ui\">Comparison summary</span> to <span class=\"ui\">Save to temporary file</span>.",
+   "<span class=\"ui\">Run</span>. The alerts are fetched, and the date of each pixel's first alert, its class, the agreement and the summary are added."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/validation-tool.jpg",
+    "alt": "The Official deforestation alerts window in QGIS: DETER Amazon, a map of change to compare, first day 1 August 2016, last day 31 December 2023.",
+    "caption": "<b>The tool's window</b>."
+   },
+   {
+    "src": "assets/img/qgis/validation-map.jpg",
+    "alt": "QGIS with the Agreement with the map layer over the circle of Rondônia: many small blue patches (only the map), larger purple ones (both) and orange ones (only the alerts).",
+    "caption": "<b>Agreement</b>: change in both, only in the map or only in the alerts."
+   }
+  ],
+  "note": "Without a map of change, give the grid of a raster or an area and the tool only maps the alerts. GLAD, RADD and the integrated alerts are in the same list, and <span class=\"ui\">A vector layer</span> takes your own dated polygons. The samples, their interpretation and the accuracy are done in Janus."
  }
 }

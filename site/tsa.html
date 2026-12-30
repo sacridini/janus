@@ -158,20 +158,21 @@
           <div class="pytabs-panel">
             <p class="pytabs-h">In QGIS</p>
             <ol>
-              <li>Add the EVI stack to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.</li>
-              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Temporal dynamics → Temporal metrics (FORCE STM)</span>.</li>
-              <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack.</li>
-              <li>In <span class="ui">Metrics</span>, tick <span class="ui">Minimum</span>, <span class="ui">Median</span>, <span class="ui">Maximum</span> and <span class="ui">Standard deviation</span>.</li>
-              <li>Keep <span class="ui">Open the results in QGIS</span> ticked and <span class="ui">Run</span>. One map per metric is written in the <span class="ui">Folder of the results</span> and added to the project.</li>
+              <li>Add the series to the map. The pictures use this guide's EVI series.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Temporal dynamics → Time series analysis (FORCE TSA chain)</span>.</li>
+              <li>In <span class="ui">Series: layers open in QGIS, or files</span>, choose the series.</li>
+              <li>In <span class="ui">Steps</span>, tick <span class="ui">Interpolate</span>, <span class="ui">Temporal metrics</span>, <span class="ui">Fold by period</span> and <span class="ui">Linear trend of a fold</span>. Below, each parameter starts with the name of its step; those of the other steps are not used.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>3470000, 3500000, 2590000, 2620000 [EPSG:3035]</code>.</li>
+              <li><span class="ui">Run</span>. The maps of every step are added in one group, and each step has a folder of its own.</li>
             </ol>
-            <p class="pytabs-note">This is one step of the chain, on the series as it is, without the interpolation. In QGIS each step is a tool of its own: <span class="ui">Interpolate (regular grid)</span>, <span class="ui">Fold by period (FORCE)</span>, <span class="ui">Linear trend of a fold (FORCE)</span>, <span class="ui">Change, aftereffect, trend (FORCE CAT)</span> and <span class="ui">Polar phenology (FORCE)</span>.</p>
+            <p class="pytabs-note">A step the series cannot take is left out, and the log says why. Each step is also a tool of its own in the toolbox. The folder has <code>rerun.py</code>, the same chain in Python.</p>
             <figure class="fig">
-              <a href="assets/img/qgis/tsa-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tsa-tool.webp"><img src="assets/img/qgis/tsa-tool.jpg" alt="The Temporal metrics window in QGIS: one input, the metrics Minimum, Median, Maximum and Standard deviation chosen, Open the results in QGIS ticked and a temporary folder for the results." width="1000" height="720" loading="lazy"></picture></a>
-              <figcaption><b>The tool's window</b>: a list of metrics and one folder for the maps.</figcaption>
+              <a href="assets/img/qgis/tsa-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tsa-tool.webp"><img src="assets/img/qgis/tsa-tool.jpg" alt="The Time series analysis (FORCE TSA chain) window in QGIS: one input, the steps interpolate, temporal metrics, fold by period and linear trend of a fold, and the parameters of each step." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The chain's window</b>: the steps, then the parameters of each.</figcaption>
             </figure>
             <figure class="fig">
-              <a href="assets/img/qgis/tsa-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tsa-map.webp"><img src="assets/img/qgis/tsa-map.jpg" alt="QGIS with the Standard deviation map of the EVI over western France, from dark purple (0.066) to yellow (0.189), with large dark patches in the south-west and small dark spots elsewhere." width="1500" height="900" loading="lazy"></picture></a>
-              <figcaption><b>Standard deviation</b> of the EVI over the 25 years.</figcaption>
+              <a href="assets/img/qgis/tsa-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tsa-map.webp"><img src="assets/img/qgis/tsa-map.jpg" alt="QGIS with the Standard deviation map from dark purple (0.055) to yellow (0.17); the Layers panel lists the interpolated series, the metrics, the yearly means and the trend." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>The standard deviation of the EVI</b>, one of the ten layers of the run.</figcaption>
             </figure>
             <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
           </div>

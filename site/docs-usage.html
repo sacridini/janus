@@ -65,6 +65,11 @@
         </ol>
       </li>
       <li><a href="#command-line">Command line</a></li>
+      <li><a href="#command-line-without-a-window">Command line without a window</a>
+        <ol>
+          <li><a href="#januss-operations">Janus's operations</a></li>
+        </ol>
+      </li>
       <li><a href="#mcp-server">MCP server</a></li>
       <li><a href="#using-the-window">Using the window</a></li>
       <li><a href="#zeit-tools">Zeit tools</a>
@@ -473,6 +478,122 @@ Janus's DLLs stay out of other programs' way).</p>
     </section>
 
     <section>
+<h2 id="command-line-without-a-window">Command line without a window<a class="anchor" href="#command-line-without-a-window" aria-label="Link to this section"></a></h2>
+<p>For another program (a QGIS plugin, a script), Janus lists and runs Zeit's tools
+and its own operations with no window, and answers in JSON on the standard output.</p>
+<p><code>jn tools</code> lists them (id, name, category), Zeit's tools first. <code>jn tools --json</code>
+prints one object:
+<code>janus</code> (the version), <code>protocol</code> (1), <code>cores</code>, <code>default_threads</code> (three quarters
+of the cores), <code>categories</code> in the menu's order, <code>tools</code> (each with what it
+requires, its parameters and its outputs), <code>operations</code> (below) and <code>colormaps</code>:
+every colormap of Janus by name, each <code>{"kind": ..., "colours": ["#rrggbb", ...]}</code>. The kind is
+<code>sequential</code>, <code>diverging</code>, <code>cyclic</code>, <code>qualitative</code> or <code>classes</code> (Janus's own
+colours of a tool's classes); a continuous one has 33 colours equally spaced along
+it, a qualitative one or a <code>classes</code> one its own, class k taking the k-th.</p>
+<p><code>jn run job.json [--threads N]</code> runs one. The job takes the arguments of the MCP
+server's <code>run_tool</code> (below): <code>tool</code>, <code>series</code>, <code>params</code>, <code>roles</code>, <code>window</code> or
+<code>bbox</code> or <code>bbox_lonlat</code>, <code>maps</code>, <code>coarse</code>, <code>input</code>, <code>samples</code>, <code>vector</code>, <code>field</code>,
+<code>date</code>, and <code>output_dir</code>, which it must name. Relative paths are taken from the
+current folder.</p>
+<p>Places with a class are <code>samples</code>, or a <code>vector</code> file (points or polygons) and its
+class <code>field</code> (also <code>layer</code>, and <code>max_pixels</code> taken from each polygon, 50): TWDTW
+makes its patterns from them (each class's mean series), <code>unmix</code> and
+<code>unmix_spectrum</code> their endmembers (one a class), when <code>params</code> has none. <code>unmix</code>
+takes each band's median over the class's pixels and all the dates, or with
+<code>date</code> the mean of the pixels at that date; <code>unmix_spectrum</code> the mean spectrum.
+The quality band's mask applies.</p>
+<p><code>date</code> is <code>"YYYY-MM-DD"</code> or a year, and names the series' nearest date (a year:
+one of its dates, nearest its middle): the map's date, the last by default, which
+MNF and the CCDC synthetic image use when their own <code>date</code> is 0.</p>
+<div class="code-wrap doc-code"><div class="code-bar">json</div><pre class="code"><code class="language-json">{ "tool": "landtrendr", "series": "D:/data/ndvi_annual", "output_dir": "D:/results/landtrendr",
+  "params": { "max_segments": 4 }, "threads": 8 }</code></pre></div>
+<p>The threads are <code>--threads</code>, else the job's <code>threads</code>, else <code>default_threads</code>,
+never more than the cores. Each line of the answer is an event, in this order:</p>
+<div class="code-wrap doc-code"><pre class="code"><code>{"event":"start","tool":"landtrendr","name":"LandTrendr","threads":8,"cores":20}
+{"event":"progress","share":0.42,"text":"rows 512/1200, ..."}
+{"event":"output","id":"yod","name":"...","path":"D:\\results\\landtrendr\\landtrendr_yod.tif","colormap":"Viridis"}
+{"event":"done","folder":"D:\\results\\landtrendr","window":[0,0,1200,1200],"seconds":12.3}</code></pre></div>
+<p>A series of one file whose bands are one image (not dates) takes
+<code>"one_date": true</code> (<code>{"path": ..., "one_date": true}</code>); a tool that reads bands
+(MNF, tasseled cap, NDFI, unmixing...) reads a lone file of several bands without
+dates so by itself.</p>
+<p>An output also has <code>unit</code>, <code>classes</code>, <code>range</code>, <code>series</code>, <code>vector</code> and <code>hidden</code>
+when they apply. A <code>{"event":"warning","message":...}</code> tells of what a run left
+undone or what went badly without failing (ImproPhe's layers without fine
+scenes; an operation's <code>warnings</code>, below). A failure ends the lines with
+<code>{"event":"error","message":"..."}</code> and the exit code 1. To stop a run, end its
+process. Read the lines by their <code>event</code>, and skip any you do not know. Besides
+the results, the folder of a series' run gets <code>job.json</code> (what the engine ran) and
+the VRTs it read.</p>
+<h3 id="januss-operations">Janus's operations<a class="anchor" href="#januss-operations" aria-label="Link to this section"></a></h3>
+<p><code>operations</code> are what Janus does besides Zeit's tools: download (CHIRPS, STAC),
+prepare a series (regularize, speckle, harmonize, warp, save, build, VRT), the raster
+calculator, train and apply a classifier, vectors and tables, tuning a change
+tool, official deforestation alerts, field delineation and the two FORCE chains. Each has <code>id</code>, <code>name</code>, <code>category</code>, <code>description</code>, <code>params</code> and <code>outputs</code>. A
+job is <code>{"tool": &lt;id&gt;, "output_dir": ..., &lt;param id&gt;: &lt;value&gt;, ...}</code>; a dotted id is
+a nested key (<code>composite.method</code>: <code>{"composite": {"method": ...}}</code>), and a key the
+operation does not have is an error.</p>
+<p>A param has <code>id</code>, <code>label</code>, <code>type</code> and may have <code>default</code>, <code>help</code>, <code>unit</code>, <code>min</code>,
+<code>max</code>, <code>options</code>, <code>labels</code>, <code>optional</code> (may be left out), <code>advanced</code> and <code>when</code>
+(meaningful only when the params named have one of those values; for a <code>multi</code>
+param: when one of the values is among those chosen). The types are
+those of the tools and:</p>
+<div class="tbl-wrap"><table class="tbl">
+<thead><tr><th>type</th><th>value</th></tr></thead>
+<tbody>
+<tr><td><code>series</code></td><td>a path, or <code>{paths, band, expression, qa_band, qa_rule}</code></td></tr>
+<tr><td><code>raster</code>, <code>vector</code>, <code>file</code> (<code>ext</code>), <code>folder</code></td><td>a path; <code>rasters</code> a list of them</td></tr>
+<tr><td><code>field</code></td><td>a field of the vector param <code>of</code></td></tr>
+<tr><td><code>extent</code></td><td>the keys <code>window</code>, <code>bbox</code> or <code>bbox_lonlat</code> (not the param's id)</td></tr>
+<tr><td><code>extent_lonlat</code></td><td><code>[lon_min, lat_min, lon_max, lat_max]</code></td></tr>
+<tr><td><code>crs</code>, <code>date</code>, <code>month</code>, <code>formula</code></td><td>text: <code>EPSG:n</code> or WKT, <code>YYYY-MM-DD</code>, <code>YYYY-MM</code>, the calculator's</td></tr>
+<tr><td><code>ints</code></td><td>a list of whole numbers</td></tr>
+<tr><td><code>layers</code></td><td>an object, a name to a series, as the formula calls them</td></tr>
+</tbody>
+</table></div>
+<p>An output has <code>id</code>, <code>name</code> and <code>kind</code> (<code>raster</code>, <code>vector</code>, <code>table</code> a CSV, <code>model</code>,
+<code>series</code>, <code>file</code>), and <code>dst</code> when the job may name its path in that key; the others
+go to <code>output_dir</code>. One <code>output</code> event tells each output made (some are not: the
+calculator writes a <code>result</code> image or a <code>series</code>). A series' <code>path</code> is its folder,
+or a pattern (<code>dir/name_*.tif</code>) when the folder has other rasters, with <code>files</code>
+(how many) and <code>first</code>. Before <code>done</code> comes <code>{"event":"result","value":{...}}</code>, the
+operation's answer (as the MCP server's), its lists cut at 200 entries.</p>
+<div class="code-wrap doc-code"><div class="code-bar">json</div><pre class="code"><code class="language-json">{ "tool": "regularize", "series": "D:/data/s2", "step": "month", "fill": "linear",
+  "output_dir": "D:/results/monthly" }</code></pre></div>
+<p>An answer may have <code>warnings</code>; each is told as a <code>warning</code> event before the
+<code>result</code>, and is not in it. <code>train_classifier</code> warns of the samples left out for
+having a value on fewer than <code>min_valid</code> % of the dates (and of the classes left
+with none; the answer has <code>samples_given</code> and <code>samples_left_out</code>), and fails when
+fewer than two classes keep samples. <code>classify</code> warns when no pixel, or under 1%
+of the area's, was classified.</p>
+<ul>
+<li><code>official_alerts</code>: DETER (Amazon or Cerrado, fetched from TerraBrasilis), a
+<code>vector</code> of dated polygons, or GLAD-L, GLAD-S2, RADD or integrated alert rasters
+(<code>files</code>, or read over the network when empty), on the grid of <code>like</code>, of <code>map</code>,
+or of <code>bbox_lonlat</code>. It writes <code>date</code> (the decimal year of each pixel's first
+alert, within <code>start</code> and <code>end</code>) and <code>confidence</code> (the class, 1 the lowest);
+<code>min_confidence</code> drops the lower ones of a raster product. With <code>map</code> (a map of
+change dates) it also writes the agreement map and the CSVs <code>summary</code>,
+<code>classes</code>, <code>alerts</code> and <code>lags</code>, as Validation &gt; Alerts does.</li>
+<li><code>delineate_fields</code>: as Tools &gt; Classification &amp; pattern recognition &gt; Field
+delineation. A checkpoint not on the machine is downloaded only with
+<code>"download": true</code> (204 MB for the Trazo ones, 53 MB for FTW B3, CC-BY-4.0).
+It writes the <code>parcels</code> polygons (<code>dst</code>), the <code>class</code>, <code>interior</code>, <code>boundary</code>
+and <code>parcel_ids</code> maps, and <code>distance</code> for a temporal model.</li>
+<li><code>tsa_chain</code> and <code>ard_chain</code>: the chains of Time series analysis and of
+Analysis-ready data. <code>steps</code> lists those to run (the windows' defaults when
+left out), a step's parameters are nested under its id
+(<code>{"fold": {"by": "month"}}</code>), and ARD takes <code>coarse</code> (ImproPhe) and <code>roles</code>
+(<code>{"roles": {"sza": 7}}</code>). Each step writes into <code>NN_step</code> under <code>output_dir</code>.
+The declared outputs <code>maps</code> and <code>series</code> stand for what the steps write: each
+event's <code>id</code> is <code>&lt;step&gt;.&lt;output&gt;</code> (<code>fold.mean</code>, <code>nbar.harmonized</code>), with
+<code>kind</code> <code>raster</code>, <code>series</code> or <code>file</code>; <code>hidden</code> marks what the windows keep from
+the layers. <code>script</code> is the chain in Python. A step the series cannot take is
+left out and told as a warning.</li>
+</ul>
+    </section>
+
+    <section>
 <h2 id="mcp-server">MCP server<a class="anchor" href="#mcp-server" aria-label="Link to this section"></a></h2>
 <p><code>janus mcp</code> (or <code>jn mcp</code>) makes Janus a server of the <strong>Model Context Protocol</strong>
 on its standard input and output: an assistant (Claude Desktop, Claude Code,
@@ -492,7 +613,7 @@ answer. Long calls report their progress and stop when the client cancels them.
 <tr><td><code>check_expression</code></td><td>a raster calculator text planned over named layers: the result (dates or an image), grid, layers read, or the error's line and column</td></tr>
 <tr><td><code>calculate</code></td><td>the text computed: a COG per date (or VRTs computed when read)</td></tr>
 <tr><td><code>list_tools</code>, <code>describe_tool</code></td><td>Zeit's tools, their parameters and outputs</td></tr>
-<tr><td><code>run_tool</code></td><td>a Zeit tool on a series or an area of it (BFAST, CCDC, LandTrendr, trends, phenology...); TWDTW from samples (each class's mean series its pattern); the SOM's and k-means' clusters named by the samples' classes; the tools on maps (agreement of change maps) on <code>maps</code></td></tr>
+<tr><td><code>run_tool</code></td><td>a Zeit tool on a series or an area of it (BFAST, CCDC, LandTrendr, trends, phenology...); TWDTW from samples or a vector (each class's mean series its pattern), the unmixing's endmembers from them, and <code>date</code> as <a href="#command-line-without-a-window">above</a>; the SOM's and k-means' clusters named by the samples' classes; the tools on maps (agreement of change maps) on <code>maps</code></td></tr>
 <tr><td><code>tune_tool</code></td><td>a change tool's parameters searched on reference points (a validation project's calibration split, or a vector file with a date field), as <a href="#tuning-on-samples">Tuning on samples</a>: the sets sorted with their scores, the Pareto front, the partial rank correlation of each parameter, the k-fold optimism of the best set; <code>tune.json</code> and <code>tune.py</code> (the same search in Python) in the folder</td></tr>
 <tr><td><code>regularize</code></td><td>a fixed step (16 days, month, year): median, medoid or clearest date, gaps filled</td></tr>
 <tr><td><code>speckle</code></td><td>a radar series through Quegan's multitemporal filter or Lee's</td></tr>
@@ -568,6 +689,7 @@ without data); a place is
 <tr><td>Animation</td><td>File → Export animation (<code>Ctrl+Shift+A</code>): dates (from, to, step), frame rate, resolution, GIF / MP4 / WebM, date stamp, legend, scale bar, pins, ROI and vector layers; see <a href="#animation-gif-mp4-webm">Animation</a></td></tr>
 <tr><td>Time</td><td><code>←</code>/<code>→</code> previous/next date, <code>P</code> play/pause, click or drag on the chart; the time bar above the map (play, the date slider, the speed) shows with a series of two dates or more, not with a single image or vector layers alone. Under the slider, each date's <strong>availability</strong>: a bar as tall as the share of the visible area that is valid on that date (no cloud, no gap; of the overview), red under half; the pointer over it gives the share, a click goes to the date</td></tr>
 <tr><td>Map mode, colormap, range</td><td><strong>Display</strong> panel, for the active layer (range is automatic 2–98%, or typed, or dragged on the histogram)</td></tr>
+<tr><td>Colormaps</td><td>a click on the colormap's strip (the <strong>Display</strong> panel, a graduated vector style, a map's settings, the embeddings) opens them all under their groups, with a filter by name: <em>Sequential</em> (Viridis, Plasma, Magma, Inferno, Cividis, Batlow, Lajolla, Bamako, Davos, Thermal, Haline, Algae, Ice, Matter, Rain...), <em>ColorBrewer sequential</em>, <em>Diverging</em> (RdBu, BrBG, PiYG, Spectral, RdYlGn, RdYlBu, PuOr, PRGn, Coolwarm, Vik, Roma, Cork, Balance), <em>Cyclic</em> (Twilight, RomaO, Phase), <em>Rainbow and terrain</em> (Jet, Turbo, Terrain, Oleron), <em>Qualitative</em> (Tab10, Tab20, Set2, Set3, Accent, Dark2, Okabe-Ito, Tol bright, Tol muted, Glasbey 32...) and Janus's own class colours. A diverging map of a run has its middle at 0 when its values cross it. <strong>Palette</strong> in a class legend (a categorical series, a vector layer coloured by category, a class map) recolours every class with a qualitative one, the colours again past its end; each colour can still be changed by hand. A class map of a run with more classes than its colours takes Paired (to 12), Tab20 (to 20) or Glasbey 32</td></tr>
 <tr><td>Stretch</td><td><strong>Display</strong> panel → <em>Stretch</em>, beside <em>Auto</em>, per layer and kept in its style: <em>Percentiles</em> (2–98% by default, either end set), <em>Min-max</em>, or the <em>Mean ± kσ</em> (k set). The symmetric modes (anomaly, difference, trend) take it of the absolute values; a drop's magnitude and the seasonal peak start at 0; R² and the drop's date are unchanged. <strong>Visible area</strong> (also in the palette, <em>Stretch to visible area</em>) takes the stretch of the pixels in view and keeps it as a fixed range; <em>Auto</em> goes back. Only for the active series</td></tr>
 <tr><td>Layer properties</td><td><strong>Properties...</strong> in a layer's menu in the <strong>Layers</strong> panel (a series, a map a run made, a vector layer) or <strong>Layers → Layer properties</strong> in the palette: the <em>Summary</em> tab (the file, its driver and size on disk, the grid, the CRS with its code, units and area of use, the extent in the CRS and in longitude and latitude, the bands with type, no data, colour, scale and offset, overviews and blocks, the storage, the metadata and subdatasets; a vector layer's geometry, number of features and fields) and the <code>gdalinfo</code> / <code>ogrinfo</code> text with <em>Copy all</em>. Read by GDAL's own utilities on a thread, with no statistics; a map not saved shows its grid</td></tr>
 <tr><td>Histogram</td><td><strong>Display</strong> panel, under the range: the values shown (0.5–99.5% of them) filled in the colours the map gives them, dimmed outside the range, the colormap strip under it; drag a triangle (or its line) to move an end of the range, between them to move both, double click for the automatic range again; the pointer over it shows a bar's values and share. <strong>Click a bar</strong> to highlight its pixels on the map, the others dimmed to grey (click it again: none); <strong>Shift + click</strong> adds bars, <strong>Shift + drag</strong> a range of values; its share of the pixels under the histogram, <em>Clear</em> to end it. With <em>Largest drop: date</em>, a bar is a date: what dropped then. <code>--mode NAME,highlight=LO:HI</code> from the command line</td></tr>

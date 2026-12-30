@@ -132,6 +132,32 @@
         <figcaption><b>The parcels</b> over the NDVI of three dates: an outline a field.</figcaption>
       </figure>
       <p>430 parcels cover 10 752 ha here: 25 ha on average, the largest 483 ha. Each polygon has its <code>area_ha</code>, <code>perimeter_m</code>, <code>pixels</code> and <code>mean_interior</code> (the network's mean certainty in it), so the GeoPackage opens in QGIS as it is. In Janus, <kbd>Alt</kbd> + hover shows a parcel's attributes, <kbd>Alt</kbd> + click makes it the ROI, and the chart then gives its mean series.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>You need a Sentinel-2 series with red, green, blue and NIR. <span class="ui">Janus → Download data → Satellite series from a catalog</span> downloads one: the pictures use <code>sentinel-2-c1-l2a</code> from September 2023 to July 2024, clouds under 10%, bands <code>red,green,blue,nir</code>, over <code>-55.75, -55.72, -12.60, -12.57 [EPSG:4326]</code>.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Classification &amp; pattern recognition → Field delineation</span>.</li>
+              <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the series. <span class="ui">Model</span> stays at Trazo3.</li>
+              <li>The first time, tick <span class="ui">Download the weights if missing</span>: 204 MB, kept for the next runs.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Parcels</span>, the map of the fields and the probability of their interior are added.</li>
+            </ol>
+            <p class="pytabs-note">Each parcel has its area and perimeter in the attribute table. The example is a small area near the one of this guide. A model trained in Janus works too: choose <span class="ui">A trained model file</span>. Training is done in Janus.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/fields-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/fields-tool.webp"><img src="assets/img/qgis/fields-tool.jpg" alt="The Field delineation window in QGIS: the folder of the series, the model Trazo3, season windows found in the series, 21 days on each side, watershed parcels, a minimum area of 0.05 hectares." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/fields-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/fields-map.webp"><img src="assets/img/qgis/fields-map.jpg" alt="QGIS with the class map of the fields, green interiors and brown boundaries on light grey, and the outlines of the parcels over it: large fields at the right, small plots in the middle." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>The parcels</b>, as outlines over the map of the fields.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="accuracy">
