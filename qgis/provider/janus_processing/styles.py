@@ -13,12 +13,14 @@ from qgis.core import (
     QgsCategorizedSymbolRenderer,
     QgsColorRampLegendNodeSettings,
     QgsColorRampShader,
+    QgsFillSymbol,
     QgsPalettedRasterRenderer,
     QgsProcessingLayerPostProcessorInterface,
     QgsRasterShader,
     QgsRendererCategory,
     QgsSingleBandPseudoColorRenderer,
     QgsSymbol,
+    QgsVectorLayer,
 )
 from qgis.PyQt.QtGui import QColor
 
@@ -144,10 +146,12 @@ def of(colormaps, path, event, output=None):
     """(colormap, scale, classes, labels) of a map Janus wrote, from its event (and the output's descriptor)."""
     output = output or {}
     classes = event.get("classes")
-    if event.get("unit") == "segment":
+    if event.get("unit") in ("segment", "parcel"):
         found = labels(path)
         return (palette(colormaps, "Glasbey 32"), None, None, found) if found else None
     colormap = palette(colormaps, event.get("colormap") or output.get("colormap"), classes)
+    if classes and event.get("class_colors"):
+        colormap = {"kind": "classes", "colours": [QColor(*c).name() for c in event["class_colors"]]}
     scale = None if classes else limits(path, colormap["kind"], event.get("range"))
     return colormap, scale, classes, None
 
@@ -187,8 +191,13 @@ class Painted(QgsProcessingLayerPostProcessorInterface):
         super().__init__()
         self.algorithm, self.output, self.name = algorithm, output, name
         self.colormap, self.scale, self.classes, self.segments = colormap, scale, classes, segments
-        self.polygons = None
+        self.polygons, self.outlines = None, False
         _painters.append(self)
+
+    def only_outlines(self):
+        """Polygons without a fill, to be seen over an image."""
+        self.outlines = True
+        return self
 
     def by_value(self, colormaps):
         """Polygons coloured by the value of the raster they come from."""
@@ -200,6 +209,9 @@ class Painted(QgsProcessingLayerPostProcessorInterface):
             _painters.remove(self)
         if self.name:
             layer.setName(self.name)
+        if self.outlines and isinstance(layer, QgsVectorLayer):
+            layer.renderer().setSymbol(QgsFillSymbol.createSimple(
+                {"style": "no", "outline_color": "#202020", "outline_width": "0.4"}))
         if self.polygons:
             paint_values(layer, self.polygons)
         if self.colormap and not chosen(self.algorithm, self.output):

@@ -39,6 +39,14 @@ GEOMETRIES = {("warp", "cutline"): POLYGONS, ("zonal", "vector"): POLYGONS,
 SUFFIXES = {"table": (".csv",), "model": (".janusmodel",), "vector": (".gpkg",), "raster": (".tif", ".tiff")}
 # outputs written only with a switch of the form on
 SWITCHED = {"classify": {"aoa": ("di", "aoa", "lpd", "accuracy")}}
+# the outputs asked for unless the user says otherwise, when they are not the first three; and what others need
+ASKED = {"official_alerts": ("date", "confidence")}
+NOTES = {("official_alerts", o): "Needs a map of change to compare." for o in
+         ("agreement", "summary", "classes", "alerts", "lags")} | {("official_alerts", "polygons"): "Of DETER only."}
+EVERY_BAND = ("delineate_fields", "ard_chain")    # they find the bands they read by their names
+CHAINS = ("tsa_chain", "ard_chain")
+ONLINE = {"official_alerts": "the internet, for DETER and for alerts without files",
+          "delineate_fields": "the internet, once, to download a model"}
 A_LAYER = [AUTOMATIC, *NAMES]
 
 
@@ -89,8 +97,9 @@ def for_qgis(op):
             suffixes = (".tif", ".tiff", ".nc", ".zarr")
         elif name == "train_classifier" and o["id"] == "log":
             suffixes = (".log",)
-        made.append({**o, "vector": o["kind"] == "vector", "suffixes": suffixes, "when": switched.get(o["id"])})
-    return {**op, "params": listed, "outputs": made, "input": "operation", "requires": {},
+        made.append({**o, "vector": o["kind"] == "vector", "suffixes": suffixes, "when": switched.get(o["id"]),
+                     "note": NOTES.get((name, o["id"]))})
+    return {**op, "asked": ASKED.get(name), "params": listed, "outputs": made, "input": "operation", "requires": {},
             "folder": any(o["kind"] == "series" for o in made) or name == "tune_tool"}
 
 
@@ -119,7 +128,8 @@ def _when(op, p):
     for name, values in (p.get("when") or {}).items():
         other = next(q for q in op["params"] if q["id"] == name)
         labels = dict(zip(other.get("options", []), other.get("labels", [])))
-        said.append(f"{other['label']} is {' or '.join(labels.get(v, str(v)) for v in values)}")
+        verb = "include" if other["type"] == "multi" else "is"
+        said.append(f"{other['label']} {verb} {' or '.join(labels.get(v, str(v)) for v in values)}")
     return f"Used when {' and '.join(said)}." if said else ""
 
 
@@ -138,14 +148,19 @@ def _series(add, op, p):
         "A folder with one raster per date, the date in each file's name.")
     if key != "SERIES" or not needed:
         return
-    add(QgsProcessingParameterNumber("BAND", "Band (of files with several bands)", compat.INTEGER, 1, True, 1),
-        "The band read from each date's file.")
-    add(QgsProcessingParameterString("EXPRESSION", "Index or formula instead of a band (NDVI, EVI...)", optional=True),
-        "An index by name or a formula of the bands; the files' bands need names.")
+    if op["id"] not in EVERY_BAND:
+        _band(add)
     add(QgsProcessingParameterNumber("QA_BAND", "Quality band (cloud mask)", compat.INTEGER, None, True, 1),
         "The band of each file whose codes mask cloud, shadow, cirrus and snow (not water). Not set: found by its "
         "name, when the files have one.", True)
     add(params.qa_rule(), "How the quality band's values are read.", True)
+
+
+def _band(add):
+    add(QgsProcessingParameterNumber("BAND", "Band (of files with several bands)", compat.INTEGER, 1, True, 1),
+        "The band read from each date's file.")
+    add(QgsProcessingParameterString("EXPRESSION", "Index or formula instead of a band (NDVI, EVI...)", optional=True),
+        "An index by name or a formula of the bands; the files' bands need names.")
 
 
 def _layers(add, op, p):
@@ -214,7 +229,9 @@ def _add_one(add, op, p):
 
 def _is_on(op, p, value):
     """Whether the parameter counts, by its `when`; `value(id)` is another's."""
-    return all(value(name) in values for name, values in (p.get("when") or {}).items())
+    def holds(now, values):    # (of several options: one of the values is among those chosen)
+        return any(v in values for v in now) if isinstance(now, list) else now in values
+    return all(holds(value(name), values) for name, values in (p.get("when") or {}).items())
 
 
 def _ints(text, label):
@@ -395,6 +412,12 @@ def problem(op, parameters):
             return f"Give: {p['label']}."
     if op["id"] in ("build_series", "build_vrt") and not any(inputs.given(parameters, k) for k in ("FILES", "FOLDER")):
         return "Give the files, or their folder."
+    if op["id"] == "official_alerts":
+        if not any(inputs.given(parameters, k) for k in ("LIKE", "MAP", "BBOX_LONLAT")):
+            return "Give the grid of a raster, a map of change or an area."
+        if parameters.get("SOURCE") == "vector" and not (
+                inputs.given(parameters, "VECTOR") and inputs.given(parameters, "DATE_FIELD")):
+            return "Give the alert polygons and their date field."
     if op["id"] == "rasterize" and str(parameters.get("BURN")) == "attribute" and not inputs.given(parameters, "FIELD"):
         return "Give the field whose value is written."
     return None
@@ -453,7 +476,8 @@ class OperationAlgorithm(JanusAlgorithm):
                                             "from the file names.") if t)
             return help_of(op, p) + (f" ({p['unit']})" if p.get("unit") else "")
 
-        needs = "<p><b>Needs:</b> the internet.</p>" if op["category"] == "Download data" else ""
+        needs = "the internet" if op["category"] == "Download data" else ONLINE.get(op["id"])
+        needs = f"<p><b>Needs:</b> {needs}.</p>" if needs else ""
         return (f"<p>{e(op['description'])}</p>{needs}"
                 + rows("Inputs", [(p["label"], text(p)) for p in op["params"] if _is_input(p)])
                 + rows("Parameters", [(p["label"], text(p)) for p in op["params"] if not _is_input(p)]
@@ -509,7 +533,7 @@ class OperationAlgorithm(JanusAlgorithm):
         # (a colormap only where Janus gives one: an image or a mosaic keeps QGIS's colours)
         if event.get("classes") or event.get("colormap"):
             return styles.of(self.colormaps, path, event, output)
-        if self.tool["id"] == "calculate" and event.get("kind") == "raster":
+        if self.tool["id"] in ("calculate", *CHAINS):
             return styles.of(self.colormaps, path, {**event, "colormap": styles.for_values(path)}, output)
         return None
 

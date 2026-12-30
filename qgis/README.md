@@ -2,7 +2,7 @@
 
 A Processing provider: Janus's time series tools in QGIS's toolbox, model designer, batch runs and Python, computed by
 the Janus installed on the computer, in another process (`janus tools --json` and `janus run job.json`,
-`docs/usage.md`). QGIS 3.34 to 4.x. Every tool of the catalogue that makes maps (48; `smooth` works on one pixel only) and Janus's own 19 operations:
+`docs/usage.md`). QGIS 3.34 to 4.x. Every tool of the catalogue that makes maps (48; `smooth` works on one pixel only) and Janus's own 23 operations:
 downloads, data preparation, the raster calculator, the classifiers, vectors and tables, the tuning of a change tool.
 
 - `janus_qgis/`: the plugin that goes into a QGIS profile. A thin loader: it finds Janus and loads the tools that come

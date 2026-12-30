@@ -320,6 +320,10 @@ class Feedback(QgsProcessingFeedback):
         super().__init__()
         self.said = []
 
+    @property
+    def warnings(self):
+        return [t for t in self.said if t.startswith("WARNING ")]
+
     def pushInfo(self, text):
         self.said.append(text)
 

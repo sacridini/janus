@@ -73,6 +73,8 @@ def _switched_on(tool, output):
 
 def by_default(tool):
     """The ids of the outputs asked for unless the user says otherwise: the first three that show."""
+    if tool.get("asked"):
+        return set(tool["asked"])
     shown = [o["id"] for o in fixed(tool) if not o.get("hidden") and _switched_on(tool, o)]
     return set(shown[:3])
 
@@ -128,13 +130,13 @@ def add(add_parameter, tool):
         elif o.get("kind") in ("table", "model", "file"):
             ext = suffixes(o)[0]
             p = QgsProcessingParameterFileDestination(key_of(o), o["name"], f"{o['name']} (*{ext})", optional=True,
-                                                      createByDefault=o["kind"] != "file")
+                                                      createByDefault=o["id"] in default if tool.get("asked") else o["kind"] != "file")
         elif suffixes(o) != TIFF:
             p = _RasterFile(key_of(o), o["name"], o, o["id"] in default)
         else:
             p = QgsProcessingParameterRasterDestination(key_of(o), o["name"], optional=True,
                                                         createByDefault=o["id"] in default)
-        add_parameter(p, description(o))
+        add_parameter(p, " ".join(t for t in (description(o), o.get("note")) if t))
     if any(o.get("kind") == "table" for o in fixed(tool)):
         add_parameter(QgsProcessingParameterBoolean("LOAD", "Open the table in QGIS", True),
                       "Adds the table as a layer when the run ends.")

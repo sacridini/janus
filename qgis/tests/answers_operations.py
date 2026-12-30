@@ -18,7 +18,9 @@ from run import AFTER, BEFORE, THREADS, Feedback, gdal, processing, write
 
 HLS = {"blue": (0.9778, -0.0040), "red": (0.9765, 0.0009), "nir": (0.9983, -0.0001)}    # (Claverie et al. 2018, S2A)
 EXTENSIONS = {"OUTPUT_TABLE": ".csv", "OUTPUT_SCENES": ".csv", "OUTPUT_MODEL": ".janusmodel", "OUTPUT_LOG": ".log",
-              "OUTPUT_VRT": ".vrt", "OUTPUT_POLYGONS": ".gpkg", "OUTPUT_FOOTPRINTS": ".gpkg"}
+              "OUTPUT_VRT": ".vrt", "OUTPUT_POLYGONS": ".gpkg", "OUTPUT_FOOTPRINTS": ".gpkg",
+              "OUTPUT_PARCELS": ".gpkg", "OUTPUT_SUMMARY": ".csv", "OUTPUT_CLASSES": ".csv", "OUTPUT_ALERTS": ".csv",
+              "OUTPUT_LAGS": ".csv"}
 
 
 def grid(folder):
@@ -334,6 +336,100 @@ class TestClassifier(Operations):
         self.assertGreater((v == np.where(LEFT, left, right)).mean(), 0.99)
         self.assertGreater(np.nanmean(self.array(got["OUTPUT_PROBABILITY"])), 0.9)
         self.assertTrue(np.isfinite(self.array(got["OUTPUT_DI"])).all())
+
+
+    def test_samples_left_out_are_told(self):
+        """Half of the places have a value on one date of eight: Janus says so, and the plugin repeats it."""
+        folder = self.dir / "gaps"
+        for k in range(8):
+            v = np.full((ROWS, COLS), 0.2 + 0.01 * k)
+            v[:, 8:16] += 0.3
+            v[:, 16:] = np.nan if k else 0.9
+            write(folder / f"v_2020-{k + 1:02d}-01.tif", v.astype("f4"))
+        points = [((c + 0.5, r + 0.5), "low" if c < 8 else "high" if c < 16 else "rare")
+                  for c in range(COLS) for r in range(0, ROWS, 2)]
+        self.run_op("train_classifier", only=["OUTPUT_MODEL"], SERIES_FOLDER=str(folder), FIELD="kind", TREES=20,
+                    VECTOR=places(self.dir / "s.gpkg", folder, points))
+        said = [w for w in self.log.warnings if "left out" in w]
+        self.assertEqual(len(said), 1, self.log.warnings)
+        self.assertIn("80 of the 240 samples", said[0])
+        self.assertIn("rare", said[0])
+
+
+class TestAlerts(Operations):
+    def test_glad_with_a_map_of_change(self):
+        """GLAD-S2's two files: alerts of 1 to 4, dated in days since 2018-12-31."""
+        alert, day = np.zeros((ROWS, COLS), "f4"), np.zeros((ROWS, COLS), "f4")
+        alert[LEFT], day[LEFT] = 4, 366 + 182    # 2020-07-01
+        alert[0, -1], day[0, -1] = 1, 366
+        write(self.dir / "t_alert.tif", alert)
+        write(self.dir / "t_alertDate.tif", day)
+        change = np.where(np.arange(ROWS)[:, None] < ROWS // 2, 2020.6, 0) * np.ones((ROWS, COLS))
+        write(self.dir / "change.tif", change.astype("f4"))
+        files = [str(self.dir / f) for f in ("t_alert.tif", "t_alertDate.tif")]
+        got = self.run_op("official_alerts", SOURCE="glad-s2", FILES=files, MAP=str(self.dir / "change.tif"),
+                          MIN_CONFIDENCE=2, only=["OUTPUT_DATE", "OUTPUT_CONFIDENCE", "OUTPUT_AGREEMENT",
+                                                  "OUTPUT_SUMMARY"])
+        date = self.array(got["OUTPUT_DATE"])
+        self.assertTrue(np.allclose(date[LEFT], 2020 + 182 / 366, atol=1e-3))
+        self.assertTrue(np.isnan(date[~LEFT]).all())    # (the one of confidence 1 too)
+        both = self.array(got["OUTPUT_AGREEMENT"])
+        half = ROWS // 2
+        self.assertEqual(len({both[0, 0], both[0, -2], both[-1, 0]}), 3)
+        self.assertTrue((both[:half, :COLS // 2] == both[0, 0]).all())
+        self.assertTrue(self.rows(got["OUTPUT_SUMMARY"]))
+
+    def test_dated_polygons_on_the_grid_of_a_layer(self):
+        folder = once(known.yearly_loss)
+        vector = places(self.dir / "a.gpkg", folder, [((2, 2, 8, 6), "2021-05-02"), ((10, 2, 14, 6), None)])
+        got = self.run_op("official_alerts", SOURCE="vector", VECTOR=vector, DATE_FIELD="kind",
+                          LIKE=str(sorted(base.Path(folder).glob("*.tif"))[0]), only=["OUTPUT_DATE"])
+        date = self.array(got["OUTPUT_DATE"])
+        inside = np.zeros_like(LEFT)
+        inside[2:6, 2:8] = True
+        self.assertTrue((np.isfinite(date) == inside).all())
+        self.assertAlmostEqual(float(date[3, 4]), 2021 + 121 / 365, 3)
+        self.assertTrue(any("without a date" in w for w in self.log.warnings), self.log.warnings)
+
+    def test_what_is_missing_is_said(self):
+        for text, parameters in [("Give the grid", {}), ("date field", {"SOURCE": "vector", "MAP": "x.tif"})]:
+            with self.assertRaisesRegex(base.QgsProcessingException, text):
+                self.run_op("official_alerts", only=["OUTPUT_DATE"], **parameters)
+
+
+class TestChains(Operations):
+    def files(self, name, **parameters):
+        out = self.dir / "chain"
+        self.log = Feedback()
+        processing.run(f"janus:{name}", {"THREADS": THREADS, "OUTPUT_FOLDER": str(out), **parameters},
+                       feedback=self.log)
+        return {p.stem: p for p in out.rglob("*.tif")}
+
+    def test_tsa(self):
+        """The metrics of the chain are those of the tool; a step's parameters reach it, the others' do not."""
+        folder = once(known.sixteen_days)
+        made = self.files("tsa_chain", SERIES_FOLDER=folder, STEPS=["temporal_metrics", "fold"],
+                          TEMPORAL_METRICS_METRICS=["max", "mean"], FOLD_BY="year", INTERPOLATE_STEP=3)
+        self.assertEqual({p.parent.name for p in made.values()}, {"01_temporal_metrics", "02_fold"})
+        v = np.stack([self.array(p) for p in sorted(base.Path(folder).glob("*.tif"))])
+        self.assertTrue(np.allclose(self.array(made["temporal_metrics_m_max"]), v.max(0), atol=1e-4))
+        self.assertTrue(np.allclose(self.array(made["temporal_metrics_m_mean"]), v.mean(0), atol=1e-4))
+        ds = gdal.Open(str(made["fold_f_mean"]))
+        self.assertEqual(ds.RasterCount, 8)    # (a band a year)
+        self.assertTrue(np.allclose(ds.GetRasterBand(1).ReadAsArray(), v[:23].mean(0), atol=1e-4))
+
+    def test_ard(self):
+        """Tasseled Cap alone gives the tool's maps; ImproPhe without a coarse series is left out, and it is said."""
+        folder = once(known.reflectance)
+        made = self.files("ard_chain", SERIES_FOLDER=folder, STEPS=["tasseled_cap", "improphe"])
+        said = self.log.warnings
+        alone = self.run_op("tasseled_cap", SERIES_FOLDER=folder)
+        self.assertEqual(len(made), 3)
+        alone = [p for p in alone if p.stem.startswith("tasseled_cap_")]
+        self.assertEqual(len(alone), 3)
+        for path in alone:
+            self.assertTrue(np.array_equal(self.array(made[path.stem]), self.array(path), equal_nan=True), path.stem)
+        self.assertTrue(any("ImproPhe" in w and "left out" in w for w in said), said)
 
 
 class TestTuning(Operations):

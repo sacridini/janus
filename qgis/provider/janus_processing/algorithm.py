@@ -299,6 +299,8 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
                 painted = styles.Painted(self.id(), key, name if ours else None, colormap, scale, classes, segments)
                 if self.tool["id"] == "polygonize":
                     painted.by_value(self.colormaps)
+                elif self.tool["id"] == "delineate_fields":
+                    painted.only_outlines()
                 details.setPostProcessor(painted)
         return {}
 

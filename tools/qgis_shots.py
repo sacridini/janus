@@ -255,14 +255,16 @@ def inside():
         root = project.layerTreeRoot()
         top = case.get("show")
 
+        tops = [top] if isinstance(top, str) else top or []
+
         def named(x, name):    # (an EOF's name ends with its share of the variance)
             return x.name() == name or x.name().startswith(name + ":")
 
-        if top and not any(named(x, top) for x in made):
+        if not all(any(named(x, t) for x in made) for t in tops):
             raise ValueError(f"no layer {top!r} among {[x.name() for x in made]}")
         for x in made:
             node = root.findLayer(x.id())
-            on = top is None and x is made[0] or top is not None and named(x, top)
+            on = not tops and x is made[0] or any(named(x, t) for t in tops)
             node.setItemVisibilityChecked(on)
             node.setExpanded(on)
             if on:

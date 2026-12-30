@@ -141,7 +141,7 @@
   "show": "Start of season (SOS)"
  },
  "tsa": {
-  "tool": "temporal_metrics",
+  "tool": "tsa_chain",
   "open": {
    "EVI_Series_2001_2025": "%USERPROFILE%/Downloads/EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif"
   },
@@ -149,14 +149,21 @@
    "SERIES": [
     "EVI_Series_2001_2025"
    ],
-   "METRICS": [
+   "STEPS": [
+    "interpolate",
+    "temporal_metrics",
+    "fold",
+    "linear_trend"
+   ],
+   "TEMPORAL_METRICS_METRICS": [
     "min",
     "median",
     "max",
     "std"
-   ]
+   ],
+   "EXTENT": "3470000,3500000,2590000,2620000 [EPSG:3035]"
   },
-  "show": "Standard deviation"
+  "show": "Temporal metrics (FORCE STM): Standard deviation"
  },
  "envi": {
   "tool": "cva",
@@ -325,6 +332,76 @@
   ],
   "shown": {
    "SERIES_FOLDER": "C:/data/ndvi_annual"
+  }
+ },
+ "validation": {
+  "tool": "official_alerts",
+  "open": {
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "first": [
+   {
+    "tool": "landtrendr",
+    "parameters": {
+     "SERIES": [
+      "LT_Stack_NDVI_Rondonia"
+     ],
+     "MIN_MAGNITUDE": 1000,
+     "OUTPUT_YOD": "TEMPORARY_OUTPUT"
+    }
+   }
+  ],
+  "parameters": {
+   "SOURCE": "deter-amz",
+   "MAP": "@OUTPUT_YOD",
+   "START": "2016-08-01",
+   "END": "2023-12-31",
+   "OUTPUT_AGREEMENT": "TEMPORARY_OUTPUT",
+   "OUTPUT_SUMMARY": "TEMPORARY_OUTPUT"
+  },
+  "show": "Agreement with the map",
+  "shown": {
+   "MAP": "C:/data/year_of_detection.tif"
+  }
+ },
+ "fields": {
+  "tool": "delineate_fields",
+  "first": [
+   {
+    "tool": "stac_series",
+    "parameters": {
+     "COLLECTION": "sentinel-2-c1-l2a",
+     "BBOX_LONLAT": "-55.75,-55.72,-12.60,-12.57 [EPSG:4326]",
+     "START": "2023-09-01",
+     "END": "2024-07-31",
+     "MAX_CLOUD": 10,
+     "BANDS": "red,green,blue,nir",
+     "MODE": "download",
+     "OUTPUT_FOLDER": "TEMPORARY_OUTPUT"
+    }
+   }
+  ],
+  "parameters": {
+   "SERIES_FOLDER": "@OUTPUT_FOLDER"
+  },
+  "show": [
+   "Parcels",
+   "Fields (background, interior, boundary)"
+  ],
+  "shown": {
+   "SERIES_FOLDER": "C:/data/sorriso"
+  }
+ },
+ "ard": {
+  "tool": "ard_chain",
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "STEPS": [
+    "spectral_adjust",
+    "tasseled_cap"
+   ],
+   "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]",
+   "SPECTRAL_ADJUST_SENSOR": "LND08"
   }
  }
 }
