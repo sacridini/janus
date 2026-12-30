@@ -383,13 +383,14 @@ Janus's DLLs stay out of other programs' way).
 ## Command line without a window
 
 For another program (a QGIS plugin, a script), Janus lists and runs Zeit's tools
-with no window, and answers in JSON on the standard output.
+and its own operations with no window, and answers in JSON on the standard output.
 
-`jn tools` lists them (id, name, category). `jn tools --json` prints one object:
+`jn tools` lists them (id, name, category), Zeit's tools first. `jn tools --json`
+prints one object:
 `janus` (the version), `protocol` (1), `cores`, `default_threads` (three quarters
 of the cores), `categories` in the menu's order, `tools` (each with what it
-requires, its parameters and its outputs) and `colormaps`: every colormap of
-Janus by name, each `{"kind": ..., "colours": ["#rrggbb", ...]}`. The kind is
+requires, its parameters and its outputs), `operations` (below) and `colormaps`:
+every colormap of Janus by name, each `{"kind": ..., "colours": ["#rrggbb", ...]}`. The kind is
 `sequential`, `diverging`, `cyclic`, `qualitative` or `classes` (Janus's own
 colours of a tool's classes); a continuous one has 33 colours equally spaced along
 it, a qualitative one or a `classes` one its own, class k taking the k-th.
@@ -427,12 +428,57 @@ never more than the cores. Each line of the answer is an event, in this order:
 {"event":"done","folder":"D:\\results\\landtrendr","window":[0,0,1200,1200],"seconds":12.3}
 ```
 
+A series of one file whose bands are one image (not dates) takes
+`"one_date": true` (`{"path": ..., "one_date": true}`); a tool that reads bands
+(MNF, tasseled cap, NDFI, unmixing...) reads a lone file of several bands without
+dates so by itself.
+
 An output also has `unit`, `classes`, `range`, `series`, `vector` and `hidden`
-when they apply. A failure ends the lines with
+when they apply. A `{"event":"warning","message":...}` tells of what a run left
+undone (ImproPhe's layers without fine scenes). A failure ends the lines with
 `{"event":"error","message":"..."}` and the exit code 1. To stop a run, end its
 process. Read the lines by their `event`, and skip any you do not know. Besides
 the results, the folder of a series' run gets `job.json` (what the engine ran) and
 the VRTs it read.
+
+### Janus's operations
+
+`operations` are what Janus does besides Zeit's tools: download (CHIRPS, STAC),
+prepare a series (regularize, speckle, harmonize, warp, save, build, VRT), the raster
+calculator, train and apply a classifier, vectors and tables, and tuning a change
+tool. Each has `id`, `name`, `category`, `description`, `params` and `outputs`. A
+job is `{"tool": <id>, "output_dir": ..., <param id>: <value>, ...}`; a dotted id is
+a nested key (`composite.method`: `{"composite": {"method": ...}}`), and a key the
+operation does not have is an error.
+
+A param has `id`, `label`, `type` and may have `default`, `help`, `unit`, `min`,
+`max`, `options`, `labels`, `optional` (may be left out), `advanced` and `when`
+(meaningful only when the params named have one of those values). The types are
+those of the tools and:
+
+| type | value |
+| --- | --- |
+| `series` | a path, or `{paths, band, expression, qa_band, qa_rule}` |
+| `raster`, `vector`, `file` (`ext`), `folder` | a path; `rasters` a list of them |
+| `field` | a field of the vector param `of` |
+| `extent` | the keys `window`, `bbox` or `bbox_lonlat` (not the param's id) |
+| `extent_lonlat` | `[lon_min, lat_min, lon_max, lat_max]` |
+| `crs`, `date`, `month`, `formula` | text: `EPSG:n` or WKT, `YYYY-MM-DD`, `YYYY-MM`, the calculator's |
+| `ints` | a list of whole numbers |
+| `layers` | an object, a name to a series, as the formula calls them |
+
+An output has `id`, `name` and `kind` (`raster`, `vector`, `table` a CSV, `model`,
+`series`, `file`), and `dst` when the job may name its path in that key; the others
+go to `output_dir`. One `output` event tells each output made (some are not: the
+calculator writes a `result` image or a `series`). A series' `path` is its folder,
+or a pattern (`dir/name_*.tif`) when the folder has other rasters, with `files`
+(how many) and `first`. Before `done` comes `{"event":"result","value":{...}}`, the
+operation's answer (as the MCP server's), its lists cut at 200 entries.
+
+```json
+{ "tool": "regularize", "series": "D:/data/s2", "step": "month", "fill": "linear",
+  "output_dir": "D:/results/monthly" }
+```
 
 ## MCP server
 

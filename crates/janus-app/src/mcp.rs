@@ -27,6 +27,8 @@ use crate::ml::Site;
 
 #[path = "mcp_more.rs"]
 mod more;
+#[path = "operations.rs"]
+pub(crate) mod operations;
 #[path = "mcp_tune.rs"]
 mod tune;
 
@@ -64,6 +66,8 @@ type R<T> = Result<T, String>;
 pub(crate) struct Server {
     series: Mutex<HashMap<String, Arc<CubeInfo>>>,
     threads: usize,
+    /// `janus run`: a series may be one image (`one_date`)
+    command_line: bool,
 }
 
 /// Serves until the input ends; the exit code.
@@ -781,6 +785,7 @@ impl Server {
             }
         }
         sel.qa_mask = qa_mask_arg(o.get("qa_mask"), "qa_mask")?;
+        sel.one_date = self.command_line && o.get("one_date").and_then(Value::as_bool) == Some(true);
         if let Some(e) = o.get("expression").and_then(Value::as_str).filter(|e| !e.trim().is_empty()) {
             let name = janus_cube::calc::indices::find(e.trim()).map_or(String::new(), |i| i.name.clone());
             sel.expr = janus_cube::calc::ExprId::intern(&name, e.trim());
@@ -1403,7 +1408,29 @@ pub(crate) struct ToolRun {
 
 impl Server {
     pub(crate) fn new(threads: usize) -> Server {
-        Server { threads, ..Default::default() }
+        Server { threads, command_line: true, ..Default::default() }
+    }
+
+    /// `janus run`: a lone file of several bands without dates read as one image when a tool that reads bands cannot
+    /// run on it as a series (a band a date, or a spectrum) and can on the image.
+    fn as_one_image(&self, tool: &janus_zeit::Tool, v: &Value, info: Arc<CubeInfo>) -> Arc<CubeInfo> {
+        let needs =
+            tool.requires.all_bands == Some(true) || tool.requires.bands.as_ref().is_some_and(|b| !b.is_empty());
+        if !self.command_line || !needs || crate::zeit::applicability(tool, &info).is_none() {
+            return info;
+        }
+        let mut v = match v {
+            Value::String(p) => json!({ "path": p }),
+            v => v.clone(),
+        };
+        if !v["one_date"].is_null() {
+            return info;
+        }
+        v["one_date"] = json!(true);
+        match self.series(&v) {
+            Ok(one) if crate::zeit::applicability(tool, &one).is_none() => one,
+            _ => info,
+        }
     }
 
     fn run_tool(&self, a: &Value, c: &Call) -> R<Value> {
@@ -1450,7 +1477,7 @@ impl Server {
         if tool.input.as_deref() == Some("folder") {
             return self.run_on_folder(tool, a, c);
         }
-        let info = self.series(&a["series"])?;
+        let info = self.as_one_image(tool, &a["series"], self.series(&a["series"])?);
         if let Some(why) = crate::zeit::applicability(tool, &info) {
             return Err(format!("{} cannot run on this series: {why}", tool.name));
         }
@@ -1843,8 +1870,8 @@ impl Server {
         }))
     }
 
-    fn classify(&self, a: &Value, c: &Call) -> R<Value> {
-        let t0 = Instant::now();
+    /// A model applied to a series: the maps written, the model and their folder.
+    fn apply_model(&self, a: &Value, c: &Call) -> R<(janus_ml::apply::Applied, janus_ml::Model, PathBuf)> {
         let path = a["model"].as_str().ok_or("model: a .janusmodel file")?;
         let info = self.series(&a["series"])?;
         let device = janus_ml::model::shared_device(false);
@@ -1858,6 +1885,12 @@ impl Server {
             ..Default::default()
         };
         let r = janus_ml::apply::apply(&spec, &info, &model, &|f, m| c.progress(f, m), &c.stop)?;
+        Ok((r, model, dir))
+    }
+
+    fn classify(&self, a: &Value, c: &Call) -> R<Value> {
+        let t0 = Instant::now();
+        let (r, model, dir) = self.apply_model(a, c)?;
         Ok(json!({
             "classes": model.header.classes.iter().enumerate().map(|(k, c)| json!({ "value": k + 1, "class": c.name })).collect::<Vec<_>>(),
             "outputs": r.outputs.iter().map(|o| json!({ "name": o["name"], "path": o["path"] })).collect::<Vec<_>>(),

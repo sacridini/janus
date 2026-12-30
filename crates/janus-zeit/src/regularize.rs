@@ -478,8 +478,8 @@ unsafe extern "C" fn on_cog_progress(done: f64, _msg: *const c_char, data: *mut 
     c_int::from(!p.cancel.load(Ordering::Relaxed))
 }
 
-/// Files made cloud-optimized GeoTIFFs in `out`, `<stem>.tif` each (4 at once, `threads` / 4 threads each, 2 at
-/// least). Written via `.part` files and renamed when complete, with cooperative cancellation and continuous progress.
+/// Files made cloud-optimized GeoTIFFs in `out`, `<stem>.tif` each (4 at once, `threads` / 4 threads each, never
+/// more than `threads` in all). Written via `.part` files and renamed when complete, with cooperative cancellation and continuous progress.
 pub(crate) fn to_cogs(
     files: &[PathBuf],
     out: &Path,
@@ -506,10 +506,11 @@ pub(crate) fn to_cogs(
         progress(avg);
     };
     let results: Vec<Mutex<Option<Result<String, String>>>> = files.iter().map(|_| Mutex::new(None)).collect();
-    let each = format!("NUM_THREADS={}", (threads / 4.min(files.len()).max(1)).max(2));
+    let at_once = 4.min(files.len()).min(threads.max(1));
+    let each = format!("NUM_THREADS={}", (threads / at_once).max(1));
     let each = each.as_str();
     janus_gdal::thread::scope(|s| {
-        for _ in 0..4.min(files.len()) {
+        for _ in 0..at_once {
             s.spawn(|| {
                 let raw_opts =
                     ["COMPRESS=DEFLATE", "PREDICTOR=YES", "BIGTIFF=IF_SAFER", each, "OVERVIEW_RESAMPLING=NEAREST"];

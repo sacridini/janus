@@ -236,13 +236,14 @@ pub(crate) fn create(
     win: [usize; 4],
 ) -> Result<Dataset, String> {
     let driver = DriverManager::get_driver_by_name("GTiff").map_err(|e| e.to_string())?;
+    let threads = format!("NUM_THREADS={}", janus_cube::calc::eval::threads());
     let opts = RasterCreationOptions::from_iter([
         "COMPRESS=DEFLATE",
         "TILED=YES",
         "BLOCKXSIZE=256",
         "BLOCKYSIZE=256",
         "BIGTIFF=IF_SAFER",
-        "NUM_THREADS=ALL_CPUS",
+        &threads,
     ]);
     let mut ds = if byte.is_some() {
         driver.create_with_band_type_with_options::<u8, _>(path, w, h, 1, &opts)

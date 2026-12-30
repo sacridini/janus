@@ -307,6 +307,8 @@ pub struct BandSelection {
     /// a single file of several bands without dates: Some(true) a stack of variables, Some(false) a series, None
     /// as its bands' names say (each named: a stack)
     pub stack: Option<bool>,
+    /// a single file's bands are those of one date (one image), unless the bands carry different dates
+    pub one_date: bool,
 }
 
 impl Default for BandSelection {
@@ -320,6 +322,7 @@ impl Default for BandSelection {
             chosen: false,
             expr: calc::ExprId::NONE,
             stack: None,
+            one_date: false,
         }
     }
 }
@@ -959,22 +962,32 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
         let nm = spectral::band_wavelengths(&first, &files[0]);
         info.band_nm = nm.clone();
         info.spectral = !nm.is_empty();
+        // the bands of one image (asked for), not a date or a wavelength each; a stack of different dates stays one
+        let one_date = sel.one_date
+            && n >= 2
+            && groups.is_none()
+            && !bands_dated(&first, n)
+            && multidim::read_md_bands(&first, &files[0]).is_none();
         // an index of a spectrum (picked in the Display panel): one map, the normalized difference of two of its
         // bands, dated by the file's name
-        if info.spectral && (sel.chosen && sel.nd_band > 0 || sel.expr.is_some()) {
+        if one_date || info.spectral && (sel.chosen && sel.nd_band > 0 || sel.expr.is_some()) {
             info.spectral = false;
             info.bands_per_date = n;
             info.band_names = spectral::band_names_with_nm(&first, &nm);
             info.sel = BandSelection {
                 band: sel.band.clamp(1, n as i32),
-                nd_band: if sel.expr.is_some() { 0 } else { sel.nd_band.clamp(1, n as i32) },
-                qa_band: 0,
-                qa_rule: QaRule::None,
-                qa_mask: QaMask::DEFAULT,
-                chosen: true,
+                nd_band: if sel.expr.is_some() || sel.nd_band <= 0 { 0 } else { sel.nd_band.min(n as i32) },
+                qa_band: if one_date { sel.qa_band.clamp(0, n as i32) } else { 0 },
+                qa_rule: if one_date { sel.qa_rule } else { QaRule::None },
+                qa_mask: if one_date { sel.qa_mask } else { QaMask::DEFAULT },
+                chosen: !one_date || sel.chosen,
                 expr: sel.expr,
                 stack: None,
+                one_date,
             };
+            if one_date {
+                quality_by_name(&mut info, sel);
+            }
             if sel.expr.is_some() {
                 let e = compile_expr(&info, sel)?;
                 info.sel.expr = resolved_expr(&info, sel.expr);
@@ -996,9 +1009,11 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
                 nd_meta,
                 ..Default::default()
             });
-            info.description = format!("1 file, {} of a spectrum of {n} bands", info.selection_text());
-            // the scene's date, if its name has one
-            if let Some((t, g)) = dates::parse_date(&label) {
+            let of = if one_date { "one date of" } else { "of a spectrum of" };
+            info.description = format!("1 file, {} {of} {n} bands", info.selection_text());
+            // the scene's date, if its name has one (else the one its bands all carry)
+            let banded = || one_date.then(|| dates::parse_date(&band_text(&first.rasterband(1).ok()?))).flatten();
+            if let Some((t, g)) = dates::parse_date(&label).or_else(banded) {
                 info.layers[0].time = t;
                 info.time_is_date = true;
                 info.granularity = g;
@@ -1022,12 +1037,7 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
             }
             let desc = rb.description().unwrap_or_default();
             named_bands &= !desc.trim().is_empty() && names.insert(desc.trim().to_lowercase());
-            let mut text = desc.clone();
-            for item in rb.metadata_domain("").unwrap_or_default() {
-                text.push(' ');
-                text.push_str(&item);
-            }
-            time_texts.push(text);
+            time_texts.push(band_text(&rb));
             info.layers.push(Layer {
                 path: files[0].clone(),
                 band: b as i32,
@@ -1049,6 +1059,10 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
                 slow
             );
             return Ok(info);
+        }
+        // a lone band says its date as a file of many does: by its name
+        if n == 1 && dates::parse_date(&time_texts[0]).is_none() {
+            time_texts[0] = display_name(&files[0]);
         }
         // a band a date, its dates in a file next to it or Zeit's tag
         let mut dates_from = String::new();
@@ -1216,6 +1230,23 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
         }
     }
     Ok(info)
+}
+
+/// Where a band's date is looked for: its description and its metadata.
+fn band_text(rb: &gdal::raster::RasterBand) -> String {
+    let mut text = rb.description().unwrap_or_default();
+    for item in rb.metadata_domain("").unwrap_or_default() {
+        text.push(' ');
+        text.push_str(&item);
+    }
+    text
+}
+
+/// Whether every band has a date of its own: at least two different ones.
+fn bands_dated(ds: &Dataset, n: usize) -> bool {
+    let dates: Option<Vec<f64>> =
+        (1..=n).map(|b| Some(dates::parse_date(&band_text(&ds.rasterband(b).ok()?))?.0)).collect();
+    dates.is_some_and(|d| d.iter().any(|t| *t != d[0]))
 }
 
 /// The quality rule a band's name suggests (Fmask, QA_PIXEL, SCL), None if it names none.

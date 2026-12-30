@@ -1,0 +1,331 @@
+[
+  {
+    "id": "climate_data",
+    "name": "Download rainfall (CHIRPS)",
+    "category": "Download data",
+    "description": "CHIRPS v3 rainfall (0.05 degrees, 60S to 60N, from 1981; public domain, cite Funk et al.) for a box and period, one GeoTIFF a date in mm.",
+    "params": [
+      { "id": "source", "label": "Period of each value", "type": "enum", "options": ["monthly", "pentad", "daily"], "labels": ["Monthly", "Pentad (six a month)", "Daily"], "default": "monthly", "optional": true },
+      { "id": "bbox_lonlat", "label": "Area (longitude, latitude)", "type": "extent_lonlat", "help": "West, south, east, north in degrees." },
+      { "id": "start", "label": "First month", "type": "month", "help": "From 1981-01." },
+      { "id": "end", "label": "Last month", "type": "month", "help": "Included." }
+    ],
+    "outputs": [{ "id": "series", "name": "Rainfall series", "kind": "series", "unit": "mm" }]
+  },
+  {
+    "id": "stac_series",
+    "name": "Satellite series from a catalog",
+    "category": "Download data",
+    "description": "Scenes of a STAC catalog (Sentinel-2, Landsat, HLS, Sentinel-1...) over an area and dates on one grid: downloaded, composited, or read in place.",
+    "params": [
+      { "id": "catalog", "label": "Catalog", "type": "enum", "options": ["earth-search", "planetary-computer", "bdc", "cdse"], "labels": ["Earth Search", "Planetary Computer", "Brazil Data Cube", "Copernicus Data Space"], "default": "earth-search", "optional": true, "help": "cdse needs access keys that a job cannot give." },
+      { "id": "catalog_url", "label": "Other catalog (URL)", "type": "text", "optional": true, "advanced": true, "help": "The URL of another STAC API, used instead of the catalog above." },
+      { "id": "collection", "label": "Collection", "type": "text", "help": "For example sentinel-2-c1-l2a, sentinel-2-l2a, landsat-c2-l2, hls2-s30, sentinel-1-rtc." },
+      { "id": "bbox_lonlat", "label": "Area (longitude, latitude)", "type": "extent_lonlat", "help": "West, south, east, north in degrees." },
+      { "id": "start", "label": "First day", "type": "date" },
+      { "id": "end", "label": "Last day", "type": "date", "help": "Included." },
+      { "id": "max_cloud", "label": "Most clouds per scene", "type": "float", "min": 0, "max": 100, "unit": "%", "optional": true },
+      { "id": "max_items", "label": "Most scenes", "type": "int", "min": 1, "max": 2000, "default": 2000, "optional": true, "advanced": true },
+      { "id": "bands", "label": "Bands", "type": "text", "optional": true, "help": "Names separated by commas, for example red,nir,scl. Empty: the collection's usual bands, its quality band last." },
+      { "id": "orbit", "label": "Radar orbit", "type": "text", "optional": true, "advanced": true, "help": "Sentinel-1 only, for example descending 83. Empty: the one with the most scenes." },
+      { "id": "resolution", "label": "Pixel size", "type": "float", "min": 0, "unit": "m", "optional": true, "advanced": true, "help": "Empty: the finest of the bands." },
+      { "id": "mode", "label": "What to make", "type": "enum", "options": ["download", "composite", "open"], "labels": ["Download every date", "Composite", "Read from the catalog (virtual files)"], "default": "download", "optional": true },
+      { "id": "composite.method", "label": "Composite", "type": "enum", "options": ["bap", "greenest", "medoid", "median"], "labels": ["Best available pixel", "Greenest", "Medoid", "Median"], "default": "bap", "optional": true, "when": { "mode": ["composite"] } },
+      { "id": "composite.yearly", "label": "One composite a year", "type": "bool", "default": false, "optional": true, "when": { "mode": ["composite"] } },
+      { "id": "composite.target", "label": "Preferred day", "type": "text", "optional": true, "advanced": true, "help": "MM-DD. Empty: the middle of the dates.", "when": { "mode": ["composite"], "composite.method": ["bap"] } },
+      { "id": "composite.doy_sigma", "label": "Spread around the preferred day", "type": "float", "min": 1, "max": 365, "default": 30, "unit": "days", "optional": true, "advanced": true, "when": { "mode": ["composite"], "composite.method": ["bap"] } },
+      { "id": "composite.info", "label": "Also write what each pixel came from", "type": "bool", "default": true, "optional": true, "advanced": true, "when": { "mode": ["composite"] } },
+      { "id": "composite.mask", "label": "Masked classes of the quality band", "type": "multi", "options": ["cloud", "shadow", "cirrus", "snow", "water"], "default": ["cloud", "shadow", "cirrus", "snow"], "optional": true, "advanced": true, "when": { "mode": ["composite"] } }
+    ],
+    "outputs": [{ "id": "series", "name": "Series", "kind": "series" }]
+  },
+  {
+    "id": "stac_search",
+    "name": "Search a catalog for scenes",
+    "category": "Download data",
+    "description": "The scenes of a collection over an area and dates: their footprints and a table of dates. Nothing is downloaded.",
+    "params": [
+      { "id": "catalog", "label": "Catalog", "type": "enum", "options": ["earth-search", "planetary-computer", "bdc", "cdse"], "labels": ["Earth Search", "Planetary Computer", "Brazil Data Cube", "Copernicus Data Space"], "default": "earth-search", "optional": true },
+      { "id": "catalog_url", "label": "Other catalog (URL)", "type": "text", "optional": true, "advanced": true, "help": "The URL of another STAC API, used instead of the catalog above." },
+      { "id": "collection", "label": "Collection", "type": "text", "help": "For example sentinel-2-c1-l2a, sentinel-2-l2a, landsat-c2-l2, hls2-s30, sentinel-1-rtc." },
+      { "id": "bbox_lonlat", "label": "Area (longitude, latitude)", "type": "extent_lonlat", "help": "West, south, east, north in degrees." },
+      { "id": "start", "label": "First day", "type": "date" },
+      { "id": "end", "label": "Last day", "type": "date", "help": "Included." },
+      { "id": "max_cloud", "label": "Most clouds per scene", "type": "float", "min": 0, "max": 100, "unit": "%", "optional": true },
+      { "id": "max_items", "label": "Most scenes", "type": "int", "min": 1, "max": 2000, "default": 2000, "optional": true, "advanced": true }
+    ],
+    "outputs": [
+      { "id": "footprints", "name": "Scene footprints", "kind": "vector" },
+      { "id": "scenes", "name": "Scenes by date", "kind": "table" }
+    ]
+  },
+  {
+    "id": "regularize",
+    "name": "Regularize series",
+    "category": "Data preparation",
+    "description": "The series at a fixed step: a composite for each period, empty periods filled if asked. A cloud-optimized GeoTIFF per period.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "step", "label": "Step", "type": "enum", "options": ["days", "month", "year"], "labels": ["Every N days", "Monthly", "Yearly"], "default": "month", "optional": true },
+      { "id": "step_days", "label": "Days in a step", "type": "int", "min": 1, "max": 3650, "default": 16, "unit": "days", "optional": true, "when": { "step": ["days"] } },
+      { "id": "composite", "label": "Value of a period", "type": "enum", "options": ["median", "medoid", "clearest"], "labels": ["Median", "Medoid", "Clearest date"], "default": "median", "optional": true },
+      { "id": "fill", "label": "Empty periods", "type": "enum", "options": ["none", "linear", "whittaker"], "labels": ["Left empty", "Linear interpolation", "Whittaker smoother"], "default": "none", "optional": true },
+      { "id": "lambda", "label": "Whittaker smoothing", "type": "float", "min": 0.01, "max": 1000000, "default": 10, "optional": true, "when": { "fill": ["whittaker"] } },
+      { "id": "max_gap_days", "label": "Longest gap filled", "type": "float", "min": 0, "max": 3650, "default": 0, "unit": "days", "optional": true, "advanced": true, "help": "A gap is filled when the values around it are at most this far apart (0: any).", "when": { "fill": ["linear", "whittaker"] } },
+      { "id": "all_bands", "label": "Every band of the dates", "type": "bool", "default": false, "optional": true, "help": "Otherwise the series' band or index only." },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true }
+    ],
+    "outputs": [{ "id": "series", "name": "Regular series", "kind": "series" }]
+  },
+  {
+    "id": "speckle",
+    "name": "Speckle filter",
+    "category": "Data preparation",
+    "description": "A radar series (Sentinel-1 VV, VH) with less speckle: Quegan's multitemporal filter or Lee's. A cloud-optimized GeoTIFF per date.",
+    "params": [
+      { "id": "series", "label": "Radar series", "type": "series" },
+      { "id": "filter", "label": "Filter", "type": "enum", "options": ["quegan", "lee"], "labels": ["Quegan (multitemporal)", "Lee (each date)"], "default": "quegan", "optional": true },
+      { "id": "looks", "label": "Number of looks", "type": "float", "min": 0.5, "max": 100, "default": 4.4, "optional": true, "help": "Sentinel-1 IW GRDH has 4.4; fewer looks smooth less.", "when": { "filter": ["lee"] } },
+      { "id": "size", "label": "Window side (odd)", "type": "int", "min": 3, "max": 51, "default": 7, "unit": "pixels", "optional": true },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true }
+    ],
+    "outputs": [{ "id": "series", "name": "Filtered series", "kind": "series" }]
+  },
+  {
+    "id": "harmonize",
+    "name": "Harmonize sensors",
+    "category": "Data preparation",
+    "description": "Sentinel-2 dates adjusted to Landsat 8's bands (HLS, Claverie et al. 2018), optionally Landsat 4-7 too (Roy et al. 2016), and a second series joined in time.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "sensor", "label": "Sensor of the series", "type": "enum", "options": ["", "sentinel-2a", "sentinel-2b", "sentinel-2c", "sentinel-2", "landsat-8", "landsat-7", "landsat-5"], "labels": ["Automatic (from each scene)", "Sentinel-2A", "Sentinel-2B", "Sentinel-2C", "Sentinel-2 (unit unknown)", "Landsat 8-9", "Landsat 7", "Landsat 4-5"], "default": "", "optional": true },
+      { "id": "join", "label": "Series to join", "type": "series", "optional": true, "help": "On the same grid; its dates are adjusted and put in time order with the first." },
+      { "id": "join_sensor", "label": "Sensor of the joined series", "type": "enum", "options": ["", "sentinel-2a", "sentinel-2b", "sentinel-2c", "sentinel-2", "landsat-8", "landsat-7", "landsat-5"], "labels": ["Automatic (from each scene)", "Sentinel-2A", "Sentinel-2B", "Sentinel-2C", "Sentinel-2 (unit unknown)", "Landsat 8-9", "Landsat 7", "Landsat 4-5"], "default": "", "optional": true },
+      { "id": "etm", "label": "Landsat 4-7 to Landsat 8", "type": "enum", "options": ["none", "rma", "ols"], "labels": ["As they are", "Roy et al. (RMA)", "Roy et al. (OLS)"], "default": "none", "optional": true },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true }
+    ],
+    "outputs": [{ "id": "series", "name": "Harmonized series", "kind": "series" }]
+  },
+  {
+    "id": "warp",
+    "name": "Reproject, resample, clip",
+    "category": "Data preparation",
+    "description": "A raster through gdalwarp: another CRS, pixel size or extent, cut by polygons.",
+    "params": [
+      { "id": "src", "label": "Raster", "type": "raster" },
+      { "id": "t_srs", "label": "Target CRS", "type": "crs", "optional": true },
+      { "id": "pixel", "label": "Pixel size", "type": "float", "min": 0, "optional": true, "help": "In the target CRS's units." },
+      { "id": "extent_lonlat", "label": "Extent (longitude, latitude)", "type": "extent_lonlat", "optional": true },
+      { "id": "cutline", "label": "Cut by polygons", "type": "vector", "optional": true },
+      { "id": "resampling", "label": "Resampling", "type": "enum", "options": ["near", "bilinear", "cubic", "average", "mode", "max", "min", "med"], "labels": ["Nearest neighbour", "Bilinear", "Cubic", "Average", "Mode", "Maximum", "Minimum", "Median"], "default": "near", "optional": true },
+      { "id": "format", "label": "Format", "type": "enum", "options": ["cog", "gtiff", "vrt"], "labels": ["Cloud-optimized GeoTIFF", "GeoTIFF", "Virtual (VRT)"], "default": "cog", "optional": true }
+    ],
+    "outputs": [{ "id": "map", "name": "Warped raster", "kind": "raster", "dst": "dst" }]
+  },
+  {
+    "id": "save_series",
+    "name": "Save series as",
+    "category": "Data preparation",
+    "description": "The series into one file: a cloud-optimized GeoTIFF with a band per date, a NetCDF or a Zarr with a time axis.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "format", "label": "Format", "type": "enum", "options": ["cog", "netcdf", "zarr"], "labels": ["Cloud-optimized GeoTIFF", "NetCDF", "Zarr"], "default": "cog", "optional": true },
+      { "id": "all_bands", "label": "Every band of the dates", "type": "bool", "default": false, "optional": true, "help": "A variable each.", "when": { "format": ["netcdf", "zarr"] } },
+      { "id": "name", "label": "Variable name", "type": "text", "optional": true, "advanced": true, "when": { "format": ["netcdf", "zarr"] } },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true }
+    ],
+    "outputs": [{ "id": "file", "name": "Saved series", "kind": "raster", "dst": "dst" }]
+  },
+  {
+    "id": "build_series",
+    "name": "Build series from files",
+    "category": "Data preparation",
+    "description": "Loose rasters grouped by the date in their names: a date's bands stacked and its tiles mosaicked, one file per date. Give files, a folder, or both.",
+    "params": [
+      { "id": "files", "label": "Files", "type": "rasters", "optional": true },
+      { "id": "folder", "label": "Folder of files", "type": "folder", "optional": true },
+      { "id": "format", "label": "Format", "type": "enum", "options": ["vrt", "cog"], "labels": ["Virtual (VRT)", "Cloud-optimized GeoTIFF"], "default": "vrt", "optional": true },
+      { "id": "name", "label": "Name of the files", "type": "text", "optional": true, "advanced": true }
+    ],
+    "outputs": [{ "id": "series", "name": "Series", "kind": "series" }]
+  },
+  {
+    "id": "build_vrt",
+    "name": "Build virtual raster",
+    "category": "Data preparation",
+    "description": "Rasters joined into one VRT: a mosaic or a stack with a band per file. Nothing is copied. Give files, a folder, or both.",
+    "params": [
+      { "id": "files", "label": "Files", "type": "rasters", "optional": true },
+      { "id": "folder", "label": "Folder of files", "type": "folder", "optional": true },
+      { "id": "mode", "label": "Join as", "type": "enum", "options": ["mosaic", "stack"], "labels": ["Mosaic (one image)", "Stack (a band per file)"], "default": "mosaic", "optional": true }
+    ],
+    "outputs": [{ "id": "vrt", "name": "Virtual raster", "kind": "raster", "dst": "dst" }]
+  },
+  {
+    "id": "calculate",
+    "name": "Raster calculator",
+    "category": "Raster calculator",
+    "description": "An expression over named series and images: bands, indices, dates matched, reductions over time, rules.",
+    "params": [
+      { "id": "text", "label": "Expression", "type": "formula", "help": "For example (s.nir - s.red) / (s.nir + s.red), where s is the name of a layer below." },
+      { "id": "layers", "label": "Layers", "type": "layers", "help": "Each series or image under a name used in the expression." },
+      { "id": "options.dates_from", "label": "Dates of the result from", "type": "text", "optional": true, "advanced": true, "help": "A layer's name." },
+      { "id": "options.grid_from", "label": "Grid of the result from", "type": "text", "optional": true, "advanced": true, "help": "A layer's name." },
+      { "id": "options.matching", "label": "Matching of dates", "type": "enum", "options": ["same", "nearest", "month", "year"], "labels": ["The same day", "The nearest date within", "The same month", "The same year"], "default": "same", "optional": true, "advanced": true },
+      { "id": "options.match_days", "label": "Days at most", "type": "float", "min": 0, "default": 8, "unit": "days", "optional": true, "advanced": true, "when": { "options.matching": ["nearest"] } },
+      { "id": "options.resampling", "label": "Resampling", "type": "enum", "options": ["nearest", "bilinear", "cubic", "average", "mode"], "labels": ["Nearest neighbour", "Bilinear", "Cubic", "Average", "Mode"], "default": "nearest", "optional": true, "advanced": true },
+      { "id": "options.apply_qa", "label": "Apply the quality masks", "type": "bool", "default": true, "optional": true, "advanced": true },
+      { "id": "format", "label": "Format", "type": "enum", "options": ["cog", "vrt"], "labels": ["Cloud-optimized GeoTIFF", "Virtual (computed when read)"], "default": "cog", "optional": true }
+    ],
+    "outputs": [
+      { "id": "result", "name": "Result image", "kind": "raster" },
+      { "id": "series", "name": "Result series", "kind": "series" }
+    ]
+  },
+  {
+    "id": "train_classifier",
+    "name": "Train a classifier",
+    "category": "Classification & pattern recognition",
+    "description": "A Random Forest or a network trained on a series at points or polygons with a class, validated on samples held out. Writes a model file.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "vector", "label": "Samples", "type": "vector", "help": "Points or polygons with a class field." },
+      { "id": "field", "label": "Class field", "type": "field", "of": "vector" },
+      { "id": "layer", "label": "Layer of the file", "type": "text", "optional": true, "advanced": true },
+      { "id": "max_pixels", "label": "Pixels per polygon at most", "type": "int", "min": 1, "default": 50, "optional": true, "advanced": true },
+      { "id": "bands", "label": "Extra bands", "type": "ints", "optional": true, "advanced": true, "help": "Numbers of more bands of each date, besides the series' band or index." },
+      { "id": "method", "label": "Method", "type": "enum", "options": ["random_forest", "tempcnn", "ltae", "presto", "utae"], "labels": ["Random Forest", "TempCNN", "L-TAE", "Presto (pretrained)", "U-TAE (patches)"], "default": "random_forest", "optional": true },
+      { "id": "trees", "label": "Trees", "type": "int", "min": 1, "max": 5000, "default": 500, "optional": true, "when": { "method": ["random_forest"] } },
+      { "id": "permutation_importance", "label": "Importance by permutation", "type": "bool", "default": false, "optional": true, "advanced": true, "when": { "method": ["random_forest"] } },
+      { "id": "epochs", "label": "Epochs at most", "type": "int", "min": 1, "max": 2000, "optional": true, "advanced": true, "when": { "method": ["tempcnn", "ltae", "presto", "utae"] } },
+      { "id": "gpu", "label": "Use the GPU if there is one", "type": "bool", "default": true, "optional": true, "advanced": true, "when": { "method": ["tempcnn", "ltae", "presto", "utae"] } },
+      { "id": "presto_year", "label": "Year of the composites", "type": "text", "optional": true, "advanced": true, "help": "A year, or dates for the series' own dates. Empty: the last year.", "when": { "method": ["presto"] } },
+      { "id": "patch", "label": "Patch side", "type": "int", "min": 16, "max": 512, "default": 64, "unit": "pixels", "optional": true, "advanced": true, "when": { "method": ["utae"] } },
+      { "id": "pastis", "label": "Start from PASTIS weights", "type": "bool", "default": false, "optional": true, "advanced": true, "help": "Needs Sentinel-2's ten bands.", "when": { "method": ["utae"] } },
+      { "id": "area", "label": "Area of the patches", "type": "extent", "optional": true, "advanced": true, "when": { "method": ["utae"] } },
+      { "id": "validation_share", "label": "Share held out for validation", "type": "float", "min": 0, "max": 0.9, "default": 0.25, "optional": true, "advanced": true },
+      { "id": "min_valid", "label": "Dates a sample needs a value on", "type": "float", "min": 1, "max": 100, "default": 50, "unit": "%", "optional": true, "advanced": true },
+      { "id": "seed", "label": "Seed", "type": "int", "min": 0, "default": 42, "optional": true, "advanced": true }
+    ],
+    "outputs": [
+      { "id": "model", "name": "Model", "kind": "model", "dst": "output" },
+      { "id": "log", "name": "Training log", "kind": "file" }
+    ]
+  },
+  {
+    "id": "classify",
+    "name": "Classify with a model",
+    "category": "Classification & pattern recognition",
+    "description": "A model applied to a series: the class map, its probability and, when the model kept its samples, the area of applicability.",
+    "params": [
+      { "id": "model", "label": "Model", "type": "file", "ext": "janusmodel" },
+      { "id": "series", "label": "Series", "type": "series", "help": "Like the one the model was trained on." },
+      { "id": "aoa", "label": "Area of applicability", "type": "bool", "default": true, "optional": true },
+      { "id": "area", "label": "Area", "type": "extent", "optional": true }
+    ],
+    "outputs": [
+      { "id": "class", "name": "Class", "kind": "raster", "unit": "class", "colormap": "Paired" },
+      { "id": "probability", "name": "Probability", "kind": "raster", "unit": "probability", "colormap": "Viridis" },
+      { "id": "entropy", "name": "Uncertainty", "kind": "raster", "unit": "entropy", "colormap": "Plasma" },
+      { "id": "di", "name": "Dissimilarity index", "kind": "raster", "unit": "DI", "colormap": "Hot" },
+      { "id": "aoa", "name": "Area of applicability", "kind": "raster", "unit": "class" },
+      { "id": "lpd", "name": "Local point density", "kind": "raster", "unit": "samples", "colormap": "Viridis" },
+      { "id": "accuracy", "name": "Expected accuracy", "kind": "raster", "unit": "accuracy", "colormap": "Spectral" }
+    ]
+  },
+  {
+    "id": "polygonize",
+    "name": "Polygonize",
+    "category": "Vector & tables",
+    "description": "A map of classes or dates into polygons, each with its area; small patches merged, outlines simplified.",
+    "params": [
+      { "id": "src", "label": "Raster", "type": "raster" },
+      { "id": "band", "label": "Band", "type": "int", "min": 1, "default": 1, "optional": true },
+      { "id": "eight", "label": "Join patches touching by a corner", "type": "bool", "default": false, "optional": true },
+      { "id": "min_area_ha", "label": "Smallest patch", "type": "float", "min": 0, "default": 0, "unit": "ha", "optional": true },
+      { "id": "simplify_m", "label": "Simplify outlines", "type": "float", "min": 0, "default": 0, "unit": "m", "optional": true, "advanced": true },
+      { "id": "years", "label": "Values are decimal years", "type": "bool", "default": false, "optional": true, "help": "Adds a date column." }
+    ],
+    "outputs": [{ "id": "polygons", "name": "Polygons", "kind": "vector", "dst": "dst" }]
+  },
+  {
+    "id": "rasterize",
+    "name": "Rasterize",
+    "category": "Vector & tables",
+    "description": "A vector layer burned on a raster's grid: 1 inside, each feature's number, or a field.",
+    "params": [
+      { "id": "vector", "label": "Vector file", "type": "vector" },
+      { "id": "layer", "label": "Layer of the file", "type": "text", "optional": true, "advanced": true },
+      { "id": "like", "label": "Grid of this raster", "type": "raster" },
+      { "id": "burn", "label": "Value of the pixels", "type": "enum", "options": ["one", "index", "attribute"], "labels": ["1 inside", "The feature's number", "A field"], "default": "one", "optional": true },
+      { "id": "field", "label": "Field", "type": "field", "of": "vector", "optional": true, "help": "A number as it is, a text as classes.", "when": { "burn": ["attribute"] } },
+      { "id": "all_touched", "label": "Every pixel touched", "type": "bool", "default": false, "optional": true, "advanced": true }
+    ],
+    "outputs": [{ "id": "map", "name": "Rasterized", "kind": "raster", "dst": "dst" }]
+  },
+  {
+    "id": "zonal",
+    "name": "Zonal statistics",
+    "category": "Vector & tables",
+    "description": "For each polygon, statistics of every raster, or the area of each class or change year. A CSV table.",
+    "params": [
+      { "id": "vector", "label": "Polygons", "type": "vector" },
+      { "id": "layer", "label": "Layer of the file", "type": "text", "optional": true, "advanced": true },
+      { "id": "id_field", "label": "Field naming each polygon", "type": "field", "of": "vector", "optional": true },
+      { "id": "maps", "label": "Rasters", "type": "rasters", "help": "On one grid: band 1 of each, or every band of a single file." },
+      { "id": "kind", "label": "Values are", "type": "enum", "options": ["continuous", "classes", "years"], "labels": ["Continuous", "Classes", "Change years"], "default": "continuous", "optional": true },
+      { "id": "all_touched", "label": "Every pixel touched", "type": "bool", "default": false, "optional": true, "advanced": true }
+    ],
+    "outputs": [{ "id": "table", "name": "Statistics by polygon", "kind": "table" }]
+  },
+  {
+    "id": "areas",
+    "name": "Areas of each value",
+    "category": "Vector & tables",
+    "description": "The area of each class or change year of rasters, each pixel's own geodesic area. A CSV table.",
+    "params": [
+      { "id": "maps", "label": "Rasters", "type": "rasters", "help": "On one grid: band 1 of each, or every band of a single file." },
+      { "id": "floor", "label": "Count decimal years by year", "type": "bool", "default": false, "optional": true, "help": "The whole part of each value; otherwise rounded." },
+      { "id": "window", "label": "Pixel window", "type": "ints", "optional": true, "advanced": true, "help": "First column, first row, end column, end row." }
+    ],
+    "outputs": [{ "id": "table", "name": "Areas", "kind": "table" }]
+  },
+  {
+    "id": "vector_series",
+    "name": "Series at points and polygons",
+    "category": "Vector & tables",
+    "description": "The series at each feature of a vector file: a point's pixel, a polygon's mean. A CSV table.",
+    "params": [
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "vector", "label": "Points or polygons", "type": "vector" },
+      { "id": "layer", "label": "Layer of the file", "type": "text", "optional": true, "advanced": true },
+      { "id": "id_field", "label": "Field naming each feature", "type": "field", "of": "vector", "optional": true },
+      { "id": "max_pixels", "label": "Pixels per polygon at most", "type": "int", "min": 1, "max": 100000, "default": 500, "optional": true, "advanced": true }
+    ],
+    "outputs": [{ "id": "table", "name": "Series of each feature", "kind": "table" }]
+  },
+  {
+    "id": "tune_tool",
+    "name": "Tune a change tool",
+    "category": "Change detection",
+    "description": "Tries many parameter sets of a change detection tool on reference points with the date of the change, and ranks them by their errors.",
+    "params": [
+      { "id": "change_tool", "label": "Tool to tune", "type": "enum", "options": ["landtrendr", "ccdc", "sccd", "bfast", "bfast_lite", "bfast_monitor", "coded", "ewmacd", "beast"], "labels": ["LandTrendr", "CCDC", "S-CCD", "BFAST", "BFAST Lite", "BFAST Monitor", "CODED", "EWMACD", "BEAST"], "default": "landtrendr" },
+      { "id": "series", "label": "Series", "type": "series" },
+      { "id": "reference", "label": "Reference points", "type": "vector", "help": "Points with a date field, or a Janus validation project with a calibration split." },
+      { "id": "field", "label": "Date field", "type": "field", "of": "reference", "optional": true, "help": "A year or a date; empty for no change. Needed unless the file is a validation project." },
+      { "id": "layer", "label": "Layer of the file", "type": "text", "optional": true, "advanced": true },
+      { "id": "n_sets", "label": "Parameter sets", "type": "int", "min": 1, "max": 5000, "default": 200, "optional": true },
+      { "id": "tolerance", "label": "Date tolerance", "type": "int", "min": 0, "max": 20, "default": 1, "unit": "years", "optional": true },
+      { "id": "k", "label": "Folds of the optimism check", "type": "int", "min": 2, "max": 20, "default": 5, "optional": true, "advanced": true },
+      { "id": "seed", "label": "Seed", "type": "int", "min": 0, "default": 1, "optional": true, "advanced": true },
+      { "id": "years", "label": "First and last year counted", "type": "ints", "optional": true, "advanced": true, "help": "Empty: the series' years." },
+      { "id": "vary", "label": "Parameters that vary", "type": "text", "optional": true, "advanced": true, "help": "Parameter ids separated by commas. Empty: the tool's most influential ones." },
+      { "id": "weighted", "label": "Weight points by stratum area", "type": "bool", "default": false, "optional": true, "advanced": true, "help": "Validation projects only." }
+    ],
+    "outputs": [
+      { "id": "report", "name": "Ranking and scores (JSON)", "kind": "file" },
+      { "id": "script", "name": "The same search in Python", "kind": "file" }
+    ]
+  }
+]

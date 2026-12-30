@@ -162,6 +162,7 @@ impl Selection {
                 janus_cube::calc::ExprId::intern(&self.expr_name, &self.expr_text)
             },
             stack: self.stack,
+            one_date: false,
         }
     }
 }

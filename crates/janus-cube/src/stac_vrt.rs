@@ -762,6 +762,8 @@ fn translate(f: &str, from: &str, part: &Path, stem: &str, p: &Progress) -> Resu
         return Err(if p.also.load(Ordering::Relaxed) { "cancelled".into() } else { "stopped".into() });
     }
     let src = crate::open_raster(from).map_err(|e| format!("{f}: {e}"))?;
+    // the process's threads shared by the dates written at once
+    let threads = format!("NUM_THREADS={}", (crate::calc::eval::threads() / DOWNLOAD_THREADS).max(1));
     let mut a: Vec<String> = [
         "-of",
         "COG",
@@ -772,7 +774,7 @@ fn translate(f: &str, from: &str, part: &Path, stem: &str, p: &Progress) -> Resu
         "-co",
         "BIGTIFF=IF_SAFER",
         "-co",
-        "NUM_THREADS=ALL_CPUS",
+        &threads,
         "-co",
         "OVERVIEW_RESAMPLING=NEAREST",
     ]

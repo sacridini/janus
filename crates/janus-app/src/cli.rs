@@ -1,7 +1,8 @@
-//! `janus tools` and `janus run <job.json>`: Zeit's tools without a window, for another program (a QGIS plugin, a
-//! script). `tools --json` is the catalogue, one JSON object; `run` takes a job (the arguments of the MCP server's
-//! `run_tool`, mcp.rs, which runs it) and tells how it goes as JSON lines: start, progress, an output each, then
-//! done, or error (and the exit code 1).
+//! `janus tools` and `janus run <job.json>`: Zeit's tools and Janus's own operations without a window, for another
+//! program (a QGIS plugin, a script). `tools --json` is the catalogue, one JSON object; `run` takes a job (the
+//! arguments of the MCP server's `run_tool`, mcp.rs, which runs it, or an operation's parameters, operations.rs) and
+//! tells how it goes as JSON lines: start, progress, an output each, an operation's answer, then done, or error (and
+//! the exit code 1).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -12,7 +13,7 @@ use std::time::Instant;
 use janus_zeit::{CATEGORIES, manifest};
 use serde_json::{Value, json};
 
-use crate::mcp::{Call, Server};
+use crate::mcp::{Call, Server, operations};
 
 /// The version of what `tools` and `run` say: raised when a program reading them would have to change.
 const PROTOCOL: u32 = 1;
@@ -91,6 +92,7 @@ fn catalogue(cores: usize) -> Value {
         "default_threads": default_threads(cores),
         "categories": CATEGORIES,
         "tools": manifest().tools,
+        "operations": operations::all(),
         "colormaps": colormaps,
     })
 }
@@ -100,6 +102,10 @@ fn tools(args: &[String], cores: usize, out: &Sink) -> i32 {
         [] => {
             for t in &manifest().tools {
                 emit(out, &format!("{:<24} {:<40} {}", t.id, t.name, t.category));
+            }
+            for o in operations::all() {
+                let [id, name, category] = ["id", "name", "category"].map(|k| o[k].as_str().unwrap_or_default());
+                emit(out, &format!("{id:<24} {name:<40} {category}"));
             }
             0
         }
@@ -145,8 +151,13 @@ fn run_job(args: &[String], cores: usize, out: &Sink, prepare: &dyn Fn(usize)) -
     if !job.is_object() {
         return Err(format!("{file}: the job is a JSON object"));
     }
-    let id = job["tool"].as_str().ok_or("the job needs tool: a tool's id (janus tools)")?;
-    let tool = manifest().tool(id).ok_or_else(|| format!("no tool {id:?} (janus tools)"))?;
+    let id = job["tool"].as_str().ok_or("the job needs tool: a tool's id (janus tools)")?.to_string();
+    let id = id.as_str();
+    let (tool, operation) = (manifest().tool(id), operations::find(id));
+    let name = tool
+        .map(|t| t.name.as_str())
+        .or_else(|| operation.and_then(|o| o["name"].as_str()))
+        .ok_or_else(|| format!("no tool {id:?} (janus tools)"))?;
     let dir = job["output_dir"]
         .as_str()
         .filter(|d| !d.is_empty())
@@ -160,17 +171,26 @@ fn run_job(args: &[String], cores: usize, out: &Sink, prepare: &dyn Fn(usize)) -
     };
     let threads = threads_of(flag, asked, cores);
     prepare(threads);
-    emit(
-        out,
-        &json!({ "event": "start", "tool": tool.id, "name": tool.name, "threads": threads, "cores": cores })
-            .to_string(),
-    );
+    emit(out, &json!({ "event": "start", "tool": id, "name": name, "threads": threads, "cores": cores }).to_string());
     let told = out.clone();
     let call = Call::events(move |share, text| {
         let share = (share * 1000.0).round() / 1000.0;
         emit(&told, &json!({ "event": "progress", "share": share, "text": text }).to_string());
     });
-    let done = Server::new(threads).run_zeit(&job, &call)?;
+    let server = Server::new(threads);
+    let seconds = || (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    if let Some(op) = operation {
+        let (outputs, result) = server.run_operation(op, &job, &call)?;
+        for mut event in outputs {
+            event["event"] = json!("output");
+            emit(out, &event.to_string());
+        }
+        emit(out, &json!({ "event": "result", "value": result }).to_string());
+        let done = json!({ "event": "done", "folder": dir, "window": result["window"], "seconds": seconds() });
+        emit(out, &done.to_string());
+        return Ok(());
+    }
+    let done = server.run_zeit(&job, &call)?;
     for o in &done.result.outputs {
         let mut event = json!({
             "event": "output",
@@ -184,11 +204,13 @@ fn run_job(args: &[String], cores: usize, out: &Sink, prepare: &dyn Fn(usize)) -
             }
         }
         emit(out, &event.to_string());
+        if let Some(w) = o["warning"].as_str() {
+            emit(out, &json!({ "event": "warning", "message": w }).to_string());
+        }
     }
-    let seconds = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     emit(
         out,
-        &json!({ "event": "done", "folder": done.folder, "window": done.result.window, "seconds": seconds })
+        &json!({ "event": "done", "folder": done.folder, "window": done.result.window, "seconds": seconds() })
             .to_string(),
     );
     Ok(())
@@ -302,7 +324,7 @@ mod tests {
         assert_eq!(maps["Tab10"]["colours"].as_array().unwrap().len(), 10);
         assert_eq!(ends("Alerts", "classes"), (json!("#9ea399"), json!("#e6e6e0")));
         let (code, lines) = answer("tools", &[]);
-        assert_eq!((code, lines.len()), (0, manifest().tools.len()));
+        assert_eq!((code, lines.len()), (0, manifest().tools.len() + operations::all().len()));
         assert!(lines.iter().any(|l| l.starts_with("landtrendr ") && l.ends_with("Change detection")));
     }
 
@@ -595,5 +617,540 @@ mod tests {
         assert!(is(&["tools"]) && is(&["tools", "--json"]) && is(&["run", "job.json"]) && is(&["run"]));
         assert!(is(&["run", "--threads", "4", "JOB.JSON"]));
         assert!(!is(&[]) && !is(&["series.tif"]) && !is(&["mcp"]) && !is(&["--version"]));
+    }
+
+    /// An operation run to its end: its events.
+    fn operation(dir: &Path, mut job: Value) -> Vec<Value> {
+        if job["output_dir"].is_null() {
+            job["output_dir"] = json!(dir.join(format!("out_{}", job["tool"].as_str().unwrap())));
+        }
+        let (code, lines) = answer("run", &[&job_file(dir, "job.json", &job)]);
+        assert_eq!(code, 0, "{lines:?}");
+        let e = events(&lines);
+        assert_eq!((e[0]["event"].as_str(), &e[0]["tool"]), (Some("start"), &job["tool"]));
+        assert_eq!(e[e.len() - 2]["event"], "result", "{lines:?}");
+        assert_eq!(e[e.len() - 1]["event"], "done", "{lines:?}");
+        e
+    }
+
+    fn out_of<'a>(events: &'a [Value], id: &str) -> &'a Value {
+        events.iter().find(|e| e["event"] == "output" && e["id"] == id).unwrap_or_else(|| panic!("{id}: {events:?}"))
+    }
+
+    fn path_of(events: &[Value], id: &str) -> String {
+        out_of(events, id)["path"].as_str().unwrap().to_string()
+    }
+
+    fn result_of(events: &[Value]) -> &Value {
+        &events[events.len() - 2]["value"]
+    }
+
+    /// A raster's band, row by row.
+    fn band_of(path: &str, band: usize) -> Vec<f64> {
+        let ds = gdal::Dataset::open(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let (w, h) = ds.raster_size();
+        ds.rasterband(band).unwrap().read_as::<f64>((0, 0), (w, h), (w, h), None).unwrap().data().to_vec()
+    }
+
+    /// The shown value of a series at its first pixel, date by date.
+    fn first_pixel(path: &str) -> Vec<f32> {
+        let info = Arc::new(janus_cube::open_cube(&[path.to_string()], &Default::default()).unwrap());
+        let shown = [janus_ml::InputBand::shown(&info)];
+        janus_ml::data::read_points(&info, &shown, &[(0, 0)]).values
+    }
+
+    /// Dates of one band, each date's value everywhere plus `slope` a column.
+    fn dated(dir: &Path, name: &str, dates: &[(&str, f32)], slope: f32) -> String {
+        let series = dir.join(name);
+        std::fs::create_dir_all(&series).unwrap();
+        for (day, v) in dates {
+            let values = (0..12).map(|i| v + slope * (i % 4) as f32).collect();
+            image(&series.join(format!("{day}.tif")), &[("v", None, values)]);
+        }
+        series.to_string_lossy().into_owned()
+    }
+
+    /// A GeoJSON of two rectangles over [`image`]'s grid: its left half ("a") and its right half ("b").
+    fn halves(dir: &Path) -> String {
+        let features: Vec<Value> = [(0.0, "a"), (60.0, "b")]
+            .iter()
+            .map(|&(x, kind)| {
+                let (x0, x1, y0, y1) = (500000.0 + x, 500060.0 + x, 9000000.0 - 90.0, 9000000.0);
+                let ring = [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]];
+                json!({ "type": "Feature", "properties": { "kind": kind },
+                    "geometry": { "type": "Polygon", "coordinates": [ring] } })
+            })
+            .collect();
+        let crs = json!({ "type": "name", "properties": { "name": "urn:ogc:def:crs:EPSG::32720" } });
+        let p = dir.join("halves.geojson");
+        std::fs::write(&p, json!({ "type": "FeatureCollection", "crs": crs, "features": features }).to_string())
+            .unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn the_operations_are_well_described() {
+        let (code, lines) = answer("tools", &["--json"]);
+        assert_eq!(code, 0);
+        let c: Value = serde_json::from_str(&lines[0]).unwrap();
+        let ops = c["operations"].as_array().unwrap();
+        assert_eq!(ops, operations::all());
+        let kinds = ["raster", "vector", "table", "model", "series", "file"];
+        let types = [
+            "int",
+            "float",
+            "bool",
+            "enum",
+            "multi",
+            "text",
+            "series",
+            "raster",
+            "rasters",
+            "vector",
+            "field",
+            "extent",
+            "extent_lonlat",
+            "crs",
+            "date",
+            "month",
+            "file",
+            "ints",
+            "folder",
+            "formula",
+            "layers",
+        ];
+        let mut seen: Vec<&str> = manifest().tools.iter().map(|t| t.id.as_str()).collect();
+        for op in ops {
+            let id = op["id"].as_str().unwrap();
+            assert!(!seen.contains(&id), "{id}: twice");
+            seen.push(id);
+            let params = op["params"].as_array().unwrap();
+            let param = |p: &str| params.iter().find(|x| x["id"] == p);
+            let mut ids: Vec<&str> = params.iter().map(|p| p["id"].as_str().unwrap()).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), params.len(), "{id}: a parameter twice");
+            let mut said = vec![op["name"].clone(), op["description"].clone()];
+            for p in params {
+                let at = format!("{id}.{}", p["id"]);
+                let kind = p["type"].as_str().unwrap();
+                assert!(types.contains(&kind), "{at}: {kind}");
+                said.extend([p["label"].clone(), p["help"].clone(), p["labels"].clone()]);
+                if kind == "field" {
+                    let of = param(p["of"].as_str().unwrap()).unwrap_or_else(|| panic!("{at}: of"));
+                    assert_eq!(of["type"], "vector", "{at}");
+                }
+                if let Some(options) = p["options"].as_array() {
+                    if let Some(labels) = p["labels"].as_array() {
+                        assert_eq!(labels.len(), options.len(), "{at}");
+                    }
+                    let defaults = match &p["default"] {
+                        Value::Array(a) => a.clone(),
+                        Value::Null => vec![],
+                        v => vec![v.clone()],
+                    };
+                    assert!(defaults.iter().all(|d| options.contains(d)), "{at}: default");
+                } else {
+                    assert!(!matches!(kind, "enum" | "multi"), "{at}: no options");
+                }
+                for (other, values) in p["when"].as_object().into_iter().flatten() {
+                    let o = param(other).unwrap_or_else(|| panic!("{at}: when {other}"));
+                    for v in values.as_array().unwrap() {
+                        assert!(o["type"] == "bool" || o["options"].as_array().unwrap().contains(v), "{at}: {v}");
+                    }
+                }
+            }
+            for o in op["outputs"].as_array().unwrap() {
+                assert!(kinds.contains(&o["kind"].as_str().unwrap()), "{id}: {o}");
+                said.push(o["name"].clone());
+                if let Some(dst) = o["dst"].as_str() {
+                    assert!(matches!(dst, "dst" | "output") && param(dst).is_none(), "{id}: {o}");
+                }
+                if let Some(name) = o["colormap"].as_str() {
+                    assert!(c["colormaps"][name].is_object(), "{id}: no colormap {name}");
+                }
+            }
+            let said = json!(said).to_string().to_lowercase();
+            let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).collect();
+            for bad in ["pin", "pins", "hover", "chart"] {
+                assert!(!words.contains(&bad), "{id}: {bad}");
+            }
+            assert!(!said.contains("active layer"), "{id}");
+        }
+        let tune = operations::find("tune_tool").unwrap();
+        let mut tunable: Vec<&str> =
+            tune["params"][0]["options"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        tunable.sort_unstable();
+        let mut want = janus_zeit::tune::tunable_tools();
+        want.sort_unstable();
+        assert_eq!(tunable, want);
+        let (_, lines) = answer("tools", &[]);
+        assert!(lines.iter().any(|l| l.starts_with("regularize ") && l.ends_with("Data preparation")));
+    }
+
+    #[test]
+    fn regularize_fills_a_month_and_speckle_keeps_a_flat_image() {
+        setup();
+        let dir = temp("ops-series");
+        let series = dated(&dir, "monthly", &[("2020-01-15", 1.0), ("2020-02-15", 2.0), ("2020-04-15", 4.0)], 0.0);
+        let e = operation(&dir, json!({ "tool": "regularize", "series": series, "step": "month", "fill": "linear" }));
+        let o = out_of(&e, "series");
+        assert_eq!(
+            (o["files"].as_u64(), o["series"].as_bool(), o["kind"].as_str()),
+            (Some(4), Some(true), Some("series"))
+        );
+        let v = first_pixel(o["path"].as_str().unwrap());
+        assert_eq!((v[0], v[1], v[3]), (1.0, 2.0, 4.0), "{v:?}");
+        assert!(v[2] > 2.5 && v[2] < 3.5, "{v:?}");
+        // a folder with other rasters: a pattern that takes the series' files only
+        let other = dir.join("shared");
+        std::fs::create_dir_all(&other).unwrap();
+        image(&other.join("other.tif"), &[("v", None, vec![0.0; 12])]);
+        let e = operation(
+            &dir,
+            json!({ "tool": "regularize", "series": series, "step": "days", "step_days": 30, "output_dir": other }),
+        );
+        let o = out_of(&e, "series");
+        assert!(o["path"].as_str().unwrap().contains('*'), "{o}");
+        assert_eq!(first_pixel(o["path"].as_str().unwrap()).len() as u64, o["files"].as_u64().unwrap());
+        for filter in [json!({}), json!({ "filter": "lee", "looks": 4.0 })] {
+            let flat = dated(&dir, "flat", &[("2020-01-01", 0.5), ("2020-01-13", 0.25), ("2020-01-25", 0.5)], 0.0);
+            let mut job = json!({ "tool": "speckle", "series": flat, "size": 3, "output_dir": dir.join(format!("speckle{filter}").replace(['{', '}', '"', ':', ','], "_")) });
+            job.as_object_mut().unwrap().extend(filter.as_object().unwrap().clone());
+            let e = operation(&dir, job);
+            let v = first_pixel(&path_of(&e, "series"));
+            assert!(v.iter().zip([0.5, 0.25, 0.5]).all(|(a, b)| (a - b).abs() < 1e-6), "{v:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn harmonize_takes_sentinel_2_to_oli() {
+        setup();
+        let dir = temp("ops-harmonize");
+        let series = dir.join("s2");
+        std::fs::create_dir_all(&series).unwrap();
+        for day in ["2020-01-01", "2020-02-01"] {
+            image(&series.join(format!("{day}.tif")), &[("Red", None, vec![0.2; 12]), ("NIR", None, vec![0.5; 12])]);
+        }
+        let e = operation(
+            &dir,
+            json!({ "tool": "harmonize", "series": series, "sensor": "sentinel-2a", "join_sensor": "" }),
+        );
+        let o = out_of(&e, "series");
+        assert_eq!(o["files"], 2);
+        // HLS's line of Sentinel-2A's red
+        let red = band_of(o["first"].as_str().unwrap(), 1);
+        assert!((red[0] - (0.9765 * 0.2 + 0.0009)).abs() < 1e-6, "{red:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn warp_save_and_build() {
+        setup();
+        let dir = temp("ops-files");
+        let ramp: Vec<f32> = (0..12).map(|i| (i % 4) as f32).collect();
+        let src = dir.join("ramp.tif");
+        image(&src, &[("v", None, ramp.clone())]);
+        // pixels of 60 m, each the mean of two columns
+        let e = operation(
+            &dir,
+            json!({ "tool": "warp", "src": src, "pixel": 60.0, "resampling": "average", "format": "gtiff", "dst": dir.join("coarse.tif") }),
+        );
+        let v = band_of(&path_of(&e, "map"), 1);
+        assert_eq!((v[0], v[1]), (0.5, 2.5), "{v:?}");
+
+        let series = dated(&dir, "monthly", &[("2020-01-01", 1.0), ("2020-02-01", 2.0)], 0.0);
+        for format in ["cog", "netcdf", "zarr"] {
+            let e = operation(
+                &dir,
+                json!({ "tool": "save_series", "series": series, "format": format, "name": "v", "output_dir": dir.join(format) }),
+            );
+            let o = out_of(&e, "file");
+            assert_eq!(o["kind"], if format == "cog" { "raster" } else { "file" });
+            let path = o["path"].as_str().unwrap();
+            match format {
+                "cog" => assert_eq!(band_of(path, 2)[0], 2.0),
+                _ => assert_eq!(first_pixel(path), [1.0, 2.0], "{format}"),
+            }
+        }
+
+        // two dates of two bands, a file each
+        let loose = dir.join("loose");
+        std::fs::create_dir_all(&loose).unwrap();
+        for (name, v) in [("20200101_nir", 2.0), ("20200101_red", 1.0), ("20200201_nir", 4.0), ("20200201_red", 3.0)] {
+            image(&loose.join(format!("s_{name}.tif")), &[("", None, vec![v; 12])]);
+        }
+        for format in ["vrt", "cog"] {
+            let e = operation(
+                &dir,
+                json!({ "tool": "build_series", "folder": loose, "format": format, "output_dir": dir.join(format!("built_{format}")) }),
+            );
+            let o = out_of(&e, "series");
+            assert_eq!(o["files"], 2);
+            assert_eq!(result_of(&e)["bands"], json!(["nir", "red"]));
+            assert_eq!(band_of(o["first"].as_str().unwrap(), 2)[0], 1.0);
+        }
+
+        let tiles = dir.join("tiles");
+        std::fs::create_dir_all(&tiles).unwrap();
+        image(&tiles.join("a.tif"), &[("v", None, vec![7.0; 12])]);
+        image(&tiles.join("b.tif"), &[("v", None, ramp)]);
+        let files = json!([tiles.join("a.tif"), tiles.join("b.tif")]);
+        let e = operation(&dir, json!({ "tool": "build_vrt", "files": files, "mode": "stack" }));
+        let path = path_of(&e, "vrt");
+        assert_eq!((band_of(&path, 1)[1], band_of(&path, 2)[1]), (7.0, 1.0));
+        let e = operation(&dir, json!({ "tool": "build_vrt", "folder": tiles, "dst": dir.join("mosaic.vrt") }));
+        // the last file on top
+        assert_eq!(band_of(&path_of(&e, "vrt"), 1)[..4], [0.0, 1.0, 2.0, 3.0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_calculator_takes_bands_and_layers() {
+        setup();
+        let dir = temp("ops-calc");
+        let series = multiband(&dir);
+        let e = operation(
+            &dir,
+            json!({ "tool": "calculate", "text": "(s.b2 - s.b1) / (s.b2 + s.b1)", "layers": { "s": series },
+            "options": { "matching": "nearest", "match_days": 3 } }),
+        );
+        let o = out_of(&e, "series");
+        assert_eq!(o["files"], 3);
+        // row 1, column 0: vegetation, B1 500 and B2 3000
+        let v = band_of(o["first"].as_str().unwrap(), 1);
+        assert!((v[4] - 2500.0 / 3500.0).abs() < 1e-5, "{v:?}");
+        let (a, b) = (dir.join("a.tif"), dir.join("b.tif"));
+        image(&a, &[("v", None, vec![9.0; 12])]);
+        image(&b, &[("v", None, vec![4.0; 12])]);
+        let e = operation(
+            &dir,
+            json!({ "tool": "calculate", "text": "a - b", "layers": { "a": a, "b": b }, "output_dir": dir.join("diff") }),
+        );
+        assert_eq!(out_of(&e, "result")["kind"], "raster");
+        assert_eq!(band_of(&path_of(&e, "result"), 1), [5.0; 12]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_forest_is_trained_and_classifies() {
+        setup();
+        let dir = temp("ops-forest");
+        let series = multiband(&dir);
+        let places: Vec<(usize, usize, &str)> =
+            (0..12).map(|i| (i % 4, i / 4, if i % 4 < 2 { "veg" } else { "soil" })).collect();
+        let vector = points(&dir, "places.geojson", &places);
+        let model = dir.join("forest.janusmodel");
+        let e = operation(
+            &dir,
+            json!({ "tool": "train_classifier", "series": series, "vector": vector, "field": "kind",
+            "method": "random_forest", "trees": 20, "output": model }),
+        );
+        assert_eq!(path_of(&e, "model"), model.to_string_lossy());
+        assert_eq!(result_of(&e)["classes"][0]["class"], "veg");
+        let e = operation(&dir, json!({ "tool": "classify", "model": model, "series": series }));
+        let class = out_of(&e, "class");
+        assert_eq!(class["classes"], json!(["veg", "soil"]));
+        let v = band_of(class["path"].as_str().unwrap(), 1);
+        assert_eq!((v[0], v[3], v[8], v[11]), (1.0, 2.0, 1.0, 2.0), "{v:?}");
+        assert!(Path::new(&path_of(&e, "probability")).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vectors_and_tables() {
+        setup();
+        let dir = temp("ops-vector");
+        let map = dir.join("map.tif");
+        image(&map, &[("v", None, (0..12).map(|i| if i % 4 < 2 { 1.0 } else { 2.0 }).collect())]);
+        let halves = halves(&dir);
+        let e = operation(&dir, json!({ "tool": "polygonize", "src": map }));
+        assert_eq!(out_of(&e, "polygons")["vector"], true);
+        assert_eq!(result_of(&e)["polygons"], 2);
+        assert_eq!(result_of(&e)["area_ha"], 1.08);
+
+        let e = operation(
+            &dir,
+            json!({ "tool": "rasterize", "vector": halves, "like": map, "burn": "attribute", "field": "kind" }),
+        );
+        let o = out_of(&e, "map");
+        assert_eq!(o["classes"], json!(["a", "b"]));
+        assert_eq!(band_of(o["path"].as_str().unwrap(), 1)[..4], [1.0, 1.0, 2.0, 2.0]);
+
+        let e = operation(&dir, json!({ "tool": "zonal", "vector": halves, "id_field": "kind", "maps": [map] }));
+        assert!(Path::new(&path_of(&e, "table")).is_file());
+        let zones = &result_of(&e)["first_map"];
+        assert_eq!((zones[0]["mean"].as_f64(), zones[1]["mean"].as_f64()), (Some(1.0), Some(2.0)), "{zones}");
+
+        let e = operation(&dir, json!({ "tool": "areas", "maps": [map] }));
+        let values = &result_of(&e)["maps"][0]["values"];
+        assert_eq!((values[0]["pixels"].as_u64(), values[0]["percent"].as_f64()), (Some(6), Some(50.0)), "{values}");
+        assert!(std::fs::read_to_string(path_of(&e, "table")).unwrap().contains("0.54"));
+
+        let series = dated(&dir, "monthly", &[("2020-01-01", 1.0), ("2020-02-01", 2.0)], 10.0);
+        let vector = points(&dir, "places.geojson", &[(1, 0, "x")]);
+        let e =
+            operation(&dir, json!({ "tool": "vector_series", "series": series, "vector": vector, "id_field": "kind" }));
+        let csv = std::fs::read_to_string(path_of(&e, "table")).unwrap();
+        assert!(csv.contains("1,\"x\",2020-02-01,12,1"), "{csv}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_tool_is_tuned() {
+        setup();
+        let dir = temp("ops-tune");
+        let series = annual(&dir);
+        // every pixel drops in 2016
+        let places: Vec<(usize, usize, &str)> = (0..12).map(|i| (i % 4, i / 4, "2016")).collect();
+        let reference = points(&dir, "reference.geojson", &places);
+        let e = operation(
+            &dir,
+            json!({ "tool": "tune_tool", "change_tool": "landtrendr", "series": series,
+            "reference": reference, "field": "kind", "n_sets": 3, "k": 2 }),
+        );
+        let r = result_of(&e);
+        assert_eq!((r["points"].as_u64(), r["changes_in_window"].as_u64()), (Some(12), Some(12)), "{r}");
+        assert_eq!(r["sets"][0]["scores"]["f1_dated"], 1.0, "{}", r["sets"][0]);
+        let report: Value = serde_json::from_str(&std::fs::read_to_string(path_of(&e, "report")).unwrap()).unwrap();
+        assert_eq!(report["sets_run"], r["sets_run"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lone_band_takes_its_date_from_its_name() {
+        setup();
+        let dir = temp("lone");
+        let p = dir.join("field_2020-07-01.tif");
+        image(&p, &[("ndvi", None, vec![0.5; 12])]);
+        let info = janus_cube::open_cube(&[p.to_string_lossy().into_owned()], &Default::default()).unwrap();
+        assert!(info.time_is_date);
+        assert_eq!(info.layers[0].label, "2020-07-01");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_image_of_six_bands_runs_the_tools_of_bands() {
+        setup();
+        let dir = temp("image");
+        let noisy = |b: usize| {
+            (0..12).map(|i| ((i % 4) * (b + 1)) as f32 + ((i * (b + 3) * 7) % 11) as f32 * 0.1).collect::<Vec<f32>>()
+        };
+        for (name, nm) in [("plain.tif", false), ("waves.tif", true)] {
+            let wave = |b: usize| nm.then(|| [480.0, 560.0, 660.0, 840.0, 1650.0, 2200.0][b]);
+            let bands: Vec<(&str, Option<f64>, Vec<f32>)> =
+                ["", "", "", "", "", ""].iter().enumerate().map(|(b, n)| (*n, wave(b), noisy(b))).collect();
+            let p = dir.join(name);
+            image(&p, &bands);
+            let job = json!({ "tool": "mnf", "series": p, "output_dir": dir.join(format!("out_{name}")) });
+            let (code, lines) = answer("run", &[&job_file(&dir, "job.json", &job)]);
+            assert_eq!(code, 0, "{name}: {lines:?}");
+            let e = events(&lines);
+            let components = e.iter().filter(|e| e["id"].as_str().is_some_and(|id| id.starts_with("mnf_"))).count();
+            assert_eq!(components, 6, "{name}");
+        }
+        // the series object says so too, and a stack of dates stays a series
+        let open = |p: &Path| {
+            let sel = janus_cube::BandSelection { one_date: true, ..Default::default() };
+            janus_cube::open_cube(&[p.to_string_lossy().into_owned()], &sel).unwrap()
+        };
+        let one = open(&dir.join("plain.tif"));
+        assert_eq!((one.t(), one.bands_per_date), (1, 6));
+        let stack = dir.join("stack.tif");
+        image(&stack, &[("2020-01-01", None, vec![1.0; 12]), ("2020-02-01", None, vec![2.0; 12])]);
+        let dated = open(&stack);
+        assert_eq!((dated.t(), dated.bands_per_date), (2, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn improphe_without_fine_scenes_of_a_layers_year_says_so() {
+        setup();
+        let dir = temp("improphe-years");
+        let make = |name: &str, days: &[&str]| {
+            let series = dir.join(name);
+            std::fs::create_dir_all(&series).unwrap();
+            for (k, day) in days.iter().enumerate() {
+                let v: Vec<f32> = (0..12).map(|i| (10 * (i % 4) + 3 * k + i % 3) as f32).collect();
+                let w: Vec<f32> = (0..12).map(|i| (7 * (i / 4) + k + i % 5) as f32).collect();
+                image(&series.join(format!("{day}.tif")), &[("v", None, v), ("w", None, w)]);
+            }
+            series
+        };
+        let fine = make("fine", &["2020-01-15", "2020-04-15", "2020-07-15", "2020-10-15"]);
+        let run = |coarse: PathBuf| {
+            let job = json!({ "tool": "improphe", "series": fine, "coarse": coarse, "output_dir": dir.join("out"),
+                "params": { "by": "year", "kernel_size": 60.0, "texture_size": 30.0 } });
+            answer("run", &[&job_file(&dir, "job.json", &job)])
+        };
+        let (code, lines) = run(make("none", &["2018-07-01", "2019-07-01"]));
+        assert_eq!(code, 1, "{lines:?}");
+        let last = lines.last().unwrap();
+        assert!(last.contains("no scene of the fine series is of the years") && last.contains("2018, 2019"), "{last}");
+        let (code, lines) = run(make("some", &["2019-07-01", "2020-07-01"]));
+        assert_eq!(code, 0, "{lines:?}");
+        let e = events(&lines);
+        let warning = e.iter().find(|e| e["event"] == "warning").unwrap_or_else(|| panic!("{lines:?}"));
+        assert!(warning["message"].as_str().unwrap().contains("2019"), "{warning}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_an_operation_does_not_have_is_an_error() {
+        setup();
+        let dir = temp("ops-errors");
+        let out = dir.join("out");
+        let fails = |mut job: Value, what: &str| {
+            job["output_dir"] = json!(out);
+            let (code, lines) = answer("run", &[&job_file(&dir, "bad.json", &job)]);
+            let last: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+            assert_eq!((code, last["event"].as_str()), (1, Some("error")), "{what}: {lines:?}");
+            assert!(last["message"].as_str().unwrap().contains(what), "{what}: {last}");
+        };
+        fails(json!({ "tool": "regularize", "series": "x.tif", "stpe": "month" }), "\"stpe\"");
+        fails(json!({ "tool": "calculate", "options": { "matchin": "same" } }), "\"options.matchin\"");
+        fails(json!({ "tool": "polygonize", "src": "x.tif", "area": [0, 0, 1, 1] }), "\"area\"");
+        // what needs the network, refused before it
+        fails(json!({ "tool": "climate_data", "start": "2020-01", "end": "2020-01" }), "bbox_lonlat");
+        fails(json!({ "tool": "stac_search", "bbox_lonlat": [0, 0, 1, 1] }), "collection");
+        fails(json!({ "tool": "stac_series", "catalog": "nowhere" }), "catalog:");
+        fails(json!({ "tool": "rasterize", "vector": "x.geojson", "like": "x.tif", "burn": "attribute" }), "field");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn climate_data_downloads_a_month() {
+        setup();
+        let dir = temp("ops-climate");
+        let e = operation(
+            &dir,
+            json!({ "tool": "climate_data", "bbox_lonlat": [-48.0, -16.0, -47.0, -15.0],
+            "start": "2020-01", "end": "2020-01" }),
+        );
+        let o = out_of(&e, "series");
+        assert_eq!(o["files"], 1, "{o}");
+        let v = band_of(o["first"].as_str().unwrap(), 1);
+        assert!(v.len() == 400 && v.iter().all(|&mm| (0.0..2000.0).contains(&mm)), "{v:?}");
+        println!("{o} {} mm", v.iter().sum::<f64>() / v.len() as f64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn stac_search_writes_footprints_and_dates() {
+        setup();
+        let dir = temp("ops-stac");
+        let e = operation(
+            &dir,
+            json!({ "tool": "stac_search", "collection": "sentinel-2-c1-l2a",
+            "bbox_lonlat": [-47.9, -15.8, -47.85, -15.75], "start": "2024-07-01", "end": "2024-07-31" }),
+        );
+        let csv = std::fs::read_to_string(path_of(&e, "scenes")).unwrap();
+        assert!(csv.starts_with("date,items,cloud\n2024-07-"), "{csv}");
+        assert!(gdal::Dataset::open(path_of(&e, "footprints")).is_ok());
+        println!("{csv}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -406,10 +406,37 @@ pub(crate) fn run(
     }
     drop(x4);
     drop(mr);
-    progress(
-        0.95,
-        &format!("writing ({} components)", components.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")),
-    );
+    // layers without fine scenes are the coarse values as they were (FORCE); with none, nothing was sharpened
+    let list = |y: &mut dyn Iterator<Item = i64>| {
+        let mut y: Vec<i64> = y.collect();
+        y.sort_unstable();
+        y.dedup();
+        y.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
+    };
+    let fine = list(&mut fine_years.iter().map(|&y| i64::from(y)));
+    let without = list(&mut years.iter().zip(&components).filter(|(_, c)| **c == 0).map(|(y, _)| *y));
+    let mut note = None;
+    if components.iter().all(|&c| c == 0) {
+        return Err(if year_mode && !years.iter().any(|&y| fine_years.iter().any(|&f| i64::from(f) == y)) {
+            format!(
+                "ValueError: no scene of the fine series is of the years of the coarse layers ({without}): its scenes \
+                 are of {fine}"
+            )
+        } else {
+            format!(
+                "ValueError: the fine series (scenes of {fine}) gives no component: no valid value in the seasonal \
+                 windows, or none that varies"
+            )
+        });
+    } else if year_mode && components.contains(&0) {
+        note = Some(format!(
+            "no component from the fine scenes of {without}: those layers are the coarse values, not sharpened (the \
+             fine series' scenes are of {fine})"
+        ));
+    }
+    let writing =
+        format!("writing ({} components)", components.iter().map(usize::to_string).collect::<Vec<_>>().join(", "));
+    progress(0.95, &note.as_ref().map_or(writing.clone(), |n| format!("{writing}; {n}")));
 
     let mut r = 0;
     while r < h {
@@ -427,8 +454,11 @@ pub(crate) fn run(
         r += hh;
         progress(0.95 + 0.05 * r as f64 / h as f64, &format!("writing rows {r}/{h}"));
     }
-    let outputs = outs.describe(p, None);
+    let mut outputs = outs.describe(p, None);
     drop(outs);
+    if let (Some(note), Some(first)) = (note, outputs.first_mut()) {
+        first["warning"] = note.into();
+    }
     Ok(JobResult { outputs, window })
 }
 
