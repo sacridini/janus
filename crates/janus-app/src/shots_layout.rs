@@ -169,6 +169,7 @@ impl State {
             "validation",
             "chips",
             "updates",
+            "qgis",
             "about",
             "help",
             "welcome",
@@ -289,6 +290,7 @@ impl State {
                 }
                 "chips" => self.val.show_chips = true,
                 "updates" => self.update.open = true,
+                "qgis" => self.qgis.show(),
                 "about" => self.about_open = true,
                 "help" => self.help_popup = true,
                 "welcome" => self.open_welcome(),

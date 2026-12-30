@@ -21,7 +21,7 @@ fn main() {
         })
         .unwrap_or_else(|| name.into());
     // `jn mcp`: the MCP server, on this process's standard input and output (inherited) until they close;
-    // `jn tools` and `jn run`: their answer on this output, and their exit code
+    // `jn tools`, `jn run` and `jn qgis`: their answer on this output, and their exit code
     let print = args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "/?" | "--version"))
         || args.first().is_some_and(|a| a == "mcp")
         || cli_command::is_command(&args);

@@ -87,6 +87,7 @@ mod project;
 mod properties;
 mod provenance;
 mod python;
+mod qgis_plugin;
 mod radar_time;
 mod rasterize_ui;
 mod recent;
@@ -169,6 +170,8 @@ Usage:
   jn tools [--json]     Zeit's tools; --json: their parameters, outputs and colormaps, for another program
   jn run job.json [--threads N]  a Zeit tool without a window, its progress and outputs as JSON lines
                       (docs/usage.md, Command line without a window)
+  jn qgis [install | remove [--of-this-janus]]  Janus's tools in QGIS: the plugin put into the user's
+                      QGIS profiles, taken out, or (jn qgis alone) checked
 
 Inputs:
   folder\\             every raster in the folder, 1 file = 1 date
@@ -285,7 +288,7 @@ Developer options:
                       the ROI), profiles (Profiles of every line of the first vector layer), roi-save (Save ROI
                       as vector), roi-edit (the ROI's vertices edited), tsa (Time series analysis: Interpolate,
                       Temporal metrics and Fold on the whole image), ard (Analysis-ready data: NBAR and the
-                      spectral adjustment on the whole image); NAME-run also runs it, the screenshot
+                      spectral adjustment on the whole image), qgis (QGIS plugin); NAME-run also runs it, the screenshot
                       waiting for its result
   --validation-tab N  a validation project (a .gpkg input) on tab N of its panel (0 Design, 1 Accuracy,
                       2 Maps, 3 Interpreters, 4 Report)
@@ -525,7 +528,7 @@ fn main() -> eframe::Result<()> {
     // --budget: this run only (0: the Settings value)
     let mut opts = app::Options::default();
     let mut args = std::env::args().skip(1).peekable();
-    // `janus tools` and `janus run job.json`: Zeit's tools without a window (cli.rs); a path of that name still opens
+    // `janus tools`, `janus run job.json`, `janus qgis`: without a window (cli.rs); a path of that name still opens
     let all: Vec<String> = std::env::args().skip(1).collect();
     if cli_command::is_command(&all) {
         attach_console();

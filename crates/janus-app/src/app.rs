@@ -655,6 +655,8 @@ pub struct State {
     /// Help > About Janus; Help > Check for updates (and the check at the start)
     pub about_open: bool,
     pub update: crate::update::UpdateUi,
+    /// Help > QGIS plugin... (qgis_plugin.rs)
+    pub qgis: crate::qgis_plugin::QgisUi,
     /// the notice of a run that did not end normally (crash_ui.rs)
     pub crash_notice: crate::crash_ui::CrashNotice,
     /// Help > Welcome (welcome.rs)
@@ -1082,6 +1084,7 @@ impl JanusApp {
                 help_popup: false,
                 about_open: false,
                 update: Default::default(),
+                qgis: Default::default(),
                 crash_notice,
                 welcome: Default::default(),
                 settings: crate::settings::SettingsState::new(settings, no_save),
@@ -1422,6 +1425,7 @@ impl State {
                         self.regularize_run(ctx);
                     }
                 }
+                "qgis" => self.qgis.show(),
                 "speckle" => {
                     self.speckle.show = true;
                     if run {
@@ -1555,6 +1559,7 @@ impl State {
             || self.windows_pending.as_ref().is_some_and(Vec::is_empty)
                 && self.zeit.jobs.iter().all(|j| j.status.lock().unwrap().state != crate::zeit::JobState::Running)
                 && self.emb_downloads.iter().all(|d| d.opened || d.ended.is_some())
+                && !self.qgis.checking()
                 && !self.polygonize_pending()
                 && !self.fields_pending()
                 && !self.fields_training()
@@ -2747,6 +2752,9 @@ impl State {
                 if ui.button("Key bindings...").clicked() {
                     self.settings.open_keybindings();
                 }
+                if ui.button("QGIS plugin...").on_hover_text("Janus's tools in QGIS's Processing toolbox").clicked() {
+                    self.qgis.show();
+                }
                 ui.separator();
                 if ui
                     .add(egui::Button::new("Check for updates...").shortcut_text(self.kb_label(Action::CheckUpdates)))
@@ -2812,6 +2820,7 @@ impl State {
             }
         }
         self.update_window(ctx);
+        self.qgis.ui(ctx);
         self.about_window(ctx);
         self.crash_window(ctx);
         if self.help_popup {

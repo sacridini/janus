@@ -61,6 +61,7 @@ pub(super) fn entries() -> Vec<Entry> {
         flag!("Save series as", "Save series as", save.show),
         flag!("Exports", "Exports", show_exports),
         flag!("Janus updates", "Janus updates", update.open),
+        flag!("QGIS plugin", "QGIS plugin", qgis.open),
         flag!("Chips", "Chips", val.show_chips),
         flag!("About", "about", about_open),
         // a tool's window (the generic one of the Tools menu) and Tune on samples

@@ -90,6 +90,7 @@ pub(crate) enum Cmd {
     Applicability,
     Help,
     Updates,
+    QgisPlugin,
     About,
     Mode(Mode),
     Index(String),
@@ -583,6 +584,7 @@ impl State {
         add(Cmd::Applicability, VALIDATION, "Area of applicability (AOA)...", String::new(), "", None);
         // Help
         add(Cmd::Help, "Help", "Shortcuts and usage", self.kb_label(Action::ShowHelp), "", None);
+        add(Cmd::QgisPlugin, "Help", "QGIS plugin...", String::new(), "Processing toolbox install repair remove", None);
         add(Cmd::Updates, "Help", "Check for updates...", self.kb_label(Action::CheckUpdates), "", None);
         add(Cmd::About, "Help", "About Janus", self.kb_label(Action::ShowAbout), "", None);
         // the Layers panel: the active layer's blend mode, its style, the selection grouped
@@ -1064,6 +1066,7 @@ impl State {
                 (self.ml.aoa_only, self.ml.aoa) = (true, true);
             }
             Cmd::Help => self.help_popup = true,
+            Cmd::QgisPlugin => self.qgis.show(),
             Cmd::Updates => {
                 self.update.open = true;
                 self.update.check(ctx);

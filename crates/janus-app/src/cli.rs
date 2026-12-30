@@ -2,7 +2,8 @@
 //! program (a QGIS plugin, a script). `tools --json` is the catalogue, one JSON object; `run` takes a job (the
 //! arguments of the MCP server's `run_tool`, mcp.rs, which runs it, or an operation's parameters, operations.rs) and
 //! tells how it goes as JSON lines: start, progress, an output each, an operation's answer, then done, or error (and
-//! the exit code 1).
+//! the exit code 1). `janus qgis` puts the QGIS plugin into the user's profiles, takes it out or checks it
+//! (qgis_plugin.rs), in plain sentences.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -14,6 +15,7 @@ use janus_zeit::{CATEGORIES, manifest};
 use serde_json::{Value, json};
 
 use crate::mcp::{Call, Server, operations};
+use crate::qgis_plugin::{self, Place, Removed, State};
 
 /// The version of what `tools` and `run` say: raised when a program reading them would have to change.
 const PROTOCOL: u32 = 1;
@@ -22,6 +24,7 @@ const PROTOCOL: u32 = 1;
 const COLOURS: usize = 33;
 
 const RUN_USAGE: &str = "janus run job.json [--threads N]";
+const QGIS_USAGE: &str = "usage: janus qgis [status | install | remove [--of-this-janus]]";
 
 /// Where the answers go: the standard output, or a test's buffer.
 type Sink = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -38,12 +41,13 @@ fn fail(to: &Sink, message: &str) -> i32 {
     1
 }
 
-/// The command `args` name ("tools" or "run" first: cli_command.rs); the exit code.
+/// The command `args` name ("tools", "run" or "qgis" first: cli_command.rs); the exit code.
 pub fn main(args: &[String]) -> i32 {
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let out: Sink = Arc::new(Mutex::new(Box::new(std::io::stdout())));
     match args.split_first() {
         Some((c, rest)) if c == "tools" => tools(rest, cores, &out),
+        Some((c, rest)) if c == "qgis" => qgis(rest, &Place::here(), &out),
         Some((_, rest)) => run(rest, cores, &out, &limit_threads),
         None => 1,
     }
@@ -115,6 +119,77 @@ fn tools(args: &[String], cores: usize, out: &Sink) -> i32 {
         }
         _ => fail(out, "janus tools takes only --json"),
     }
+}
+
+/// `qgis`: the plugin in the profiles of `place`, a sentence each; the exit code.
+fn qgis(args: &[String], place: &Place, out: &Sink) -> i32 {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        [] | ["status"] => {
+            let checks = qgis_plugin::status(place);
+            for c in &checks {
+                emit(out, &format!("{}: {}", c.what, c.why));
+            }
+            if checks.iter().any(|c| c.repair) {
+                emit(out, "\"jn qgis install\" puts this right.");
+            }
+            i32::from(checks.iter().any(|c| c.state == State::Wrong))
+        }
+        ["install"] => qgis_install(place, out),
+        ["remove"] => qgis_remove(place, None, out),
+        ["remove", "--of-this-janus"] => qgis_remove(place, Some(&place.program), out),
+        _ => {
+            emit(out, QGIS_USAGE);
+            1
+        }
+    }
+}
+
+fn qgis_install(place: &Place, out: &Sink) -> i32 {
+    if let Some(why) = qgis_plugin::cannot_install(place) {
+        emit(out, &why);
+        return 1;
+    }
+    let profiles = place.profiles();
+    if profiles.is_empty() {
+        emit(out, "No profile of QGIS 3 or 4 was found: open QGIS once, then run this again.");
+        return 1;
+    }
+    let mut failed = 0;
+    for p in &profiles {
+        match p.install(&place.program) {
+            Ok(()) => emit(out, &format!("{}: the plugin is in.", p.title())),
+            Err(e) => {
+                failed += 1;
+                emit(out, &format!("{}: {e}", p.title()));
+            }
+        }
+    }
+    if failed < profiles.len() {
+        emit(out, qgis_plugin::ENABLE);
+    }
+    i32::from(failed > 0)
+}
+
+fn qgis_remove(place: &Place, of: Option<&std::path::Path>, out: &Sink) -> i32 {
+    let profiles = place.profiles();
+    if profiles.is_empty() {
+        emit(out, "No profile of QGIS 3 or 4 was found: nothing to remove.");
+    }
+    let mut code = 0;
+    for p in &profiles {
+        let said = match p.uninstall(of) {
+            Ok(Removed::Taken) => "the plugin was taken out.".into(),
+            Ok(Removed::Absent) => "there was no plugin.".into(),
+            Ok(Removed::Left(why)) => why,
+            Err(e) => {
+                code = 1;
+                e
+            }
+        };
+        emit(out, &format!("{}: {said}", p.title()));
+    }
+    code
 }
 
 /// `run`: the job's events on `out`; `prepare` holds the process to the run's threads.
@@ -618,10 +693,51 @@ mod tests {
     #[test]
     fn a_command_or_a_path() {
         let is = |args: &[&str]| is_command(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        // "tools" and "run" are no paths where the tests run
+        // "tools", "run" and "qgis" are no paths where the tests run
         assert!(is(&["tools"]) && is(&["tools", "--json"]) && is(&["run", "job.json"]) && is(&["run"]));
         assert!(is(&["run", "--threads", "4", "JOB.JSON"]));
+        assert!(is(&["qgis"]) && is(&["qgis", "status"]) && is(&["qgis", "install"]) && is(&["qgis", "nonsense"]));
+        assert!(is(&["qgis", "remove", "--of-this-janus"]));
         assert!(!is(&[]) && !is(&["series.tif"]) && !is(&["mcp"]) && !is(&["--version"]));
+    }
+
+    #[test]
+    fn qgis_says_what_it_does() {
+        let (_home, place) = crate::qgis_plugin::tests::home("cli");
+        let answer = |place: &Place, args: &[&str]| {
+            let bytes = Arc::new(Mutex::new(Vec::new()));
+            let out: Sink = Arc::new(Mutex::new(Box::new(Buffer(bytes.clone()))));
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let code = qgis(&args, place, &out);
+            (code, String::from_utf8(bytes.lock().unwrap().clone()).unwrap())
+        };
+        let (code, text) = answer(&place, &[]);
+        assert!(code == 1 && text.contains("not in this profile") && text.contains("jn qgis install"), "{text}");
+        let (code, text) = answer(&place, &["install"]);
+        assert_eq!((code, text.matches("the plugin is in.").count()), (0, 3), "{text}");
+        assert!(text.trim_end().ends_with(qgis_plugin::ENABLE), "{text}");
+        let (code, text) = answer(&place, &["status"]);
+        assert!(code == 0 && text.contains("not on yet"), "{text}");
+        let (code, text) = answer(&place, &["remove", "--of-this-janus"]);
+        assert_eq!((code, text.matches("taken out").count()), (0, 3), "{text}");
+        let (code, text) = answer(&place, &["remove"]);
+        assert_eq!((code, text.matches("there was no plugin").count()), (0, 3), "{text}");
+        for args in [&["update"][..], &["install", "--now"], &["remove", "--all"]] {
+            let (code, text) = answer(&place, args);
+            assert_eq!((code, text.trim_end()), (1, QGIS_USAGE));
+        }
+        // no QGIS: nothing to install into, nothing to remove
+        let none = Place { roots: vec![], ..place.clone() };
+        let (code, text) = answer(&none, &["install"]);
+        assert!(code == 1 && text.contains("open QGIS once"), "{text}");
+        assert_eq!(answer(&none, &["remove"]).0, 0);
+        // a profile that cannot be changed: the others done, and 1
+        let folder = place.profiles()[0].dir.join("python").join("plugins").join("janus_qgis");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("main.py"), "x = 1").unwrap();
+        let (code, text) = answer(&place, &["install"]);
+        assert!(code == 1 && text.contains("not Janus's plugin"), "{text}");
+        assert_eq!(text.matches("the plugin is in.").count(), 2, "{text}");
     }
 
     /// An operation run to its end: its events.
