@@ -263,20 +263,17 @@
    "STEP": "month",
    "FILL": "linear",
    "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]"
-  }
+  },
+  "show": "landsat_20260801"
  },
  "maps-to-numbers": {
-  "tool": "zonal",
+  "tool": "polygonize",
   "open": {
-   "areas": "E:/janus-guide/labels/areas.gpkg",
-   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+   "mapbiomas": "E:/janus-guide/labels/mapbiomas.tif"
   },
   "parameters": {
-   "VECTOR": "areas",
-   "ID_FIELD": "class",
-   "MAPS": [
-    "LT_Stack_NDVI_Rondonia"
-   ]
+   "SRC": "mapbiomas",
+   "MIN_AREA_HA": 100
   }
  },
  "deep-learning": {
@@ -291,7 +288,8 @@
      "FIELD": "class",
      "METHOD": "tempcnn",
      "EPOCHS": 30,
-     "OUTPUT_MODEL": "TEMPORARY_OUTPUT"
+     "OUTPUT_MODEL": "TEMPORARY_OUTPUT",
+     "MIN_VALID": 10
     }
    }
   ],
@@ -308,10 +306,19 @@
  },
  "tune": {
   "tool": "tune_tool",
+  "points": [
+   "REFERENCE",
+   "year",
+   "%USERPROFILE%/Documents/dev/data/janus_validation/answers/truth_deforestation_year.tif",
+   200
+  ],
   "parameters": {
    "SERIES_FOLDER": "%USERPROFILE%/Documents/dev/data/janus_validation/ndvi_annual",
-   "REFERENCE": "%USERPROFILE%/Documents/dev/data/janus_validation/landtrendr_two_interpreters.gpkg",
    "N_SETS": 100
-  }
+  },
+  "table": [
+   1500,
+   520
+  ]
  }
 }

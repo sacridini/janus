@@ -348,7 +348,10 @@ class TestTuning(Operations):
         processing.run("janus:tune_tool", {
             "THREADS": THREADS, "SERIES_FOLDER": folder, "REFERENCE": reference, "FIELD": "year", "N_SETS": 20,
             "OUTPUT_FOLDER": str(out)}, feedback=self.log)
-        self.assertEqual({p.suffix for p in out.iterdir()} - {".json", ".py"}, set())
+        rows = self.rows(out / "ranking.csv")
+        self.assertGreaterEqual(len(rows), 20)
+        self.assertEqual(rows[0]["rank"], "1")
+        self.assertGreater(float(rows[0]["f1_dated"]), 0.95)
         self.assertTrue(list(out.glob("*.py")))
         self.assertTrue(list(out.glob("*.json")))
 

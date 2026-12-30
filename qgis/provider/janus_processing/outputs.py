@@ -253,6 +253,11 @@ class Map:
         self.path, self.name, self.event, self.vector, self.style = str(path), name, event or {}, vector, style
 
 
+def table(path, name):
+    """A CSV as a layer, its numbers as numbers."""
+    return Map(f"{path}|option:AUTODETECT_TYPE=YES", name, vector=True)
+
+
 def to_load(tool, events, style, feedback):
     """The layers of a folder of results, in the events' order, styled; says in the log what is left out."""
     found = []

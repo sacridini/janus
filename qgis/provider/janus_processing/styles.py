@@ -9,18 +9,22 @@ from osgeo import gdal
 from processing.core.ProcessingConfig import ProcessingConfig
 from qgis.core import (
     QgsBasicNumericFormat,
+    QgsCategorizedSymbolRenderer,
     QgsColorRampLegendNodeSettings,
     QgsColorRampShader,
     QgsPalettedRasterRenderer,
     QgsProcessingLayerPostProcessorInterface,
     QgsRasterShader,
+    QgsRendererCategory,
     QgsSingleBandPseudoColorRenderer,
+    QgsSymbol,
 )
 from qgis.PyQt.QtGui import QColor
 
 from . import compat
 
 SAMPLE = 1000    # the longer side of the reading the colour scale is taken from
+MOST_CLASSES = 32    # of polygons given a colour a class
 MOST_LABELS = 100_000    # of a map of segments given a colour each
 
 
@@ -67,6 +71,12 @@ def limits(path, kind, fixed=None):
         high = max(high, -low)
         low = -high
     return low, high if high > low else low + 1.0
+
+
+def for_values(path):
+    """The colormap of a map nothing is known of: a diverging one when its values cross 0."""
+    low, high = limits(path, "sequential")
+    return "RdBu" if low < 0 < high else "Viridis"
 
 
 def plain_numbers(ramp, low, high):
@@ -151,6 +161,21 @@ def chosen(algorithm, output):
                 ProcessingConfig.getSetting(ProcessingConfig.RASTER_STYLE))
 
 
+def paint_values(layer, colormaps, field="value"):
+    """Polygons of classes: a colour for each value of `field`, when there are few."""
+    at = layer.fields().indexOf(field)
+    values = sorted(layer.uniqueValues(at)) if at >= 0 else []
+    if not 1 < len(values) <= MOST_CLASSES:
+        return
+    entry = palette(colormaps, "Paired", values)
+    found = []
+    for k, v in enumerate(values):
+        symbol = QgsSymbol.defaultSymbol(layer.geometryType())
+        symbol.setColor(class_colour(entry, k, len(values)))
+        found.append(QgsRendererCategory(v, symbol, f"{v:g}" if isinstance(v, (int, float)) else str(v)))
+    layer.setRenderer(QgsCategorizedSymbolRenderer(field, found))
+
+
 # (QGIS does not keep the Python objects: without this they would be gone before the layers are loaded)
 _painters = []
 
@@ -160,13 +185,21 @@ class Painted(QgsProcessingLayerPostProcessorInterface):
         super().__init__()
         self.algorithm, self.output, self.name = algorithm, output, name
         self.colormap, self.scale, self.classes, self.segments = colormap, scale, classes, segments
+        self.polygons = None
         _painters.append(self)
+
+    def by_value(self, colormaps):
+        """Polygons coloured by the value of the raster they come from."""
+        self.polygons = colormaps
+        return self
 
     def postProcessLayer(self, layer, context, feedback):
         if self in _painters:
             _painters.remove(self)
         if self.name:
             layer.setName(self.name)
+        if self.polygons:
+            paint_values(layer, self.polygons)
         if self.colormap and not chosen(self.algorithm, self.output):
             layer.setRenderer(segment_renderer(layer, self.colormap, self.segments) if self.segments else
                               renderer(layer, self.colormap, self.scale, self.classes))

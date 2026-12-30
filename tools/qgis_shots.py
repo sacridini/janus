@@ -169,6 +169,31 @@ def inside():
             raise ValueError(f"{path} does not open")
         return made
 
+    def points_of(raster, field, count):
+        """Points at random pixels, with the raster's value there (none where it is 0): the same every time."""
+        import random
+
+        from qgis.core import QgsFeature, QgsGeometry, QgsPointXY
+        ds = gdal.Open(raster)
+        values, g, pick = ds.ReadAsArray(), ds.GetGeoTransform(), random.Random(1)
+        layer = QgsVectorLayer(f"Point?crs={QgsRasterLayer(raster, 'r').crs().authid()}&field={field}:integer",
+                               "reference", "memory")
+        found, half = [], count // 2
+        for changed in (True, False):    # (as many with a change as without)
+            taken = 0
+            while taken < half:
+                r, c = pick.randrange(values.shape[0]), pick.randrange(values.shape[1])
+                if (values[r, c] > 0) != changed:
+                    continue
+                f = QgsFeature(layer.fields())
+                f.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(g[0] + (c + 0.5) * g[1], g[3] + (r + 0.5) * g[5])))
+                f.setAttributes([int(values[r, c]) if changed else None])
+                found.append(f)
+                taken += 1
+        layer.dataProvider().addFeatures(found)
+        layer.updateExtents()
+        return layer
+
     def one(name, case):
         from processing.gui.AlgorithmDialog import AlgorithmDialog
 
@@ -193,9 +218,15 @@ def inside():
             before |= processing.run(f"janus:{run['tool']}", {"THREADS": ask["threads"]}
                                      | filled(run["parameters"], before))
         params = filled(case["parameters"], before)
+        if case.get("points"):    # reference points taken from a raster: [parameter, field, its values, how many]
+            key, field, truth, count = case["points"]
+            layers[key] = points_of(os.path.expandvars(truth), field, count)
+            project.addMapLayer(layers[key])
+            params |= {key: layers[key], "FIELD": field}
         alg = QgsApplication.processingRegistry().createAlgorithmById(f"janus:{case['tool']}")
         if alg is None:
             raise ValueError(f"no tool janus:{case['tool']}")
+        title = alg.displayName()
         dialog = AlgorithmDialog(alg, False, window)
         dialog.setParameters(params)
         dialog.resize(*case.get("window", (1000, 720)))
@@ -216,7 +247,9 @@ def inside():
             if d.createByDefault():
                 params.setdefault(d.name(), "TEMPORARY_OUTPUT")
         t = time.time()
-        got = processing.runAndLoadResults(alg, params)
+        from qgis.core import QgsProcessingFeedback
+        said = QgsProcessingFeedback(False)
+        got = processing.runAndLoadResults(alg, params, feedback=said)
         seconds = round(time.time() - t, 1)
         made = [x for x in project.mapLayers().values() if x.id() not in {v.id() for v in layers.values()}]
         root = project.layerTreeRoot()
@@ -247,7 +280,7 @@ def inside():
                 x.setContrastEnhancement(QgsContrastEnhancement.StretchToMinimumMaximum,
                                          QgsRasterMinMaxOrigin.CumulativeCut)
         dock = tidy()
-        show_provider(dock, alg.displayName())
+        show_provider(dock, title)
         canvas = iface.mapCanvas()
         wait(300)
         shown = next((x for x in made if root.findLayer(x.id()).isVisible()), None)
@@ -265,10 +298,21 @@ def inside():
         table = next((x for x in made if isinstance(x, QgsVectorLayer) and not x.isSpatial()), None)
         if table is not None and top is None:    # a table: QGIS's window of its rows
             shown_table = iface.showAttributeTable(table)
-            shown_table.resize(1000, 520)
+            shown_table.resize(*case.get("table", (1000, 520)))
             wait(800)
             shown_table.grab().save(str(out / f"{name}-map.png"))
             shown_table.close()
+        elif not made:    # (nothing to map: what the run says)
+            again = QgsApplication.processingRegistry().createAlgorithmById(f"janus:{case['tool']}")    # (alg is gone)
+            log = AlgorithmDialog(again, False, window)
+            log.resize(*case.get("window", (1000, 720)))
+            log.show()
+            for line in said.textLog().splitlines():
+                log.pushInfo(line)
+            log.showLog()
+            wait(500)
+            log.grab().save(str(out / f"{name}-map.png"))
+            log.close()
         else:
             window.grab().save(str(out / f"{name}-map.png"))
         stats = {}

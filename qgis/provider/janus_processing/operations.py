@@ -2,7 +2,9 @@
 """Janus's own operations (the catalogue's `operations`): downloads, data preparation, the calculator, the classifiers,
 vectors and tables. Their descriptors name every input, so the form and the job are made from the parameters alone."""
 
+import csv
 import html
+import json
 import os
 from pathlib import Path
 
@@ -474,14 +476,41 @@ class OperationAlgorithm(JanusAlgorithm):
         return [key_of(p) for p in _of_type(self.tool, "series", "rasters")] + layers
 
     def _hear(self, event, feedback):
-        if event["event"] == "result":
-            for line in told(event.get("value")):
-                feedback.pushInfo(line)
+        if event["event"] != "result":
+            return
+        value = dict(event.get("value") or {})
+        if value.get("warning"):
+            feedback.pushWarning(value.pop("warning"))
+        if self.tool["id"] == "tune_tool":
+            value["sets"] = (value.get("sets") or [])[:3]    # (all of them are in the table)
+        for line in told(value):
+            feedback.pushInfo(line)
+
+    def _tables(self, events, folder):
+        """The sets a tuning tried as a table, the best first."""
+        report = next((e["path"] for e in events if e["id"] == "report"), None) \
+            if self.tool["id"] == "tune_tool" else None
+        if report is None:
+            return []
+        with open(report, encoding="utf-8") as f:
+            sets = json.load(f).get("sets") or []
+        lines = [{"rank": s.get("rank"), "set": s.get("set"), "kind": s.get("kind"), **s.get("scores", {}),
+                  **s.get("params", {})} for s in sets]
+        if not lines:
+            return []
+        path = Path(folder) / "ranking.csv"
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            made = csv.DictWriter(f, list(dict.fromkeys(k for line in lines for k in line)))
+            made.writeheader()
+            made.writerows(lines)
+        return [outputs.table(path, "Ranking of the parameter sets")]
 
     def _style(self, path, event, output):
         # (a colormap only where Janus gives one: an image or a mosaic keeps QGIS's colours)
         if event.get("classes") or event.get("colormap"):
             return styles.of(self.colormaps, path, event, output)
+        if self.tool["id"] == "calculate" and event.get("kind") == "raster":
+            return styles.of(self.colormaps, path, {**event, "colormap": styles.for_values(path)}, output)
         return None
 
     def _direct(self, output, dest):

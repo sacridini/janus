@@ -183,8 +183,7 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
         for i, (key, o, dest) in wanted.items():
             results[key] = dest
             if o.get("kind") == "table" and self.parameterAsBool(parameters, "LOAD", context):
-                # (a CSV's numbers as numbers, not text)
-                self._loads.append(outputs.Map(f"{dest}|option:AUTODETECT_TYPE=YES", o["name"], vector=True))
+                self._loads.append(outputs.table(dest, o["name"]))
             if not context.willLoadLayerOnCompletion(dest):
                 continue
             style = None if o.get("vector") else self._style(dest, made[i], o)
@@ -205,8 +204,9 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
             events = self._janus(job, work, threads, feedback)
             if events is None:
                 return {}
+            tables = self._tables(events, folder.path)
             if self.parameterAsBool(parameters, "LOAD", context):
-                self._loads = outputs.to_load(self.tool, events, self._style, feedback)
+                self._loads = outputs.to_load(self.tool, events, self._style, feedback) + tables
             done = True
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -225,6 +225,9 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
 
     def _hear(self, event, feedback):
         pass
+
+    def _tables(self, events, folder):
+        return []
 
     def _janus(self, job, work, threads, feedback):
         """Runs `janus run`: its output events, in order; None when the user cancelled."""
@@ -293,8 +296,10 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
                     details.groupName = group
                 details.layerSortKey = len(self._maps) - k    # (the first output on top)
                 colormap, scale, classes, segments = style or (None, None, None, None)
-                details.setPostProcessor(styles.Painted(self.id(), key, name if ours else None, colormap, scale,
-                                                        classes, segments))
+                painted = styles.Painted(self.id(), key, name if ours else None, colormap, scale, classes, segments)
+                if self.tool["id"] == "polygonize":
+                    painted.by_value(self.colormaps)
+                details.setPostProcessor(painted)
         return {}
 
 
