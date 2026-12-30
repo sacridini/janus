@@ -42,6 +42,8 @@ _CHANGES = [(re.compile(a), b) for a, b in (
     (r"another open (series|layer)", r"another \1"),
     (r", picked below", ""),
     (r"so check such pixels on the chart", "so check such pixels"),
+    # a decimal year, which the form asks as a date
+    (r"; 0: (the (?:first|last) date|every date but the reference)\.", r"; not set: \1."),
 )]
 
 # what must not be left in a text (qgis/tests)

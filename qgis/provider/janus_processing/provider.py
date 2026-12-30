@@ -6,7 +6,7 @@ from pathlib import Path
 from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProcessingProvider
 from qgis.PyQt.QtGui import QIcon
 
-from . import catalog, settings, texts
+from . import catalog, operations, settings, texts
 from .algorithm import JanusAlgorithm
 from .params import Unsupported, check_supported
 
@@ -29,12 +29,20 @@ class JanusProvider(QgsProcessingProvider):
         settings.remove()
 
     def loadAlgorithms(self):
+        colormaps = self.catalogue["colormaps"]
+        for op in self.catalogue.get("operations", []):
+            try:
+                self.addAlgorithm(operations.OperationAlgorithm(operations.for_qgis(op), self.program, colormaps))
+            except Unsupported as e:
+                self._warn(f"{op['id']} is not in the toolbox: {e}.")
+            except Exception as e:  # noqa: BLE001 (as below)
+                self._warn(f"{op.get('id')} could not be loaded: {type(e).__name__}: {e}")
         for tool in self.catalogue["tools"]:
             try:
                 if "raster" not in tool["modes"]:    # (a tool of one pixel: nothing for a map)
                     continue
                 check_supported(tool)
-                self.addAlgorithm(JanusAlgorithm(texts.tool_for_qgis(tool), self.program, self.catalogue["colormaps"]))
+                self.addAlgorithm(JanusAlgorithm(texts.tool_for_qgis(tool), self.program, colormaps))
             except Unsupported as e:
                 self._warn(f"{tool['id']} is not in the toolbox: {e}.")
             except Exception as e:  # noqa: BLE001 (a descriptor of a newer Janus must not take the other tools down)
@@ -60,7 +68,7 @@ class JanusProvider(QgsProcessingProvider):
         return str(HERE / "icon.svg")
 
     def supportedOutputRasterLayerExtensions(self):
-        return ["tif", "tiff"]
+        return ["tif", "tiff", "vrt", "nc", "zarr"]
 
     def supportedOutputVectorLayerExtensions(self):
         return ["gpkg"]

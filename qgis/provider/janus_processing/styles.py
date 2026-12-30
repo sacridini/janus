@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The colours a map has in Janus, given to its layer once QGIS has loaded it."""
 
+import math
 import random
 
 import numpy as np
 from osgeo import gdal
 from processing.core.ProcessingConfig import ProcessingConfig
 from qgis.core import (
+    QgsBasicNumericFormat,
+    QgsColorRampLegendNodeSettings,
     QgsColorRampShader,
     QgsPalettedRasterRenderer,
     QgsProcessingLayerPostProcessorInterface,
@@ -66,6 +69,16 @@ def limits(path, kind, fixed=None):
     return low, high if high > low else low + 1.0
 
 
+def plain_numbers(ramp, low, high):
+    """The legend's numbers with the decimals the scale needs, and a year as 1985: QGIS writes 1,985."""
+    numbers = QgsBasicNumericFormat()
+    numbers.setShowThousandsSeparator(False)
+    numbers.setNumberDecimalPlaces(min(6, max(0, 2 - math.floor(math.log10(high - low)))))
+    legend = QgsColorRampLegendNodeSettings()
+    legend.setNumericFormat(numbers)
+    ramp.setLegendSettings(legend)
+
+
 def renderer(layer, colormap, scale, classes):
     """The renderer of a map: a paletted one for classes (value k is classes[k - 1]), else a continuous ramp."""
     if classes:
@@ -81,6 +94,7 @@ def renderer(layer, colormap, scale, classes):
         value = low + (high - low) * k / (len(colours) - 1)
         items.append(QgsColorRampShader.ColorRampItem(value, QColor(colour), f"{value:g}"))
     ramp.setColorRampItemList(items)
+    plain_numbers(ramp, low, high)
     shader = QgsRasterShader()
     shader.setRasterShaderFunction(ramp)
     r = QgsSingleBandPseudoColorRenderer(layer.dataProvider(), 1, shader)
@@ -99,6 +113,7 @@ def segment_renderer(layer, colormap, count):
     ramp.setColorRampType(compat.INTERPOLATED)
     ramp.setColorRampItemList([QgsColorRampShader.ColorRampItem(k, pick.choice(colours), str(k))
                                for k in range(low, high + 1)])
+    plain_numbers(ramp, low, high)
     shader = QgsRasterShader()
     shader.setRasterShaderFunction(ramp)
     r = QgsSingleBandPseudoColorRenderer(layer.dataProvider(), 1, shader)

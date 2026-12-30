@@ -2,7 +2,8 @@
 
 A Processing provider: Janus's time series tools in QGIS's toolbox, model designer, batch runs and Python, computed by
 the Janus installed on the computer, in another process (`janus tools --json` and `janus run job.json`,
-`docs/usage.md`). QGIS 3.34 to 4.x. Every tool of the catalogue that makes maps (48; `smooth` works on one pixel only).
+`docs/usage.md`). QGIS 3.34 to 4.x. Every tool of the catalogue that makes maps (48; `smooth` works on one pixel only) and Janus's own 19 operations:
+downloads, data preparation, the raster calculator, the classifiers, vectors and tables, the tuning of a change tool.
 
 - `janus_qgis/`: the plugin that goes into a QGIS profile. A thin loader: it finds Janus and loads the tools that come
   with it (a `qgis/` folder beside the program), so they are always those of the version installed. Plugins > Janus has
@@ -15,6 +16,10 @@ the Janus installed on the computer, in another process (`janus tools --json` an
 
   They use `target/release/janus`; `JANUS_EXE` names another one. Class names run only those (`TestRuns TestStyle`);
   `JANUS_TEST_THREADS` holds each run of Janus (2). The classes are independent: at most 3 parts side by side.
+- `tests/answers.py` and `tests/answers_operations.py`: every tool and every operation on data whose answer is known (a
+  loss planted in a year, a shift in pixels, numpy's or GDAL's own result). `TestDownloads` needs the internet.
+- `../tools/qgis_shots.py`: the guides' real examples (`tools/qgis_cases.json`) run in QGIS's own window, off the screen,
+  checked against the values published in the guides and photographed for the site.
 
 ## Inputs
 
@@ -29,8 +34,14 @@ The forms are made from each tool's descriptor (`params.py`):
 - Places with a class (TWDTW, unmixing; the names of SOM's and k-means' clusters) are a layer of points or polygons
   and its class field. They are written to a GeoPackage for the run, so memory layers, filters and "selected features
   only" work.
-- The map's date (MNF, CCDC's synthetic image, unmixing's endmembers) is a date field.
+- The map's date (MNF, CCDC's synthetic image, unmixing's endmembers) and the dates of CVA, iMAD and the radiometric
+  normalization are date fields: Janus takes the series' nearest date.
 - A list of several options is a list of boxes to tick.
+
+The operations' forms are made from their descriptors alone (`operations.py`): every input is a parameter of the
+descriptor. The calculator's layers are `a`, `b`, `c` and `d`, each an image or a series. A vector layer is copied, with
+the fields asked for, to a GeoPackage of the run. A parameter that counts only with another's value (`when`) says so in
+its help and is left out of the job otherwise.
 
 ## Outputs
 
@@ -44,6 +55,11 @@ directly (its VRTs hold full paths): a folder that has files gets a new subfolde
 a failed or cancelled run removes only what it made. "Open the results in QGIS" adds the maps as layers (at most 12;
 of a series of more than 6 files, the first and the last) when the toolbox, batch or `runAndLoadResults` load
 results.
+
+An operation's outputs: a raster or a vector layer; a table (CSV, opened as a layer); a model (`.janusmodel`); a series,
+as a folder with a file per date. *Save series as* takes the format from the file's extension (`.tif`, `.nc`, `.zarr`),
+*Reproject* writes a virtual raster to a `.vrt`. The run's numbers (dates read, a classifier's accuracy, areas) are in
+the log.
 
 Not yet: the installers do not ship `qgis/` nor put the plugin into QGIS's profiles. To try it by hand, copy
 `janus_qgis/` into the profile's `python/plugins/` and set `JANUS_QGIS_TOOLS` to `qgis/provider` before QGIS starts.

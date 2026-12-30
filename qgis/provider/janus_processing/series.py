@@ -21,7 +21,7 @@ def _path(value):
     return value if value.startswith("/vsi") or not os.path.exists(value) else os.path.abspath(value)
 
 
-def _of_layer(layer):
+def of_layer(layer):
     if layer.providerType() != "gdal":
         raise QgsProcessingException(f"{layer.name()} is not a raster file (it comes from {layer.providerType()}). "
                                      "Save it as a file first.")
@@ -49,17 +49,17 @@ def _named_layer(text, context):
 def _one(value, context):
     """(path, the layer's name or None) of one entry of the list."""
     if isinstance(value, QgsMapLayer):
-        return _of_layer(value), value.name()
+        return of_layer(value), value.name()
     text = str(value).strip()
     layer = _named_layer(text, context)
     if layer is not None:
-        return _of_layer(layer), layer.name()
+        return of_layer(layer), layer.name()
     if os.path.exists(text) or text.startswith("/vsi"):    # (a file: not loaded as a layer, there may be hundreds)
         return _path(text), None
     layer = QgsProcessingUtils.mapLayerFromString(text, context)    # (QGIS's own way for anything else)
     if layer is None:
         raise QgsProcessingException(f"{text}: not a layer of the project nor a file.")
-    return _of_layer(layer), layer.name()
+    return of_layer(layer), layer.name()
 
 
 def resolve(raw, parameter, algorithm, parameters, context):
@@ -68,7 +68,7 @@ def resolve(raw, parameter, algorithm, parameters, context):
         return []
     if isinstance(raw, QgsProperty):
         layers = algorithm.parameterAsLayerList(parameters, parameter, context) or []
-        return [(_of_layer(layer), layer.name()) for layer in layers]
+        return [(of_layer(layer), layer.name()) for layer in layers]
     if not isinstance(raw, (list, tuple)):
         raw = [raw]
     found = []

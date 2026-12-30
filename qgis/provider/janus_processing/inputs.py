@@ -106,7 +106,7 @@ class Inputs:
         kind = params.input_kind(tool)
         if kind == "series":
             if given(parameters, "SERIES_FOLDER"):
-                self.folder = _folder(algorithm, parameters, context, "SERIES_FOLDER")
+                self.folder = folder_of(algorithm, parameters, context, "SERIES_FOLDER")
             else:
                 self.items = series.resolve(parameters.get("SERIES"), "SERIES", algorithm, parameters, context)
                 if not self.items:
@@ -117,7 +117,7 @@ class Inputs:
                 raise QgsProcessingException("Give two maps or more.")
         else:
             key = next(params.key_of(p) for p in tool["params"] if p["type"] == "folder")
-            self.scenes = _folder(algorithm, parameters, context, key)
+            self.scenes = folder_of(algorithm, parameters, context, key)
         self._second(algorithm, parameters, context)
         self._files(algorithm, parameters, context)
 
@@ -128,7 +128,7 @@ class Inputs:
                 continue
             key = params.key_of(p)
             if given(parameters, f"{key}_FOLDER"):
-                self.second = [_folder(algorithm, parameters, context, f"{key}_FOLDER")]
+                self.second = [folder_of(algorithm, parameters, context, f"{key}_FOLDER")]
             else:
                 self.second = [path for path, _ in series.resolve(parameters.get(key), key, algorithm, parameters,
                                                                   context)]
@@ -157,7 +157,7 @@ class Inputs:
                     raise QgsProcessingException(f"{p['label']}: the layer has no feature.")
                 self.files[p["id"]] = None    # (written beside the job)
             else:
-                self.files[p["id"]] = series._of_layer(layer)
+                self.files[p["id"]] = series.of_layer(layer)
 
     # -- the job ------------------------------------------------------------------------------------------------
 
@@ -184,7 +184,7 @@ class Inputs:
                     path = samples.write(work / "region.gpkg", *self.region)
                 values[p["id"]] = path
             else:
-                values[p["id"]] = _value(algorithm, parameters, context, p)
+                values[p["id"]] = value_of(algorithm, parameters, context, p, params.key_of(p))
         if kind == "folder":
             values[next(p["id"] for p in tool["params"] if p["type"] == "folder")] = self.scenes
         for name in params.switches(tool, algorithm.folder_results):
@@ -211,16 +211,9 @@ class Inputs:
     def _series_spec(self, algorithm, parameters, context):
         spec = {"paths": [self.folder] if self.folder else [path for path, _ in self.items]}
         if params.wants_band(algorithm.tool):
-            if given(parameters, "BAND"):
-                spec["band"] = algorithm.parameterAsInt(parameters, "BAND", context)
-            expression = algorithm.parameterAsString(parameters, "EXPRESSION", context).strip()
-            if expression:
-                spec["expression"] = expression
-        if params.wants_qa(algorithm.tool) and given(parameters, "QA_BAND"):
-            spec["qa_band"] = algorithm.parameterAsInt(parameters, "QA_BAND", context)
-            rule = algorithm.parameterAsEnumString(parameters, "QA_RULE", context)
-            if rule and rule != "automatic":
-                spec["qa_rule"] = rule
+            _add_band(spec, algorithm, parameters, context)
+        if params.wants_qa(algorithm.tool):
+            _add_qa(spec, algorithm, parameters, context)
         return spec
 
     def _roles(self, algorithm, parameters, context):
@@ -233,25 +226,58 @@ class Inputs:
         return roles
 
     def _bbox(self, algorithm, parameters, context):
-        """The extent in the CRS of the series: [xmin, ymin, xmax, ymax]."""
-        from osgeo import gdal
-
-        path = series.first_raster(self.folder) if self.folder else self.items[0][0]
-        try:
-            ds = gdal.Open(path) if path else None
-        except RuntimeError as e:
-            raise QgsProcessingException(f"{path}: {e}") from None
-        if ds is None:
-            raise QgsProcessingException("The extent needs a series GDAL can open to learn its CRS.")
-        wkt = ds.GetProjection()
-        crs = QgsCoordinateReferenceSystem.fromWkt(wkt) if wkt else QgsCoordinateReferenceSystem()
-        r = algorithm.parameterAsExtent(parameters, "EXTENT", context, crs)
-        if r.isNull() or r.isEmpty():
-            raise QgsProcessingException("The extent is empty.")
-        return [r.xMinimum(), r.yMinimum(), r.xMaximum(), r.yMaximum()]
+        return bbox(algorithm, parameters, context,
+                    series.first_raster(self.folder) if self.folder else self.items[0][0])
 
 
-def _folder(algorithm, parameters, context, key):
+def _add_band(spec, algorithm, parameters, context):
+    if given(parameters, "BAND"):
+        spec["band"] = algorithm.parameterAsInt(parameters, "BAND", context)
+    expression = algorithm.parameterAsString(parameters, "EXPRESSION", context).strip()
+    if expression:
+        spec["expression"] = expression
+
+
+def _add_qa(spec, algorithm, parameters, context):
+    if given(parameters, "QA_BAND"):
+        spec["qa_band"] = algorithm.parameterAsInt(parameters, "QA_BAND", context)
+        rule = algorithm.parameterAsEnumString(parameters, "QA_RULE", context)
+        if rule and rule != "automatic":
+            spec["qa_rule"] = rule
+
+
+def add_bands(spec, algorithm, parameters, context):
+    """The band, the index and the quality band the form gives, in a series of the job."""
+    _add_band(spec, algorithm, parameters, context)
+    _add_qa(spec, algorithm, parameters, context)
+
+
+def bbox(algorithm, parameters, context, path):
+    """The form's extent in the CRS of the series, whose first raster is `path`: [xmin, ymin, xmax, ymax]."""
+    from osgeo import gdal
+
+    try:
+        ds = gdal.Open(path) if path else None
+    except RuntimeError as e:
+        raise QgsProcessingException(f"{path}: {e}") from None
+    if ds is None:
+        raise QgsProcessingException("The extent needs a series GDAL can open to learn its CRS.")
+    wkt = ds.GetProjection()
+    crs = QgsCoordinateReferenceSystem.fromWkt(wkt) if wkt else QgsCoordinateReferenceSystem()
+    r = algorithm.parameterAsExtent(parameters, "EXTENT", context, crs)
+    if r.isNull() or r.isEmpty():
+        raise QgsProcessingException("The extent is empty.")
+    return [r.xMinimum(), r.yMinimum(), r.xMaximum(), r.yMaximum()]
+
+
+def decimal_year(date):
+    """A QDate as a decimal year; Janus takes the series' date nearest to it."""
+    if not date.isValid():
+        raise QgsProcessingException("Not a date.")
+    return date.year() + (date.dayOfYear() - 1) / date.daysInYear()
+
+
+def folder_of(algorithm, parameters, context, key):
     folder = algorithm.parameterAsString(parameters, key, context)
     if not folder.startswith("/vsi"):
         folder = os.path.abspath(folder)
@@ -260,8 +286,11 @@ def _folder(algorithm, parameters, context, key):
     return folder
 
 
-def _value(algorithm, parameters, context, p):
-    key, kind = params.key_of(p), p["type"]
+def value_of(algorithm, parameters, context, p, key):
+    kind = p["type"]
+    if params.is_moment(p):
+        return decimal_year(algorithm.parameterAsDateTime(parameters, key, context).date()) \
+            if given(parameters, key) else 0.0
     if kind == "bool":
         return algorithm.parameterAsBool(parameters, key, context)
     if kind == "int":

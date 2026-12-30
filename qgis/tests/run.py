@@ -59,6 +59,7 @@ from qgis.core import (  # noqa: E402
     QgsProcessingContext,
     QgsProcessingException,
     QgsProcessingFeatureSourceDefinition,
+    QgsNumericFormatContext,
     QgsProcessingFeedback,
     QgsProcessingModelAlgorithm,
     QgsProcessingModelChildAlgorithm,
@@ -383,7 +384,17 @@ class TestProvider(Case):
         tools = PLUGIN.provider.catalogue["tools"]
         self.assertEqual(len(tools), 49)
         wanted = sorted(t["id"] for t in tools if "raster" in t["modes"])
-        self.assertEqual(sorted(a.name() for a in provider.algorithms()), wanted)
+        operations = {o["id"]: o for o in PLUGIN.provider.catalogue["operations"]}
+        self.assertEqual(sorted(a.name() for a in provider.algorithms()), sorted([*wanted, *operations]))
+        for name, op in operations.items():
+            alg = self.algorithm(name)
+            self.assertEqual(alg.group(), op["category"], name)
+            names = [p.name() for p in alg.parameterDefinitions()]
+            self.assertEqual(len(names), len(set(names)), name)
+            self.assertIn("THREADS", names, name)
+            self.assertTrue(any(p.isDestination() for p in alg.parameterDefinitions()), name)
+            for part in ("<h3>Parameters</h3>", "<h3>Outputs</h3>"):
+                self.assertIn(part, alg.shortHelpString(), name)
         self.assertNotIn("smooth", wanted)
         self.assertEqual(len(wanted), 48)
         for t in tools:
@@ -504,15 +515,18 @@ class TestProvider(Case):
         odd = json.loads(json.dumps(kept))
         odd["tools"][[t["id"] for t in odd["tools"]].index("ccdc")]["params"].append(
             {"id": "x", "label": "X", "type": "nonesuch", "default": 1, "help": ""})
+        odd["operations"][[o["id"] for o in odd["operations"]].index("warp")]["params"].append(
+            {"id": "x", "label": "X", "type": "nonesuch"})
         provider.catalogue = odd
         try:
             with mock.patch.object(provider, "_warn") as warned:
                 provider.refreshAlgorithms()
             names = {a.name() for a in provider.algorithms()}
-            self.assertEqual(len(names), 47)
-            self.assertNotIn("ccdc", names)
+            self.assertEqual(len(names), 47 + len(odd["operations"]) - 1)
+            self.assertFalse({"ccdc", "warp"} & names)
             self.assertIn("landtrendr", names)
-            self.assertIn("ccdc", warned.call_args[0][0])
+            said = " ".join(c[0][0] for c in warned.call_args_list)
+            self.assertTrue("ccdc" in said and "warp" in said, said)
         finally:
             provider.catalogue = kept
             provider.refreshAlgorithms()
@@ -715,7 +729,9 @@ class TestStyle(Case):
         low, high = np.nanpercentile(values, (2, 98))
         self.assertAlmostEqual(r.classificationMin(), low)
         self.assertAlmostEqual(r.classificationMax(), high if high > low else low + 1)
-        items = r.shader().rasterShaderFunction().colorRampItemList()
+        # the legend writes a year as one: 2004, not 2,004 nor 2.004
+        numbers = r.shader().rasterShaderFunction().legendSettings().numericFormat()
+        self.assertEqual(numbers.formatDouble(2004, QgsNumericFormatContext()), "2004")
         colormaps = PLUGIN.provider.catalogue["colormaps"]
         tool = next(t for t in PLUGIN.provider.catalogue["tools"] if t["id"] == "landtrendr")
         named = {o["name"]: o.get("colormap") or "Viridis" for o in tool["outputs"]}
@@ -1124,7 +1140,9 @@ NOT_A_SERIES = ("agreement", "level2")    # (run in TestKinds and TestFolderResu
 class TestEveryTool(Case):
     def test_every_series_tool_runs_with_its_defaults(self):
         listed = {a.name() for a in QgsApplication.processingRegistry().providerById("janus").algorithms()}
-        self.assertEqual(listed, set(EVERY) | set(NOT_A_SERIES))
+        # (the operations: answers_operations.py)
+        self.assertEqual(listed - {o["id"] for o in PLUGIN.provider.catalogue["operations"]},
+                         set(EVERY) | set(NOT_A_SERIES))
         for name, (which, more) in EVERY.items():
             with self.subTest(name):
                 self.run_one(name, which, dict(more))

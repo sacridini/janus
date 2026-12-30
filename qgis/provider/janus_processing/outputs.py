@@ -9,6 +9,7 @@ from qgis.core import (
     QgsProcessingContext,
     QgsProcessingException,
     QgsProcessingParameterBoolean,
+    QgsProcessingParameterFileDestination,
     QgsProcessingParameterFolderDestination,
     QgsProcessingParameterRasterDestination,
     QgsProcessingParameterVectorDestination,
@@ -19,12 +20,40 @@ from . import compat, styles
 # the tools whose outputs are written as folders of files, which the descriptor does not say
 FOLDER_WRITTEN = ("coregister", "topocorr", "radcal", "mnf", "level2")
 MOST_MAPS = 12    # opened from a folder of results
+TIFF = (".tif", ".tiff")
 MOST_FILES = 6    # of a series of a file per date; more: the first and the last
 
 
 def folder_results(tool):
     """Whether a run's results go to one folder: how many there are depends on the run."""
-    return tool["id"] in FOLDER_WRITTEN or any(o.get("each") for o in tool["outputs"])
+    return tool.get("folder") or tool["id"] in FOLDER_WRITTEN or any(o.get("each") for o in tool["outputs"])
+
+
+def suffixes(output):
+    """The extensions its file may have, the default first."""
+    return output.get("suffixes") or ((".gpkg",) if output.get("vector") else TIFF)
+
+
+class _RasterFile(QgsProcessingParameterRasterDestination):
+    """A raster destination whose files are not GeoTIFFs only."""
+
+    def __init__(self, name, label, output, by_default):
+        super().__init__(name, label, optional=True, createByDefault=by_default)
+        self.output, self.wanted = output, by_default
+
+    def clone(self):
+        made = _RasterFile(self.name(), self.description(), self.output, self.wanted)
+        made.setFlags(self.flags())
+        made.setHelp(self.help())
+        made.setDefaultValue(self.defaultValue())
+        return made
+
+    def defaultFileExtension(self):
+        return suffixes(self.output)[0][1:]
+
+    def createFileFilter(self):
+        names = {".tif": "GeoTIFF", ".vrt": "Virtual raster", ".nc": "NetCDF", ".zarr": "Zarr"}
+        return ";;".join(f"{names[s]} (*{s})" for s in suffixes(self.output) if s in names)
 
 
 def fixed(tool):
@@ -51,6 +80,11 @@ def by_default(tool):
 def description(output):
     """What an output's help says."""
     said = [f"Unit: {output['unit']}."] if output.get("unit") else []
+    if output.get("kind") == "series":
+        return "A folder with a GeoTIFF per date."
+    if output.get("kind") in ("table", "model", "file"):
+        return {"table": "A CSV table.", "model": "The model, which \"Classify with a model\" applies.",
+                "file": "A text file."}[output["kind"]]
     if output.get("series"):
         said.append("A GeoTIFF with a band per " + ("lag." if output["id"] == "r_lags" else "date."))
     elif output.get("bands"):
@@ -91,10 +125,29 @@ def add(add_parameter, tool):
         if o.get("vector"):
             p = QgsProcessingParameterVectorDestination(key_of(o), o["name"], optional=True,
                                                         createByDefault=o["id"] in default)
+        elif o.get("kind") in ("table", "model", "file"):
+            ext = suffixes(o)[0]
+            p = QgsProcessingParameterFileDestination(key_of(o), o["name"], f"{o['name']} (*{ext})", optional=True,
+                                                      createByDefault=o["kind"] != "file")
+        elif suffixes(o) != TIFF:
+            p = _RasterFile(key_of(o), o["name"], o, o["id"] in default)
         else:
             p = QgsProcessingParameterRasterDestination(key_of(o), o["name"], optional=True,
                                                         createByDefault=o["id"] in default)
         add_parameter(p, description(o))
+    if any(o.get("kind") == "table" for o in fixed(tool)):
+        add_parameter(QgsProcessingParameterBoolean("LOAD", "Open the table in QGIS", True),
+                      "Adds the table as a layer when the run ends.")
+
+
+def _as_geopackage(path):
+    """A vector layer Janus wrote in another format, as a GeoPackage beside it."""
+    from osgeo import gdal
+
+    made = str(Path(path).with_suffix(".gpkg"))
+    if gdal.VectorTranslate(made, str(path), format="GPKG", layerName=Path(path).stem) is None:
+        raise QgsProcessingException(f"{path} could not be written as a GeoPackage: {gdal.GetLastErrorMsg()}")
+    return made
 
 
 def deliver(files, feedback):
@@ -105,6 +158,8 @@ def deliver(files, feedback):
     try:
         for made, dest in files.values():
             dest = Path(dest)
+            if dest.suffix.lower() == ".gpkg" and Path(made).suffix.lower() != ".gpkg":
+                made = _as_geopackage(made)
             dest.parent.mkdir(parents=True, exist_ok=True)
             for suffix in ("", ".aux.xml"):
                 source = Path(made + suffix)
@@ -198,19 +253,19 @@ class Map:
         self.path, self.name, self.event, self.vector, self.style = str(path), name, event or {}, vector, style
 
 
-def to_load(tool, events, colormaps, feedback):
+def to_load(tool, events, style, feedback):
     """The layers of a folder of results, in the events' order, styled; says in the log what is left out."""
     found = []
     for e in events:
-        if e.get("hidden"):
+        if e.get("hidden") or e.get("kind") in ("table", "model", "file"):
             continue
         path = Path(e["path"])
         if e.get("vector"):
             if path.is_file():
                 found.append(Map(path, e["name"], e, vector=True))
             continue
-        if path.is_dir():
-            files = _files(path)
+        if path.is_dir() or "*" in path.name:
+            files = _files(path) if path.is_dir() else sorted(path.parent.glob(path.name))
             if len(files) > MOST_FILES:
                 feedback.pushInfo(f"{e['name']}: {len(files)} files, one per date, in {path}; only the first and the "
                                   "last are opened.")
@@ -227,7 +282,7 @@ def to_load(tool, events, colormaps, feedback):
             # a file of all the bands of a date (a corrected series, surface reflectance) keeps QGIS's colours
             every_band = (Path(m.event["path"]).is_dir() or tool["id"] == "level2") and _bands(m.path) >= 3
             if not every_band:
-                m.style = styles.of(colormaps, m.path, m.event)
+                m.style = style(m.path, m.event, None)
     return found
 
 

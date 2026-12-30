@@ -41,6 +41,10 @@ QA_RULES = {
 }
 
 
+CORES_HELP = ("CPU cores to use", "The most processor cores this run uses. The default is set in Plugins > Janus > "
+              "Settings, three quarters of the cores unless changed.")
+
+
 class Unsupported(Exception):
     """A tool this plugin cannot make a form for: of a newer Janus."""
 
@@ -166,7 +170,7 @@ def _roles(tool):
 def _date_help(tool):
     if tool["id"] == "unmix":
         return ("The date of the endmembers' spectra (the series' nearest). Not set: the median of all the dates.",
-                "Date of the endmembers (optional)")
+                "Date of the endmembers (not set: the median of the dates)")
     what = "predicted" if tool["id"] == "ccdc_synthetic" else "whose bands are transformed"
     return (f"The date {what} (the series' nearest). Not set: the last date of the series.",
             "Date (not set: the last date)")
@@ -211,21 +215,30 @@ def help_html(tool, folder_results, outputs):
     def rows(title, items):
         return f"<h3>{title}</h3>" + "".join(f"<p><b>{e(a)}</b>: {e(b)}</p>" for a, b in items)
 
-    params = [(p["label"], p["help"] + (f" ({p['unit']})" if p.get("unit") else ""))
+    params = [(p["label"], p["help"] + (f" ({p['unit']})" if p.get("unit") and not is_moment(p) else ""))
               for p in shown_params(tool, folder_results)]
-    threads = [("CPU cores to use", "The most processor cores this run uses. The default is set in Plugins > Janus "
-                "> Settings, three quarters of the cores unless changed.")]
     memory = ""
     if tool["id"] == "level2":
         memory = ("<p><b>Memory:</b> a Sentinel-2 scene needs about 13 GiB (18 GiB with the merge of the 20 m bands) "
                   "and takes minutes; close what you can before a run. It can be cancelled only between scenes.</p>")
     return (f"<p>{e(tool['description'])}</p><p><b>Needs:</b> {e('; '.join(requirements(tool)))}.</p>" + memory
-            + rows("Inputs", input_rows(tool)) + rows("Parameters", params + threads) + rows("Outputs", outputs)
+            + rows("Inputs", input_rows(tool)) + rows("Parameters", [*params, CORES_HELP]) + rows("Outputs", outputs)
             + "<p>Computed by Janus, in another process.</p>")
 
 
 def _wrapper(parameter, labels):
     parameter.setMetadata({"widget_wrapper": {"class": f"{__package__}.widgets.LabelledEnum", "labels": labels}})
+
+
+def qa_rule():
+    rule = QgsProcessingParameterEnum("QA_RULE", "Quality band codes", list(QA_RULES), False, "automatic", True, True)
+    _wrapper(rule, list(QA_RULES.values()))
+    return rule
+
+
+def is_moment(p):
+    """Whether a number is a date (a decimal year, 0 for the tool's own choice): the form asks for a date."""
+    return p["type"] == "float" and p.get("unit") == "decimal year"
 
 
 def _number(key, label, p):
@@ -244,9 +257,11 @@ def _number(key, label, p):
     return q
 
 
-def parameter(p):
+def parameter(p, key=None):
     """The Processing parameter of one descriptor parameter."""
-    key, label, default, kind = key_of(p), p["label"], p.get("default"), p["type"]
+    key, label, default, kind = key or key_of(p), p["label"], p.get("default"), p["type"]
+    if is_moment(p):
+        return QgsProcessingParameterDateTime(key, label, compat.DATE_ONLY, optional=True)
     if p.get("unit"):
         label = f"{label} ({p['unit']})"
     if kind == "bool":
@@ -307,10 +322,7 @@ def add_inputs(add, tool):
         add(QgsProcessingParameterNumber("QA_BAND", "Quality band (cloud mask)", compat.INTEGER, None, True, 1),
             "The band of each file whose codes mask cloud, shadow, cirrus and snow (not water). Not set: found by "
             "its name, when the files have one.")
-        rule = QgsProcessingParameterEnum("QA_RULE", "Quality band codes", list(QA_RULES), False, "automatic", True,
-                                          True)
-        _wrapper(rule, list(QA_RULES.values()))
-        add(rule, "How the quality band's values are read.")
+        add(qa_rule(), "How the quality band's values are read.")
 
 
 def add_others(add, tool):
@@ -329,7 +341,7 @@ def add_others(add, tool):
     if samples:
         optional = samples == "optional"
         endmembers = any(p["type"] == "endmembers" for p in tool["params"])
-        what = "Samples that name the clusters (optional)" if optional else \
+        what = "Samples that name the clusters" if optional else \
             "Endmembers: points or polygons with a class field" if endmembers else \
             "Classes: points or polygons with a class field"
         add(QgsProcessingParameterFeatureSource("SAMPLES", what, [compat.VECTOR_POINT, compat.VECTOR_POLYGON],
@@ -348,11 +360,12 @@ def add_parameters(add, tool, folder_results):
         add(parameter(p), p["help"], k >= 4 and p["type"] != "file")
 
 
-def add_common(add, tool):
-    """The extent (of a series) and the CPU cores."""
-    if input_kind(tool) == "series":
-        add(QgsProcessingParameterExtent("EXTENT", "Only this extent", optional=True),
-            "In any CRS; the whole series when not set.")
+def add_extent(add):
+    add(QgsProcessingParameterExtent("EXTENT", "Only this extent", optional=True),
+        "In any CRS; the whole series when not set.")
+
+
+def add_cores(add):
     cores = settings.cores()
     add(QgsProcessingParameterNumber("THREADS", f"CPU cores to use (this computer has {cores})",
                                      compat.INTEGER, settings.default_threads(), False, 1, cores),

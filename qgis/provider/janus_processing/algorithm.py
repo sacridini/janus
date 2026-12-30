@@ -21,11 +21,13 @@ SITE = "https://github.com/sacridini/janus"
 
 
 class JanusAlgorithm(QgsProcessingAlgorithm):
+    make_inputs = inputs.Inputs
+
     def __init__(self, tool, program, colormaps):
         super().__init__()
         self.tool, self.program, self.colormaps = tool, program, colormaps
         self.folder_results = outputs.folder_results(tool)
-        self._inputs, self._maps, self._loads, self._why = inputs.Inputs(), [], [], None
+        self._inputs, self._maps, self._loads, self._why = self.make_inputs(), [], [], None
 
     def createInstance(self):
         return JanusAlgorithm(self.tool, self.program, self.colormaps)
@@ -77,13 +79,22 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
         params.add_inputs(self._add, self.tool)
         params.add_others(self._add, self.tool)
         params.add_parameters(self._add, self.tool, self.folder_results)
-        params.add_common(self._add, self.tool)
+        if params.input_kind(self.tool) == "series":
+            params.add_extent(self._add)
+        params.add_cores(self._add)
         outputs.add(self._add, self.tool)
 
     # -- the checks -------------------------------------------------------------------------------------------------
 
+    def _problem(self, parameters, context):
+        return inputs.problem(self, parameters, context)
+
+    def _file_lists(self):
+        """The parameters whose files are only looked at when the tool runs."""
+        return ["SERIES", "MAPS", *(params.key_of(p) for p in params.second_series(self.tool))]
+
     def checkParameterValues(self, parameters, context):
-        why = inputs.problem(self, parameters, context)
+        why = self._problem(parameters, context)
         if why:
             return False, why
         fixed = outputs.fixed(self.tool)
@@ -91,7 +102,7 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
             return False, "Ask for at least one output."
         checked = dict(parameters)
         # QGIS would load every file of the lists as a layer to check them: they are checked when the tool runs
-        for name in ["SERIES", "MAPS", *(params.key_of(p) for p in params.second_series(self.tool))]:
+        for name in self._file_lists():
             checked.pop(name, None)
         # a model or a batch saved on a computer with more cores runs on this one's (and says so in the log)
         try:
@@ -106,7 +117,7 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
     def prepareAlgorithm(self, parameters, context, feedback):
         """In the main thread: the layers of the project are read here."""
         # (an error raised here reaches processing.run without its words: it is raised when the tool runs)
-        self._inputs, self._maps, self._loads, self._why = inputs.Inputs(), [], [], None
+        self._inputs, self._maps, self._loads, self._why = self.make_inputs(), [], [], None
         try:
             self._inputs.read(self, parameters, context)
         except QgsProcessingException as e:
@@ -134,10 +145,11 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
             dest = self.parameterAsOutputLayer(parameters, key, context)
             if not dest:
                 continue
-            suffixes = (".gpkg",) if o.get("vector") else (".tif", ".tiff")
+            suffixes = outputs.suffixes(o)
             if Path(dest).suffix.lower() not in suffixes:
                 what = "vector layers are written as GeoPackage (.gpkg)" if o.get("vector") else \
-                    "maps are written as GeoTIFF (.tif)"
+                    "maps are written as GeoTIFF (.tif)" if suffixes == outputs.TIFF else \
+                    f"file is written as {' or '.join(suffixes)}"
                 raise QgsProcessingException(f"{o['name']}: the {what}, not {Path(dest).name}.")
             wanted[o["id"]] = (key, o, dest)
         if not wanted:
@@ -146,6 +158,8 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
         work = Path(tempfile.mkdtemp(prefix="janus_", dir=_temp()))
         try:
             job = self._inputs.job(self, parameters, context, work / "out", work)
+            for _, o, dest in wanted.values():
+                job.update(self._direct(o, dest))
             events = self._janus(job, work, threads, feedback)
             if events is None:
                 return {}
@@ -158,7 +172,9 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
                 if not wanted:
                     raise QgsProcessingException(said)
                 feedback.pushWarning(said)
-            if not outputs.deliver({i: (made[i]["path"], dest) for i, (_, _, dest) in wanted.items()}, feedback):
+            moved = {i: (made[i]["path"], dest) for i, (_, _, dest) in wanted.items()
+                     if not _same(made[i]["path"], dest)}
+            if not outputs.deliver(moved, feedback):
                 return {}
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -166,9 +182,12 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
         results = {}
         for i, (key, o, dest) in wanted.items():
             results[key] = dest
+            if o.get("kind") == "table" and self.parameterAsBool(parameters, "LOAD", context):
+                # (a CSV's numbers as numbers, not text)
+                self._loads.append(outputs.Map(f"{dest}|option:AUTODETECT_TYPE=YES", o["name"], vector=True))
             if not context.willLoadLayerOnCompletion(dest):
                 continue
-            style = None if o.get("vector") else styles.of(self.colormaps, dest, made[i], o)
+            style = None if o.get("vector") else self._style(dest, made[i], o)
             self._maps.append((dest, key, o["name"], style))
         feedback.setProgress(100)
         return results
@@ -187,7 +206,7 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
             if events is None:
                 return {}
             if self.parameterAsBool(parameters, "LOAD", context):
-                self._loads = outputs.to_load(self.tool, events, self.colormaps, feedback)
+                self._loads = outputs.to_load(self.tool, events, self._style, feedback)
             done = True
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -196,6 +215,16 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
         feedback.pushInfo(f"The results are in {folder.path}")
         feedback.setProgress(100)
         return {"OUTPUT_FOLDER": str(folder.path)}
+
+    # what an operation does in another way
+    def _direct(self, output, dest):
+        return {}
+
+    def _style(self, path, event, output):
+        return styles.of(self.colormaps, path, event, output)
+
+    def _hear(self, event, feedback):
+        pass
 
     def _janus(self, job, work, threads, feedback):
         """Runs `janus run`: its output events, in order; None when the user cancelled."""
@@ -219,6 +248,8 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
                 feedback.pushInfo(f"Janus: {e.get('seconds', 0):.1f} s")
             elif kind == "line":
                 (feedback.pushWarning if e["text"].startswith("Warning") else feedback.pushInfo)(e["text"])
+            else:
+                self._hear(e, feedback)
 
         try:
             process.run(self.program, ["run", file, "--threads", threads], work, feedback.isCanceled, hear)
@@ -231,7 +262,7 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
         return found
 
     def _group(self, context):
-        group = f"{self.tool['name']}: {self._inputs.name()}"
+        group = ": ".join(t for t in (self.tool["name"], self._inputs.name()) if t)
         project = context.project()
         if not project:
             return group
@@ -243,10 +274,12 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
 
     def postProcessAlgorithm(self, context, feedback):
         """In the main thread: the names, the group and the colours of the layers QGIS is about to load."""
+        if not self._loads and not self._maps:
+            return {}
+        group = self._group(context)
         if self._loads:
-            outputs.load(context, self.id(), "OUTPUT_FOLDER", self._loads, self._group(context))
+            outputs.load(context, self.id(), "OUTPUT_FOLDER" if self.folder_results else "LOAD", self._loads, group)
         if self._maps:
-            group = self._group(context)
             temporary = os.path.normcase(os.path.abspath(QgsProcessingUtils.tempFolder()))
             for k, (dest, key, name, style) in enumerate(self._maps):
                 details = context.layerToLoadOnCompletionDetails(dest)
@@ -263,6 +296,10 @@ class JanusAlgorithm(QgsProcessingAlgorithm):
                 details.setPostProcessor(styles.Painted(self.id(), key, name if ours else None, colormap, scale,
                                                         classes, segments))
         return {}
+
+
+def _same(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def _temp():

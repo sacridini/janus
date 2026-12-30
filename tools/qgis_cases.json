@@ -1,0 +1,317 @@
+{
+ "landtrendr": {
+  "tool": "landtrendr",
+  "open": {
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "LT_Stack_NDVI_Rondonia"
+   ],
+   "MIN_MAGNITUDE": 1000
+  },
+  "show": "Year of detection"
+ },
+ "beast": {
+  "tool": "beast",
+  "open": {
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "LT_Stack_NDVI_Rondonia"
+   ],
+   "EXTENT": "-63.355,-63.333,-10.231,-10.211 [EPSG:4326]"
+  },
+  "show": "Most probable trend changepoint"
+ },
+ "hotspots": {
+  "tool": "hotspots",
+  "open": {
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "LT_Stack_NDVI_Rondonia"
+   ],
+   "EXTENT": "-63.34,-63.10,-10.32,-10.08 [EPSG:4326]"
+  },
+  "show": "Pattern"
+ },
+ "trend-test": {
+  "tool": "ar_trend",
+  "open": {
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "LT_Stack_NDVI_Rondonia"
+   ]
+  },
+  "show": "Significant slope"
+ },
+ "ccdc": {
+  "tool": "ccdc",
+  "open": {
+   "ls_2022-08-12": "E:/janus-guide/landsat/ls_2022-08-12.tif"
+  },
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]",
+   "OUTPUT_FIRST_BREAK": "TEMPORARY_OUTPUT"
+  },
+  "show": "First break date",
+  "expect": [
+   [
+    "First break date",
+    -63.1191015,
+    -10.1301365,
+    2022.48,
+    0.02
+   ]
+  ]
+ },
+ "sccd": {
+  "tool": "sccd",
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "EXTENT": "-63.365,-63.285,-10.219,-10.149 [EPSG:4326]"
+  },
+  "show": "First break date"
+ },
+ "coded": {
+  "tool": "coded",
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]",
+   "MONITOR_START": 2022.0,
+   "TRAIN_YEARS": 2.0
+  },
+  "show": "Strata",
+  "expect": [
+   [
+    "First change date",
+    -63.1191015,
+    -10.1301365,
+    2022.4,
+    0.1
+   ],
+   [
+    "NDFI change at the first change",
+    -63.1191015,
+    -10.1301365,
+    -1.19,
+    0.02
+   ]
+  ]
+ },
+ "bfast": {
+  "tool": "bfast_monitor",
+  "open": {
+   "EVI_Series_2001_2025": "%USERPROFILE%/Downloads/EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "EVI_Series_2001_2025"
+   ],
+   "MONITOR_START": 2010.0
+  },
+  "show": "Break date",
+  "expect": [
+   [
+    "Break date",
+    3572625,
+    2648625,
+    2013.37,
+    0.06
+   ]
+  ]
+ },
+ "phenology": {
+  "tool": "phenology",
+  "open": {
+   "EVI_Series_2001_2025": "%USERPROFILE%/Downloads/EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "EVI_Series_2001_2025"
+   ],
+   "EXTENT": "3470000,3500000,2590000,2620000 [EPSG:3035]"
+  },
+  "show": "Start of season (SOS)"
+ },
+ "tsa": {
+  "tool": "temporal_metrics",
+  "open": {
+   "EVI_Series_2001_2025": "%USERPROFILE%/Downloads/EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "EVI_Series_2001_2025"
+   ],
+   "METRICS": [
+    "min",
+    "median",
+    "max",
+    "std"
+   ]
+  },
+  "show": "Standard deviation"
+ },
+ "envi": {
+  "tool": "cva",
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "BEFORE": "2021-08-01",
+   "AFTER": "2023-08-23",
+   "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]"
+  },
+  "show": "Change magnitude"
+ },
+ "snic": {
+  "tool": "snic",
+  "open": {
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "LT_Stack_NDVI_Rondonia"
+   ],
+   "EXTENT": "-63.375,-63.315,-10.246,-10.196 [EPSG:4326]"
+  },
+  "show": "Segment"
+ },
+ "unmixing": {
+  "tool": "unmix",
+  "open": {
+   "samples": "E:/janus-guide/labels/samples.gpkg"
+  },
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "SAMPLES": "samples",
+   "SAMPLES_FIELD": "class",
+   "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]"
+  },
+  "show": "Mean Forest fraction"
+ },
+ "eof": {
+  "tool": "eof",
+  "open": {
+   "EVI_Series_2001_2025": "%USERPROFILE%/Downloads/EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "EVI_Series_2001_2025"
+   ]
+  },
+  "show": "EOF 1"
+ },
+ "data-preparation": {
+  "tool": "tmask",
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/dataprep/cloudy"
+  },
+  "show": "Observations flagged"
+ },
+ "ewmacd": {
+  "tool": "ewmacd",
+  "open": {
+   "EVI_Series_2001_2025": "%USERPROFILE%/Downloads/EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif"
+  },
+  "parameters": {
+   "SERIES": [
+    "EVI_Series_2001_2025"
+   ],
+   "EXTENT": "3470000,3500000,2590000,2620000 [EPSG:3035]"
+  }
+ },
+ "calculator": {
+  "tool": "calculate",
+  "open": {
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "parameters": {
+   "EXPRESSION": "at(a, 2023) - at(a, 1985)",
+   "A": [
+    "LT_Stack_NDVI_Rondonia"
+   ]
+  }
+ },
+ "stac": {
+  "tool": "stac_series",
+  "parameters": {
+   "COLLECTION": "sentinel-2-c1-l2a",
+   "BBOX_LONLAT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]",
+   "START": "2024-07-01",
+   "END": "2024-08-31",
+   "MAX_CLOUD": 40,
+   "BANDS": "blue,green,red,nir,scl",
+   "MODE": "composite",
+   "COMPOSITE_METHOD": "median"
+  },
+  "rgb": [
+   3,
+   2,
+   1
+  ]
+ },
+ "series": {
+  "tool": "regularize",
+  "parameters": {
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "EXPRESSION": "NDVI",
+   "STEP": "month",
+   "FILL": "linear",
+   "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]"
+  }
+ },
+ "maps-to-numbers": {
+  "tool": "zonal",
+  "open": {
+   "areas": "E:/janus-guide/labels/areas.gpkg",
+   "LT_Stack_NDVI_Rondonia": "%USERPROFILE%/Downloads/LT_Stack_NDVI_Rondonia.tif"
+  },
+  "parameters": {
+   "VECTOR": "areas",
+   "ID_FIELD": "class",
+   "MAPS": [
+    "LT_Stack_NDVI_Rondonia"
+   ]
+  }
+ },
+ "deep-learning": {
+  "tool": "classify",
+  "first": [
+   {
+    "tool": "train_classifier",
+    "parameters": {
+     "SERIES_FOLDER": "E:/janus-guide/landsat",
+     "EXPRESSION": "NDVI",
+     "VECTOR": "samples",
+     "FIELD": "class",
+     "METHOD": "tempcnn",
+     "EPOCHS": 30,
+     "OUTPUT_MODEL": "TEMPORARY_OUTPUT"
+    }
+   }
+  ],
+  "open": {
+   "samples": "E:/janus-guide/labels/samples.gpkg"
+  },
+  "parameters": {
+   "MODEL": "@OUTPUT_MODEL",
+   "SERIES_FOLDER": "E:/janus-guide/landsat",
+   "EXPRESSION": "NDVI",
+   "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]"
+  },
+  "show": "Class"
+ },
+ "tune": {
+  "tool": "tune_tool",
+  "parameters": {
+   "SERIES_FOLDER": "%USERPROFILE%/Documents/dev/data/janus_validation/ndvi_annual",
+   "REFERENCE": "%USERPROFILE%/Documents/dev/data/janus_validation/landtrendr_two_interpreters.gpkg",
+   "N_SETS": 100
+  }
+ }
+}

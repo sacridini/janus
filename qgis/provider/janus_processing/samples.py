@@ -39,17 +39,68 @@ def collect(source, field=None):
     return found
 
 
+def copy(source, path, fields):
+    """The features of a source, with these fields only, as the layer of a GeoPackage: (path, how many)."""
+    at = [source.fields().indexOf(f) for f in fields]
+    if -1 in at:
+        raise QgsProcessingException(f"The layer has no field {fields[at.index(-1)]!r}.")
+    store = ogr.GetDriverByName("GPKG").CreateDataSource(str(path))
+    if store is None:
+        raise QgsProcessingException(f"{path} could not be written.")
+    layer = store.CreateLayer("features", _srs(source.sourceCrs()), ogr.wkbUnknown, ["FID=janus_fid"])
+    for k in at:
+        layer.CreateField(ogr.FieldDefn(source.fields()[k].name(), _type(source.fields()[k])))
+    count = 0
+    layer.StartTransaction()
+    for feature in source.getFeatures():
+        geometry = feature.geometry()
+        if geometry.isNull() or geometry.isEmpty():
+            continue
+        made = ogr.Feature(layer.GetLayerDefn())
+        if feature.id() >= 0:    # (a memory layer being edited has negative ones)
+            made.SetFID(feature.id())
+        for k, i in enumerate(at):
+            value = feature[i]
+            if value is None or value == NULL:
+                continue
+            if hasattr(value, "toString"):    # (a QDate or a QDateTime)
+                value = value.toString("yyyy-MM-dd" if _type(source.fields()[i]) == ogr.OFTDate else
+                                       "yyyy-MM-ddTHH:mm:ss")
+            made.SetField(k, value if isinstance(value, (int, float)) else str(value))
+        made.SetGeometry(ogr.CreateGeometryFromWkb(bytes(geometry.asWkb())))
+        layer.CreateFeature(made)
+        count += 1
+    layer.CommitTransaction()
+    del layer, store
+    return str(path), count
+
+
+def _type(field):
+    """OGR's type for a field of QGIS."""
+    name = field.typeName().lower()
+    if field.isNumeric():
+        return ogr.OFTReal if field.precision() > 0 or any(t in name for t in ("real", "double", "float", "numeric")) \
+            else ogr.OFTInteger64
+    if field.isDateOrTime() and "time" in name:
+        return ogr.OFTDateTime if "date" in name or "stamp" in name else ogr.OFTString
+    return ogr.OFTDate if field.isDateOrTime() else ogr.OFTString
+
+
+def _srs(crs):
+    if not crs.isValid():
+        return None
+    srs = osr.SpatialReference()
+    srs.ImportFromWkt(crs.toWkt())
+    srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    return srs
+
+
 def write(path, features, crs, field=False):
     """The features of `collect` as the layer of a GeoPackage, in `crs` (a QgsCoordinateReferenceSystem)."""
     store = ogr.GetDriverByName("GPKG").CreateDataSource(str(path))
     if store is None:
         raise QgsProcessingException(f"{path} could not be written.")
-    srs = None
-    if crs.isValid():
-        srs = osr.SpatialReference()
-        srs.ImportFromWkt(crs.toWkt())
-        srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-    layer = store.CreateLayer("samples", srs, ogr.wkbUnknown)
+    layer = store.CreateLayer("samples", _srs(crs), ogr.wkbUnknown)
     if field:
         layer.CreateField(ogr.FieldDefn(CLASS, ogr.OFTString))
     for wkb, value in features:
