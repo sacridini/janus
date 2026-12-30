@@ -14,14 +14,16 @@ Usage: python tools/package.py [--no-build] [--prefix PREFIX] [--out DIR] [--str
   --strict-notices  fails if a work has no license text in THIRD_PARTY_NOTICES.txt (the CI's releases)
 
 Layouts:
-  Windows  janus.exe, jn.com (the command line), the DLLs, gdalplugins/, share/gdal, share/proj, LICENSE,
-           THIRD_PARTY_NOTICES.txt, bin/jn.com (alone: the folder on PATH, no DLL in it); the installer
+  Windows  janus.exe, jn.com (the command line), the DLLs, gdalplugins/, share/gdal, share/proj, qgis/ (the tools
+           of the QGIS plugin, qgis/README.md), LICENSE, THIRD_PARTY_NOTICES.txt, bin/jn.com (alone: the
+           folder on PATH, no DLL in it); the installer
            (installer/janus.iss) puts them in Program Files or the user's folder, bin/ on PATH, in the context menu.
   Linux    janus-<version>/: janus (RPATH $ORIGIN/lib), jn (the command line), lib/ (lib/gdalplugins/), share/gdal,
-           share/proj, share/ssl/cacert.pem, janus.desktop, janus.png, README.md, LICENSE, THIRD_PARTY_NOTICES.txt.
+           share/proj, share/ssl/cacert.pem, qgis/, janus.desktop, janus.png, README.md, LICENSE,
+           THIRD_PARTY_NOTICES.txt.
   macOS    Janus.app/Contents/: MacOS/janus and jn (RPATH @executable_path/../Frameworks), Frameworks/
-           (Frameworks/gdalplugins/), Resources/ (janus.icns, share/..., LICENSE, THIRD_PARTY_NOTICES.txt),
-           Info.plist; signed ad hoc. The two texts also beside the app in the disk image.
+           (Frameworks/gdalplugins/), Resources/ (janus.icns, share/..., qgis/, LICENSE,
+           THIRD_PARTY_NOTICES.txt), Info.plist; signed ad hoc. The two texts also beside the app in the disk image.
 """
 import argparse
 import os
@@ -71,6 +73,13 @@ def copy_data(prefix_share, share):
     shutil.copytree(prefix_share / "gdal", share / "gdal", dirs_exist_ok=True)
     SHIPPED.append(prefix_share / "proj" / "proj.db")
     SHIPPED.extend(p for p in (prefix_share / "gdal").rglob("*") if p.is_file())
+
+
+def copy_qgis(dst):
+    """The tools of the QGIS plugin, where its loader looks for them (qgis/janus_qgis/locate.py). The loader itself is
+    in the program, which puts it into QGIS's profiles (`janus qgis install`)."""
+    shutil.copytree(ROOT / "qgis" / "provider" / "janus_processing", dst / "janus_processing", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
 
 def legal(*dirs):
@@ -186,6 +195,7 @@ def windows(args, ver, exe_dir):
         shutil.copyfile(p, stage / "gdalplugins" / p.name)
         SHIPPED.append(p)
     copy_data(prefix / "share", stage / "share")
+    copy_qgis(stage / "qgis")
     print(f"package: {copied} DLLs")
     legal(stage)
 
@@ -253,6 +263,7 @@ def linux(args, ver, exe_dir):
     # only the bundled libraries: not the build machine's library paths
     run("patchelf", "--set-rpath", "$ORIGIN/lib", stage / "janus")
     copy_data(prefix / "share", stage / "share")
+    copy_qgis(stage / "qgis")
     if (prefix / "ssl" / "cacert.pem").exists():
         copy(prefix / "ssl" / "cacert.pem", stage / "share" / "ssl" / "cacert.pem")
         SHIPPED.append(prefix / "ssl" / "cacert.pem")
@@ -330,6 +341,7 @@ def macos(args, ver, exe_dir):
         run("install_name_tool", "-delete_rpath", r, janus)
     run("install_name_tool", "-add_rpath", "@executable_path/../Frameworks", janus)
     copy_data(prefix / "share", app / "Resources" / "share")
+    copy_qgis(app / "Resources" / "qgis")
     if (prefix / "ssl" / "cacert.pem").exists():
         copy(prefix / "ssl" / "cacert.pem", app / "Resources" / "share" / "ssl" / "cacert.pem")
         SHIPPED.append(prefix / "ssl" / "cacert.pem")

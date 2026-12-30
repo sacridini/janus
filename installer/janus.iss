@@ -41,6 +41,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "addtopath"; Description: "Add jn to PATH (run ""jn folder\"" from a terminal; no DLL of Janus's goes on PATH)"
 Name: "contextmenu"; Description: "Add ""Open in Janus"" to the context menu of folders and rasters"
+; only where QGIS was opened once; not ticked: it changes another program's folder. An update keeps the choice made
+Name: "qgisplugin"; Description: "Add Janus's tools to QGIS (the Processing toolbox of QGIS 3.34 or later)"; Flags: unchecked; Check: QgisHere
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
@@ -52,12 +54,16 @@ Source: "{#BuildDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\share\*"; DestDir: "{app}\share"; Flags: ignoreversion recursesubdirs createallsubdirs
+; the tools of the QGIS plugin, read there by the loader that `janus qgis install` puts into QGIS's profiles
+Source: "{#BuildDir}\qgis\*"; DestDir: "{app}\qgis"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; GDAL drivers built as plugins (NetCDF, HDF5)
 Source: "{#BuildDir}\gdalplugins\*"; DestDir: "{app}\gdalplugins"; Flags: ignoreversion skipifsourcedoesntexist
 
 [InstallDelete]
 ; the private Python runtime of the versions before 1.0 (Zeit is part of the program now)
 Type: filesandordirs; Name: "{app}\runtime"
+; the QGIS tools of the version before: none of its files left among the new ones
+Type: filesandordirs; Name: "{app}\qgis\janus_processing"
 
 [Icons]
 Name: "{autoprograms}\Janus"; Filename: "{app}\janus.exe"
@@ -77,10 +83,16 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.tiff\shell\Janus"; 
 Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.tiff\shell\Janus\command"; ValueType: string; ValueName: ""; ValueData: """{app}\janus.exe"" ""%1"""; Tasks: contextmenu
 
 [Run]
+; the user's QGIS profiles, not the administrator's
+Filename: "{app}\janus.exe"; Parameters: "qgis install"; StatusMsg: "Adding Janus's tools to QGIS..."; Flags: runhidden runasoriginaluser; Tasks: qgisplugin
 Filename: "{app}\janus.exe"; Description: "{cm:LaunchProgram,Janus}"; Flags: nowait postinstall skipifsilent
 ; an update from Janus itself (Help > Check for updates runs this installer silently with /RELAUNCH): Janus opened
 ; again, as the user and not as the administrator an install for all users asked for
 Filename: "{app}\janus.exe"; Flags: nowait runasoriginaluser; Check: Relaunch
+
+[UninstallRun]
+; the plugin out of QGIS's profiles, but for one that uses another Janus
+Filename: "{app}\janus.exe"; Parameters: "qgis remove --of-this-janus"; Flags: runhidden; RunOnceId: "QgisPlugin"
 
 [Code]
 // tsv (Janus's name up to 0.16) is uninstalled first, silently, so that its
@@ -110,6 +122,29 @@ end;
 function Relaunch: Boolean;
 begin
   Result := Pos('/RELAUNCH', Uppercase(GetCmdTail)) > 0;
+end;
+
+// Whether this user has a profile of QGIS 3 or 4 (JANUS_QGIS_PROFILES: another folder of them, qgis_plugin.rs).
+function QgisHere: Boolean;
+var
+  Dir: String;
+begin
+  Dir := GetEnv('JANUS_QGIS_PROFILES');
+  if Dir = '' then Dir := GetEnv('APPDATA') + '\QGIS';
+  Result := DirExists(Dir + '\QGIS3\profiles') or DirExists(Dir + '\QGIS4\profiles');
+end;
+
+// The last page says how to switch the plugin on: QGIS leaves that to its user.
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and WizardIsTaskSelected('qgisplugin') then
+  begin
+    WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10 +
+      'In QGIS (closed and opened again if it is open), tick Janus in Plugins > Manage and Install Plugins > ' +
+      'Installed. Its tools are then in the Processing toolbox.' + #13#10;
+    // the label as tall as its text, "Launch Janus" below it
+    WizardForm.IncTopDecHeight(WizardForm.RunList, WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel));
+  end;
 end;
 
 function EnvKey(Param: String): String;

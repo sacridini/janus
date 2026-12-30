@@ -13,6 +13,7 @@ Start menu entry and, optionally:
   carries, GDAL, PROJ, curl, sqlite..., is on `PATH`, where conda environments,
   R or QGIS would load them in place of their own);
 - adds **Open in Janus** to the right-click menu of folders and `.tif` files;
+- adds Janus's tools to QGIS, where QGIS was opened at least once ([below](#in-qgis));
 - creates a desktop shortcut.
 
 Installing 1.0 over an older version removes the Python runtime the versions up
@@ -56,6 +57,30 @@ cannot verify the developer. Open it once with right click → Open (or allow it
 in System Settings → Privacy & Security), or clear the download's quarantine
 flag with `xattr -dr com.apple.quarantine /Applications/Janus.app`. Data lives in
 `~/Library/Application Support/Janus`, the overview cache in `~/Library/Caches/Janus`.
+
+## In QGIS
+
+Janus's tools also run in QGIS 3.34 or later (QGIS 4 included), in the
+Processing toolbox, computed by the Janus installed on the computer. Every
+package carries the plugin. There are three ways to add it to QGIS, all the
+same: the installer's option (Windows), **Help → QGIS plugin...** in Janus,
+or a terminal:
+
+```
+jn qgis install   # into every profile of QGIS 3 and 4 of this user
+jn qgis           # what is installed, and what is missing
+jn qgis remove    # takes it out; Janus stays
+```
+
+Then, in QGIS (closed and opened again if it is open), tick **Janus** in
+Plugins → Manage and Install Plugins → Installed. It is done once: the tools
+are those of the Janus installed, so an update of Janus updates them too.
+Only the plugin's own folder (`python/plugins/janus_qgis`) of a profile is
+changed. QGIS must have been opened once, or there is no profile yet.
+
+On Linux, run `jn qgis install` again after extracting a new version in
+another folder. On macOS, drag Janus into Applications first. Uninstalling
+Janus on Windows takes the plugin out too.
 
 Installers and packages are built from this repository (see
 [Building](building.md)); every tagged version publishes the three of

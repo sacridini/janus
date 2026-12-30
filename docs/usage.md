@@ -384,6 +384,8 @@ Janus's DLLs stay out of other programs' way).
 
 For another program (a QGIS plugin, a script), Janus lists and runs Zeit's tools
 and its own operations with no window, and answers in JSON on the standard output.
+Janus's own plugin for QGIS works this way; `jn qgis install`, or **Help → QGIS
+plugin...**, adds it to QGIS ([Install](install.md#in-qgis)).
 
 `jn tools` lists them (id, name, category), Zeit's tools first. `jn tools --json`
 prints one object:

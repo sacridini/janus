@@ -137,12 +137,34 @@ jobs:
                    hdiutil detach "$m" || { sleep 5; hdiutil detach -force "$m"; }; exit $rc ;;
           esac
 
+      # the plugin put into QGIS's profiles (made up here) by the packaged program, with its tools, and taken out
+      - name: QGIS plugin put in and taken out (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          export JANUS_QGIS_PROFILES="$RUNNER_TEMP/qgis"
+          p="$JANUS_QGIS_PROFILES/QGIS3/profiles/default"; mkdir -p "$p"
+          if [ "$RUNNER_OS" = Linux ]; then janus=$(echo "$RUNNER_TEMP"/janus-*/janus)
+          else cp -R target/package/dmg/Janus.app "$RUNNER_TEMP/"; janus="$RUNNER_TEMP/Janus.app/Contents/MacOS/janus"; fi
+          env -u LD_LIBRARY_PATH "$janus" qgis install
+          [ "$(cat "$p/python/plugins/janus_qgis/program.txt")" -ef "$janus" ]
+          python -c "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import locate; print(locate.find()); assert locate.find().tools" "$p/python/plugins/janus_qgis"
+          env -u LD_LIBRARY_PATH "$janus" qgis remove
+          [ ! -e "$p/python/plugins/janus_qgis" ]
+
       - name: Installer installs and runs (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $setup = Get-ChildItem dist\janus-*-setup.exe | Select-Object -First 1
-          Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$env:RUNNER_TEMP\Janus" -Wait
+          # a profile of QGIS made up: the installer's option puts the plugin there
+          $env:JANUS_QGIS_PROFILES = "$env:RUNNER_TEMP\qgis"
+          $plugin = "$env:JANUS_QGIS_PROFILES\QGIS3\profiles\default\python\plugins\janus_qgis"
+          New-Item -ItemType Directory -Force "$env:JANUS_QGIS_PROFILES\QGIS3\profiles\default" | Out-Null
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/MERGETASKS=qgisplugin', "/DIR=$env:RUNNER_TEMP\Janus" -Wait
+          if ((Get-Content "$plugin\program.txt") -ne "$env:RUNNER_TEMP\Janus\janus.exe" -or
+              -not (Test-Path "$env:RUNNER_TEMP\Janus\qgis\janus_processing\__init__.py")) {
+            Write-Error "the QGIS plugin was not put in"; exit 1
+          }
           # without the build environment: only what the installer put there
           $env:PATH = "C:\Windows\system32;C:\Windows"
           & "$env:RUNNER_TEMP\Janus\jn.com" --version   # the command line (a console program)
@@ -161,7 +183,11 @@ jobs:
                  -WorkingDirectory $env:RUNNER_TEMP -Wait -PassThru -NoNewWindow `
                  -RedirectStandardOutput "$env:RUNNER_TEMP\installed.log"
           Get-Content "$env:RUNNER_TEMP\installed.log" | Select-Object -Last 3
-          exit $p.ExitCode
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          # uninstalled: the plugin gone from QGIS too (the uninstaller goes on in a copy of itself: waited for)
+          Start-Process "$env:RUNNER_TEMP\Janus\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path "$env:RUNNER_TEMP\Janus\janus.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path $plugin) { Write-Error "the QGIS plugin stayed behind"; exit 1 }
 
       - uses: actions/upload-artifact@v7
         with:

@@ -61,6 +61,16 @@ as a folder with a file per date. *Save series as* takes the format from the fil
 *Reproject* writes a virtual raster to a `.vrt`. The run's numbers (dates read, a classifier's accuracy, areas) are in
 the log.
 
-Not yet: the installers do not ship `qgis/` nor put the plugin into QGIS's profiles. To try it by hand, copy
-`janus_qgis/` into the profile's `python/plugins/` and set `JANUS_QGIS_TOOLS` to `qgis/provider` before QGIS starts.
+## Installing
+
+The packages (`tools/package.py`) carry `provider/janus_processing/` as `qgis/janus_processing/`: beside the program,
+on macOS in the application's `Resources/`. The loader is built into the program
+(`crates/janus-app/src/qgis_plugin.rs`), which puts it into every profile of QGIS 3 and 4 and writes its own path in
+the loader's `program.txt`: `jn qgis install` (`jn qgis`: what is there; `jn qgis remove`), Help > QGIS plugin... in
+Janus, or the option of the Windows installer. QGIS's settings are left alone: the plugin is ticked once in its plugin
+manager. `JANUS_QGIS_PROFILES` names another folder with `QGIS3/` and `QGIS4/` (for tests).
+
+For development: `JANUS_QGIS_TOOLS` set to `qgis/provider` before QGIS starts, or `provider/janus_processing/` copied
+to `target/release/qgis/`, and `target/release/jn qgis install`.
+
 `MIN_JANUS` in `catalog.py` changes at the release that ships `janus tools`.
