@@ -25,7 +25,10 @@ In every site/*.html, the text between `<!-- build:NAME -->` and
                    "<slug>-NAME"): the "In Janus" / "In Python" tabs, the steps and the
                    code from site/data/python.json (written by `cargo run -p janus-zeit
                    --example site_python`; this script never needs cargo). Put its
-                   markers at column 0: the code must not be indented
+                   markers at column 0: the code must not be indented. When the key is in
+                   site/data/qgis.json, a third tab "In QGIS" (?tab=qgis) follows
+  qgis             a guide page with no tabs: a box "In QGIS" with the content of that tab, the
+                   key of site/data/qgis.json being the page's name
 
 Three kinds of page are generated whole (no hand-written text in them; their header and footer are
 the same blocks): docs.html (the index) and docs-<name>.html, one per file of docs/ (install, usage,
@@ -161,9 +164,10 @@ def guide_facts(slug):
         raise SystemExit(f"{slug}.html: no <article>")
     # The collapsed "How these screenshots were made" block is reference, not reading time.
     reading = re.sub(r'<details class="howmade">.*?</details>', " ", article.group(0), flags=re.S)
-    reading = PYTABS.sub(" ", reading)  # the steps and the code of the tabs are not reading time either
+    reading = PANELS.sub(" ", reading)  # the steps and the code of the tabs are not reading time either
     words = len(re.findall(r"\S+", plain(reading)))
-    figures = len(re.findall(r"<figure\b", article.group(0)))
+    body = PANELS.sub(" ", article.group(0))  # nor are the pictures of the generated panels the guide's figures
+    figures = len(re.findall(r"<figure\b", body))
     toc = re.search(r'<nav class="toc".*?</nav>', text, re.S)
     entries = [
         re.sub(r"\s+", " ", plain(e)).strip()
@@ -171,7 +175,7 @@ def guide_facts(slug):
     ]
     learn = [e for e in entries if e.lower() not in GENERIC_TOC][:4]
     images = []
-    for fig in re.findall(r'<figure class="fig[^"]*".*?</figure>', article.group(0), re.S):
+    for fig in re.findall(r'<figure class="fig[^"]*".*?</figure>', body, re.S):
         m = re.search(r'<img[^>]*?\ssrc="([^"]+)"', fig)
         if m:
             images.append(m.group(1))
@@ -520,7 +524,7 @@ def search_index(texts):
         out += page_sections(texts[page], page, name, False)
     for g in guides:
         html = texts[f"{g['slug']}.html"]
-        article = re.search(r"<article\b.*?</article>", PYTABS.sub("", html), re.S)
+        article = re.search(r"<article\b.*?</article>", PANELS.sub("", html), re.S)
         out += page_sections(article.group(0) if article else html, f"{g['slug']}.html", g["title"], True)
     out.append({"k": "s", "t": "Docs", "u": "docs.html", "c": "Page", "x": page_lede(texts["docs.html"])})
     for name, label, description in DOCS:
@@ -979,7 +983,8 @@ def picturize(text):
 
 # ---- python-tabs: "In Janus" / "In Python" (the code is what Janus's Copy Python gives, site/data/python.json)
 
-PYTABS = re.compile(r"<!-- build:python-tabs[\w-]* -->.*?<!-- /build:python-tabs[\w-]* -->", re.S)
+# The generated panels of a guide ("In Janus" / "In Python" / "In QGIS"): not counted in its facts or its search text.
+PANELS = re.compile(r"<!-- build:(?P<p>python-tabs[\w-]*|qgis) -->.*?<!-- /build:(?P=p) -->", re.S)
 
 PY_KEYWORDS = (
     "and|as|assert|class|def|elif|else|except|for|from|if|import|in|is|lambda|not|or|return|try|while|with"
@@ -1020,6 +1025,51 @@ def python_files(write):
     return changed
 
 
+# ---- "In QGIS": the same tool in QGIS's Processing toolbox (site/data/qgis.json, pictures of tools/qgis_shots.py)
+
+# The sizes of a picture that is not there yet: the window of a tool, and QGIS with its maps.
+QGIS_SIZES = {"tool": (1000, 720), "map": (1500, 900)}
+
+
+def qgis_figure(figure):
+    src = figure["src"]
+    if (SITE / src).exists():
+        w, h = image_size(src)
+    else:
+        print(f"warning: site/{src} is not there", file=sys.stderr)
+        w, h = QGIS_SIZES["tool" if src.endswith("-tool.jpg") else "map"]
+    return [
+        '<figure class="fig">',
+        f'  <a href="{src}"><img src="{src}" alt="{escape(figure["alt"], quote=True)}" width="{w}" height="{h}" loading="lazy"></a>',
+        f'  <figcaption>{figure["caption"]}</figcaption>',
+        '</figure>',
+    ]
+
+
+def qgis_panel(case):
+    """The content of the "In QGIS" tab, or of the box of a guide with no tabs."""
+    out = ['<p class="pytabs-h">In QGIS</p>', '<ol>']
+    out += [f"  <li>{step}</li>" for step in case["steps"]]
+    out.append('</ol>')
+    if case.get("note"):
+        out.append(f'<p class="pytabs-note">{case["note"]}</p>')
+    for figure in case["figures"]:
+        out += qgis_figure(figure)
+    out.append('<p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>')
+    return out
+
+
+def qgis_box(page):
+    """A guide with no tabs: the panel in a box of the same look."""
+    key = page[: -len(".html")]
+    data = load("qgis.json")
+    if key not in data:
+        raise SystemExit(f"{page}: no entry {key!r} in site/data/qgis.json")
+    body = ["      " + line for line in qgis_panel(data[key])]
+    return "\n".join(['<div class="pytabs">', '  <div class="pytabs-body">', '    <div class="pytabs-panel">',
+                      *body, '    </div>', '  </div>', '</div>'])
+
+
 def python_tabs(page, name):
     """The tabs of a guide: the steps in Janus and the code of Copy Python. Both panels are shown
     without JavaScript (the tab list is hidden until assets/main.js shows it)."""
@@ -1033,11 +1083,20 @@ def python_tabs(page, name):
     code = case["code"].replace("\r\n", "\n").rstrip("\n") + "\n"
     long = " long" if code.count("\n") > 60 else ""
     tool = escape(case["tool"], quote=False)
+    qgis = load("qgis.json").get(key)
+    where = "in Janus, in Python or in QGIS" if qgis else "in Janus or in Python"
+    qgis_tab, qgis_body = [], []
+    if qgis:
+        qgis_tab = [f'    <button type="button" role="tab" id="pt-{key}-qgis" aria-controls="pp-{key}-qgis" aria-selected="false" data-tab="qgis" tabindex="-1">In QGIS</button>']
+        qgis_body = [f'    <div role="tabpanel" id="pp-{key}-qgis" aria-labelledby="pt-{key}-qgis" class="pytabs-panel">',
+                     *["      " + line for line in qgis_panel(qgis)],
+                     '    </div>']
     return "\n".join([
         '<div class="pytabs" data-tabs>',
-        f'  <div class="term-tabs pytabs-bar" role="tablist" aria-label="{tool}: in Janus or in Python" hidden>',
+        f'  <div class="term-tabs pytabs-bar" role="tablist" aria-label="{tool}: {where}" hidden>',
         f'    <button type="button" role="tab" id="pt-{key}-janus" aria-controls="pp-{key}-janus" aria-selected="true" data-tab="janus">In Janus</button>',
         f'    <button type="button" role="tab" id="pt-{key}-python" aria-controls="pp-{key}-python" aria-selected="false" data-tab="python" tabindex="-1">In Python</button>',
+        *qgis_tab,
         '  </div>',
         '  <div class="pytabs-body">',
         f'    <div role="tabpanel" id="pp-{key}-janus" aria-labelledby="pt-{key}-janus" class="pytabs-panel">',
@@ -1054,6 +1113,7 @@ def python_tabs(page, name):
         '      <p class="pytabs-note">The code Janus&rsquo;s Copy Python button gives for this pixel and these parameters; '
         'it runs with Zeit: the header of the script says which Zeit it needs (<code>pip install zeit-cdts</code>, version 3.2 or later; 3.2.1 for CCDC, CODED and S-CCD). Copy and Download give the same script, with the file&rsquo;s name as it is here (put the script beside your data).</p>',
         '    </div>',
+        *qgis_body,
         '  </div>',
         '</div>',
     ])
@@ -1067,6 +1127,7 @@ RENDERERS = {
     "cite-bibtex": cite_bibtex,
     "method-catalog": method_catalog,
     "guide-tracks": guide_tracks,
+    "qgis": qgis_box,
 }
 
 INLINE_VALUES = {

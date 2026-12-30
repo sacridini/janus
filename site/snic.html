@@ -128,6 +128,32 @@
         <figcaption><b>Tasks</b>: the run and its time.</figcaption>
       </figure>
       <p>A run makes three things: the <strong>segments</strong> (a map of their numbers), each segment's <strong>mean series</strong> (opened as a new layer) and their <strong>polygons</strong> (opened as a vector layer).</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add a series to the map. The pictures use the annual NDVI stack of the LandTrendr guide, <code>LT_Stack_NDVI_Rondonia.tif</code>.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Spatial pattern analysis → SNIC segmentation</span>.</li>
+              <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack. <span class="ui">Seed spacing</span> 10, <span class="ui">Seed grid</span> rectangular and <span class="ui">Compactness</span> 0.5 are the defaults.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>-63.375, -63.315, -10.246, -10.196 [EPSG:4326]</code>.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Segment</span>, <span class="ui">Segment mean</span> and the polygons <span class="ui">Segments</span> are added.</li>
+            </ol>
+            <p class="pytabs-note">For the Landsat series of this guide, pick its folder in <span class="ui">or: folder of the series (one file per date)</span>, type NDVI in <span class="ui">Index or formula instead of a band (NDVI, EVI...)</span>, set <span class="ui">Seed spacing</span> to 12 and, under <span class="ui">Advanced Parameters</span>, <span class="ui">Min dates with a value (%)</span> to 10.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/snic-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/snic-tool.webp"><img src="assets/img/qgis/snic-tool.jpg" alt="The SNIC segmentation window in QGIS: one input, values compared the shown band or index of every date, seed spacing 10, rectangular seed grid, compactness 0.5, an extent." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b> with the extent.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/snic-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/snic-map.webp"><img src="assets/img/qgis/snic-map.jpg" alt="QGIS with the Segment map: irregular segments in many colours, numbered 0 to 395, about the size of a small field." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Segment</b>: one colour per segment number. The mean series and the polygons are the other two layers.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="segments">

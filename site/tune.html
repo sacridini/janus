@@ -186,6 +186,32 @@
       <p>The bars are the <strong>partial rank correlation</strong> of each varied parameter with the dated F1 over the 202 sets, the others held fixed (Marino et al. 2008). To the right, a larger value gives a better dated F1; to the left, a worse one. Here the p-value threshold matters most (−0.58: the stricter the test, the better; a lax one accepts models that follow the noise), then the spike threshold (+0.24) and the maximum number of segments (+0.20); the recovery threshold barely moves the score (+0.06). A parameter near zero is one you can leave at its default.</p>
       <h3>The optimism</h3>
       <p>The best of 202 sets is the best partly by luck. The check is a 5-fold one: the best set is chosen on four fifths of the points and scored on the fifth left out, five times. On all the points the best set has an F1 of 0.925 and a dated F1 of 0.806; held out, 0.861 and 0.750. <em>The choice flatters the F1 by +0.064.</em> The loss is in the commission: 6.1% in sample, 18.4% held out. Read the table's best row as an upper bound, and the held-out row as what to expect on points like these. A gap over 0.1 is shown in a warning colour.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the reference points to the map: a field with the year of the change, empty where nothing changed. The pictures use 200 points over the synthetic series of this guide, half of them with a change.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → Tune a change tool</span>.</li>
+              <li><span class="ui">Tool to tune</span> LandTrendr. In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the annual series.</li>
+              <li>In <span class="ui">Reference points</span>, choose the layer, and its field in <span class="ui">Date field</span>. <span class="ui">Parameter sets</span> 100, <span class="ui">Date tolerance (years)</span> 1.</li>
+              <li><span class="ui">Run</span>. The table <span class="ui">Ranking of the parameter sets</span> is added: the best set first, with its errors and its parameters.</li>
+            </ol>
+            <p class="pytabs-note">A Janus validation project works as the reference points too, when it has a calibration split. Type the parameters of the best set in the tool's own window to make its maps.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/tune-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tune-tool.webp"><img src="assets/img/qgis/tune-tool.jpg" alt="The Tune a change tool window in QGIS: LandTrendr, the folder of the annual series, the reference points and their field year, 100 parameter sets, a tolerance of one year." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/tune-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tune-map.webp"><img src="assets/img/qgis/tune-map.jpg" alt="The attribute table of the ranking in QGIS: rank, set, kind, commission, date agreement and F1 of each parameter set, the best first." width="617" height="329" loading="lazy"></picture></a>
+              <figcaption><b>The ranking</b>: one row per set, the best first.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="chart">

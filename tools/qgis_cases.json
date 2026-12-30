@@ -302,7 +302,10 @@
    "EXPRESSION": "NDVI",
    "EXTENT": "-63.159,-63.079,-10.165,-10.095 [EPSG:4326]"
   },
-  "show": "Class"
+  "show": "Class",
+  "shown": {
+   "MODEL": "C:/data/tempcnn.janusmodel"
+  }
  },
  "tune": {
   "tool": "tune_tool",
@@ -319,6 +322,9 @@
   "table": [
    1500,
    520
-  ]
+  ],
+  "shown": {
+   "SERIES_FOLDER": "C:/data/ndvi_annual"
+  }
  }
 }

@@ -141,6 +141,32 @@
           </tbody>
         </table>
       </div>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the annual stack of the LandTrendr guide, <code>LT_Stack_NDVI_Rondonia.tif</code>, to the map.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Spatial pattern analysis → Emerging hot spots</span>.</li>
+              <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack.</li>
+              <li>For the maps of this guide, set <span class="ui">Radius</span> to 3 and <span class="ui">Neighbourhood</span> to <span class="ui">Circle</span>. The pictures keep the defaults, 1 and <span class="ui">Square</span>.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>-63.34, -63.10, -10.32, -10.08 [EPSG:4326]</code>, or leave it empty for the whole image.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Pattern</span>, <span class="ui">Trend of the Gi* (z)</span> and <span class="ui">Dates a hot spot</span> are added. Read <span class="ui">Pattern</span>.</li>
+            </ol>
+            <figure class="fig">
+              <a href="assets/img/qgis/hotspots-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/hotspots-tool.webp"><img src="assets/img/qgis/hotspots-tool.jpg" alt="The Emerging hot spots window in QGIS: one input, radius 1, square neighbourhood, dates before 1, against each date&#x27;s mean, and an extent in EPSG:4326." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>, at its default parameters, with an extent.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/hotspots-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/hotspots-map.webp"><img src="assets/img/qgis/hotspots-map.jpg" alt="QGIS with the Pattern map in Janus&#x27;s Hotspots colours: much grey (no pattern), orange sporadic and pink oscillating hot spots, purple and blue cold spots along the rivers and in the upper right; the Layers panel names the 17 classes." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Pattern</b>, with the classes and colours of Janus, at a radius of 1 pixel.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="patterns">

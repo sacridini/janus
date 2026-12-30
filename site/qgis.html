@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Janus in QGIS · Janus</title>
+<meta name="description" content="Janus's time series tools in QGIS's Processing toolbox: what the plugin needs, the inputs, CPU cores, results, batch runs, the model designer, Python and the list of tools.">
+<meta name="theme-color" content="#0F0F0F">
+<link rel="icon" href="favicon.svg?v=4" type="image/svg+xml">
+<link rel="icon" href="favicon.ico?v=4" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=4">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Janus in QGIS · Janus">
+<meta property="og:description" content="Janus's tools in QGIS's Processing toolbox: LandTrendr, CCDC, unmixing and 45 more, computed by Janus while QGIS stays usable.">
+<meta property="og:image" content="https://sacridini.github.io/janus/assets/img/qgis/landtrendr-map.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexMono-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<!-- build:header -->
+<header class="nav" id="top">
+  <div class="nav-in">
+    <a class="brand" href="./" aria-label="Janus, home"><img class="brand-mark" src="assets/img/janus-simbolo.svg?v=4" alt="" width="36" height="36"><img class="brand-name" src="assets/img/janus-nome.svg?v=4" alt="Janus" width="56" height="28"></a>
+    <nav aria-label="Main" id="site-nav">
+      <ul>
+        <li><a href="./methods.html">Methods</a></li>
+        <li><a href="./guides.html" aria-current="page">Guides</a></li>
+        <li><a href="./demo.html">Demo</a></li>
+        <li><a href="./#install">Install</a></li>
+        <li><a href="./docs.html">Docs</a></li>
+        <li><a href="./news.html">News</a></li>
+      </ul>
+    </nav>
+    <button class="nav-search" type="button" data-search aria-label="Search the site" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K /"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 10l4.2 4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="ns-text">Search</span><kbd>Ctrl K</kbd></button>
+    <a class="btn btn-small" href="https://github.com/sacridini/janus">GitHub</a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+  </div>
+</header>
+<!-- /build:header -->
+
+<main id="main">
+
+<section class="guide-hero">
+  <div class="wrap">
+    <p class="crumbs"><a href="./">Janus</a> / <a href="guides.html">Guides</a> / Janus in QGIS</p>
+    <p class="eyebrow">QGIS plugin · Processing toolbox</p>
+    <h1>Janus in QGIS.</h1>
+    <p class="lede">LandTrendr, CCDC, the classifiers, the downloads and the rest of Janus's tools, run from QGIS's Processing toolbox on the layers you have open. Janus computes, QGIS shows the maps.</p>
+  </div>
+</section>
+
+<div class="wrap guide">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#idea">The idea</a></li>
+      <li><a href="#needs">What it needs</a></li>
+      <li><a href="#tools">Where the tools are</a></li>
+      <li><a href="#inputs">Giving a tool its inputs</a></li>
+      <li><a href="#cores">CPU cores</a></li>
+      <li><a href="#results">The results</a></li>
+      <li><a href="#scripts">Batch, models and Python</a></li>
+      <li><a href="#list">The tools</a></li>
+      <li><a href="#next">What next</a></li>
+    </ol>
+  </nav>
+
+  <article class="article">
+
+    <section id="idea">
+      <h2><span class="n">01</span>The idea</h2>
+      <p>Janus's tools also run inside QGIS, as a provider called Janus in the Processing toolbox. You open your data in QGIS, fill in a form and press <span class="ui">Run</span>. Janus does the computing in the background, in another process, so QGIS stays usable and a run can be cancelled. The maps come back as layers.</p>
+      <figure class="fig">
+        <a href="assets/img/qgis/landtrendr-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/landtrendr-map.webp"><img src="assets/img/qgis/landtrendr-map.jpg" alt="QGIS with the Year of detection map over the circle of Rondônia, coloured from dark purple (1985) through teal to yellow (2023), white where no loss was found; the Layers panel lists Year of detection, Magnitude and Duration, and the Processing Toolbox shows Janus's change detection tools." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>LandTrendr in QGIS</b>: the year of each loss, and Janus's tools in the toolbox on the right.</figcaption>
+      </figure>
+    </section>
+
+    <section id="needs">
+      <h2><span class="n">02</span>What it needs</h2>
+      <p>Janus installed on the computer, and QGIS 3.34 or later.</p>
+      <!-- TODO release: how the installer adds it -->
+      <p>The plugin comes with Janus. Under <span class="ui">Plugins → Janus</span> there are <span class="ui">Settings...</span>, for the CPU cores and the program to use, and <span class="ui">Check installation...</span>.</p>
+    </section>
+
+    <section id="tools">
+      <h2><span class="n">03</span>Where the tools are</h2>
+      <p>Open <span class="ui">Processing → Toolbox</span> and then <span class="ui">Janus</span>. The groups are the categories of Janus's <span class="ui">Tools</span> menu. Every tool that computes something is there, 67 in all: the change detectors, the classifiers, the raster calculator, data preparation, downloads from satellite catalogs, tables and polygons (<a href="#list">the list is below</a>). What needs a window of its own is only in Janus: the chart, the interpretation of samples, the accuracy of a map.</p>
+    </section>
+
+    <section id="inputs">
+      <h2><span class="n">04</span>Giving a tool its inputs</h2>
+      <p>A series is one of these:</p>
+      <ul>
+        <li><strong>Layers open in QGIS, or files</strong>: one file per date, or one file with a band per date.</li>
+        <li><strong>A folder</strong> with one raster per date.</li>
+      </ul>
+      <p>The dates come from the <strong>file names</strong>, or, for a file of several bands, from the band descriptions. They do not come from the layers' names, so renaming a layer changes nothing.</p>
+      <p>For files of several bands, a tool asks for a <span class="ui">Band</span>, or for an index or formula (NDVI, EVI, <code>b4</code>, <code>nir</code>...). Tools that read several bands, such as CCDC, find them by their names. A <span class="ui">Quality band</span> masks cloud and shadow; left empty, it is found by its name when the files have one.</p>
+      <p>Dates are chosen on a calendar.</p>
+      <p>Tools that need places you know (TWDTW, unmixing; SOM and k-means use them to name their clusters) take a <strong>layer of points or polygons</strong> and the field with the class. Memory layers, filters and selected features work.</p>
+      <p><span class="ui">Only this extent</span> computes only an area, in any CRS. Empty means the whole series.</p>
+      <figure class="fig">
+        <a href="assets/img/qgis/unmixing-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/unmixing-tool.webp"><img src="assets/img/qgis/unmixing-tool.jpg" alt="The Spectral unmixing (endmembers) window in QGIS: the folder of the series, the samples point layer as endmembers, class as the field, no endmember date, constraints FCLS, an extent, and a folder for the results." width="1000" height="720" loading="lazy"></picture></a>
+        <figcaption><b>Unmixing's inputs</b>: the folder of the series, a point layer with a class field, and an extent.</figcaption>
+      </figure>
+    </section>
+
+    <section id="cores">
+      <h2><span class="n">05</span>CPU cores</h2>
+      <p>Every tool's window has a field <span class="ui">CPU cores to use</span>: the most cores a run takes at the same time. It starts at three quarters of the computer's cores. <span class="ui">Plugins → Janus → Settings...</span> changes the default.</p>
+    </section>
+
+    <section id="results">
+      <h2><span class="n">06</span>The results</h2>
+      <p>The maps are loaded as layers, in one group named after the tool and the series, with Janus's colours. They are temporary files unless you choose a file for them, so save the ones you want to keep.</p>
+      <p>A tool with a fixed list of maps has a destination for each. The first three are made unless you say otherwise; set the others to <span class="ui">Save to temporary file</span> or to a file.</p>
+      <p>Tools with one map per metric, band or mode, or that write a file per date (temporal metrics, unmixing, co-registration and others), ask for one <span class="ui">Folder of the results</span> instead. A folder that already has files gets a new subfolder, so nothing is overwritten. <span class="ui">Open the results in QGIS</span> adds the maps as layers, at most 12.</p>
+      <p>Tables open as tables. The log of the window has the figures of the run, such as the accuracy of a classifier.</p>
+      <figure class="fig">
+        <a href="assets/img/qgis/unmixing-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/unmixing-map.webp"><img src="assets/img/qgis/unmixing-map.jpg" alt="QGIS with the Mean Forest fraction map from dark purple (0.025) to yellow (0.958): yellow blocks and strips of forest, green lines along the streams, dark fields; the Layers panel lists the fraction series, their means, the mean RMSE and the observations." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>Mean Forest fraction</b>: one of the maps of an unmixing, with the others off in the group.</figcaption>
+      </figure>
+    </section>
+
+    <section id="scripts">
+      <h2><span class="n">07</span>Batch, models and Python</h2>
+      <p>The tools are ordinary Processing algorithms:</p>
+      <ul>
+        <li><span class="ui">Run as Batch Process...</span> at the bottom of a tool's window runs it on many series.</li>
+        <li>In the <strong>model designer</strong> they are steps like any other.</li>
+        <li>In the Python console, <code>processing.run</code> calls them by their id, <code>janus:</code> and the tool's name.</li>
+      </ul>
+      <div class="code-wrap">
+        <div class="code-bar">Python</div>
+<pre class="code py"><code><span class="k">import</span> processing
+
+result = processing.run(<span class="s">"janus:landtrendr"</span>, {
+    <span class="s">"SERIES"</span>: [<span class="s">"C:/data/LT_Stack_NDVI_Rondonia.tif"</span>],
+    <span class="s">"MIN_MAGNITUDE"</span>: <span class="n">1000</span>,
+    <span class="s">"THREADS"</span>: <span class="n">4</span>,
+    <span class="s">"OUTPUT_YOD"</span>: <span class="s">"C:/data/year_of_detection.tif"</span>,
+    <span class="s">"OUTPUT_MAGNITUDE"</span>: <span class="s">"TEMPORARY_OUTPUT"</span>,
+})
+print(result[<span class="s">"OUTPUT_YOD"</span>])</code></pre>
+      </div>
+      <p>The names are those of the form: <code>SERIES</code> or <code>SERIES_FOLDER</code>, <code>EXTENT</code>, <code>THREADS</code>, the tool's parameters in capitals and, for the maps, <code>OUTPUT_</code> and the map's id. A map that is not given is not made.</p>
+      <p>The settings of a run are in the log of the tool's window, where Janus also says how many cores it used.</p>
+    </section>
+
+    <section id="list">
+      <h2><span class="n">08</span>The tools</h2>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>Group</th><th>Tools</th></tr></thead>
+          <tbody>
+            <tr><td>Change detection</td><td>Agreement of change maps, BEAST (Bayesian changepoints), BFAST, BFAST Lite, BFAST Monitor, CCDC, CCDC synthetic image, Change vector analysis (CVA), Change, aftereffect, trend (FORCE CAT), CODED (degradation), EWMACD (monitoring), iMAD (iteratively reweighted MAD), LandTrendr, Omnibus change test (Sentinel-1), Recovery (LandTrendr), S-CCD (stochastic CCDC), Tune a change tool.</td></tr>
+            <tr><td>Classification &amp; pattern recognition</td><td>Classify with a model, k-means clustering, Post-processing (classes), SOM clustering, Train a classifier, TWDTW classification.</td></tr>
+            <tr><td>Data preparation</td><td>Build series from files, Build virtual raster, Clear-sky observations (FORCE CSO), Co-register dates (AROSICS), Harmonize sensors, ImproPhe (FORCE), Interpolate (regular grid), Level 1C to surface reflectance (FORCE), NBAR (c-factor), Radiometric normalization (iMAD invariant pixels), Regularize series, Reproject, resample, clip, Save series as, Speckle filter, Spectral adjustment to Sentinel-2A (FORCE), Standardize (FORCE), Tmask (cloud screening), Topographic correction (C, SCS+C).</td></tr>
+            <tr><td>Download data</td><td>Download rainfall (CHIRPS), Satellite series from a catalog, Search a catalog for scenes.</td></tr>
+            <tr><td>Raster calculator</td><td>Raster calculator.</td></tr>
+            <tr><td>Spatial pattern analysis</td><td>Emerging hot spots, SNIC segmentation, Texture (GLCM).</td></tr>
+            <tr><td>Spectral analysis</td><td>Minimum Noise Fraction (MNF), NDFI (spectral unmixing), Spectral unmixing (endmembers), Spectral unmixing (spectrum), Tasseled Cap (FORCE).</td></tr>
+            <tr><td>Temporal dynamics</td><td>AR(1) trend (remotePARTS), EOF / principal components, Fold by period (FORCE), Lagged correlation, Linear trend of a fold (FORCE), Mann-Kendall trend, Phenology, Polar phenology (FORCE), Temporal metrics (FORCE STM).</td></tr>
+            <tr><td>Vector &amp; tables</td><td>Areas of each value, Polygonize, Rasterize, Series at points and polygons, Zonal statistics.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="next">
+      <h2><span class="n">09</span>What next</h2>
+      <ul>
+        <li><strong>Follow a guide</strong>: <a href="landtrendr.html?tab=qgis">LandTrendr</a>, <a href="ccdc.html?tab=qgis">CCDC</a>, <a href="unmixing.html">Spectral unmixing</a> and others show their tool in QGIS with pictures.</li>
+        <li><strong>Choose a method</strong>: the <a href="methods.html">Methods</a> page, by your data and your question.</li>
+        <li><strong>Look at a pixel</strong>: the chart, the pins and the fits while you change a parameter are in Janus itself, not in QGIS.</li>
+      </ul>
+    </section>
+
+  </article>
+</div>
+
+</main>
+
+<!-- build:footer -->
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <img class="coin" src="assets/img/janus-icone.svg?v=4" alt="" width="96" height="96">
+    <div>
+      <p class="foot-name"><img src="assets/img/janus-nome.svg?v=4" alt="Janus" width="60" height="30"></p>
+      <p>Built in Rust with egui, wgpu and GDAL. Direct3D 12 on Windows, Vulkan on Linux, Metal on macOS.</p>
+    </div>
+    <ul>
+      <li><a href="./methods.html">Methods</a></li>
+      <li><a href="./guides.html">Guides</a></li>
+      <li><a href="./docs.html">Docs</a></li>
+      <li><a href="./news.html">News</a></li>
+      <li><a href="./#cite">Cite</a></li>
+      <li><a href="https://github.com/sacridini/janus/blob/main/LICENSE">License</a></li>
+      <li><a href="https://github.com/sacridini/janus">Source</a></li>
+      <li><a href="https://github.com/sacridini/janus/releases">Releases</a></li>
+      <li><a href="https://github.com/sacridini/janus/issues">Issues</a></li>
+      <li><a href="https://github.com/sacridini/zeit-cdts">Zeit</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="assets/search.js" defer></script>
+<!-- /build:footer -->
+
+<script src="assets/main.js" defer></script>
+</body>
+</html>

@@ -75,6 +75,21 @@ upload). In each `site/*.html`, the text between `<!-- build:NAME -->` and
   `?tab=python` opens the Python tab. The steps and the code are not counted in a
   guide's `minutes` or in the search index.
 
+- `qgis` and the third tab "In QGIS" (`?tab=qgis`): how to run the guide's tool in QGIS's Processing toolbox, from
+  `data/qgis.json`, one entry per guide: `tool`, `category`, `steps` (HTML), `figures` (two: the tool's window and the
+  map; `src`, `alt`, `caption`) and an optional `note` (HTML). A guide with tabs gets the third tab when its key is in
+  the file; a guide without tabs has `<!-- build:qgis -->` where it runs the tool on the image, a box with the same
+  content, and a missing entry is then an error. Like the Python tabs, these blocks are not counted in `minutes`,
+  `figures` or the search index. The steps match the cases of `tools/qgis_cases.json` (files, parameters, extent, the
+  layer shown), and the pictures in `assets/img/qgis/` (`<key>-tool.jpg`, 1000 x 720; `<key>-map.jpg`, 1500 x 900)
+  are taken from QGIS itself with Janus's plugin, off screen:
+
+      python tools/qgis_shots.py [cases] --threads 8 --site
+
+  (every case without names; `--site` writes the JPEGs, it needs Pillow and the guides' data on the machine; then run
+  `make_webp.py` and `build_site.py`). `qgis.html`, the page about the plugin, is written by hand and uses these
+  pictures.
+
 - `data/search.json`, also written by `build_site.py` (and checked by `--check`):
   the index of the search dialog. One entry per method (`methods.html#<id>`,
   every card of the catalog has `id="<method id>"`), per guide, per h2 and h3 of
@@ -244,7 +259,7 @@ at once and keeps its state in the hash (`#px=168,168&year=2024&mode=ndvi`).
 `validation.html`, `landtrendr.html`, `ccdc.html`, `coded.html`, `bfast.html`,
 `phenology.html`, `snic.html`, `deep-learning.html`, `presto.html`,
 `trend-test.html`, `calculator.html`, `stac.html`, `series.html`,
-`maps-to-numbers.html`, `workspace.html` and `visualize.html` walk
+`maps-to-numbers.html`, `workspace.html`, `visualize.html` and `qgis.html` walk
 through a tool each, with screenshots in
 `assets/img/<guide>/` (and a card each in the Guides section of `index.html`).
 The screenshots come from the program itself: `janus --shots TOUR IN OUT`

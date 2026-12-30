@@ -215,6 +215,31 @@
       </figure>
       <h3>Large layers</h3>
       <p>The graphics card draws the vector layers, as a GIS does: each layer is uploaded once as levels of detail (each ring simplified with Douglas–Peucker, a ring smaller than a level's tolerance a dot), and a frame draws the coarsest level within half a pixel of the outlines, only where the map is. A state's rural properties are drawn whole at any zoom: a synthetic one of 1.2 million polygons and 34 million vertices (<code>tools/bench_vector_draw.py</code>) is read in 1.6 s, placed in 0.4 s, built for the GPU in 1.0&ndash;1.3 s (730 MB of GPU memory) and drawn whole about 3&ndash;4 s after it was opened; a frame then takes 4&ndash;9 ms with the whole layer in view, 1 ms 8 times closer, 0.4 ms zoomed in, and 97% of its outlines as GDAL rasterizes them are lit zoomed out (the CPU drew 56%, of a file cut at 20 million vertices). The feature under the cursor is found through a grid of the features&rsquo; boxes: 38 &micro;s among the 1.2 million polygons, where it took 0.7 ms.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the class map to the QGIS map.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Vector &amp; tables → Polygonize</span>.</li>
+              <li>In <span class="ui">Raster</span>, choose the map. <span class="ui">Smallest patch (ha)</span> 100 merges the smaller patches with their neighbours.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Polygons</span> is added, coloured by class, with the area and the perimeter of each polygon.</li>
+            </ol>
+            <p class="pytabs-note">The other steps are beside it: <span class="ui">Areas of each value</span>, <span class="ui">Rasterize</span>, <span class="ui">Zonal statistics</span> and <span class="ui">Series at points and polygons</span>, which give tables you can open in QGIS, and <span class="ui">Reproject, resample, clip</span> in <span class="ui">Data preparation</span>.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/maps-to-numbers-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/maps-to-numbers-tool.webp"><img src="assets/img/qgis/maps-to-numbers-tool.jpg" alt="The Polygonize window in QGIS: the mapbiomas raster, band 1, a smallest patch of 100 hectares, 15 CPU cores." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/maps-to-numbers-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/maps-to-numbers-map.webp"><img src="assets/img/qgis/maps-to-numbers-map.jpg" alt="QGIS with the polygons over the area, coloured by class 1 to 5: light green over most of it, dark green patches, blue rivers and a few pink polygons." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>The polygons</b>, a colour for each class.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="rasterize">

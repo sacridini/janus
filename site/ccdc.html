@@ -167,9 +167,10 @@
       </figure>
 <!-- build:python-tabs -->
 <div class="pytabs" data-tabs>
-  <div class="term-tabs pytabs-bar" role="tablist" aria-label="ccdc: in Janus or in Python" hidden>
+  <div class="term-tabs pytabs-bar" role="tablist" aria-label="ccdc: in Janus, in Python or in QGIS" hidden>
     <button type="button" role="tab" id="pt-ccdc-janus" aria-controls="pp-ccdc-janus" aria-selected="true" data-tab="janus">In Janus</button>
     <button type="button" role="tab" id="pt-ccdc-python" aria-controls="pp-ccdc-python" aria-selected="false" data-tab="python" tabindex="-1">In Python</button>
+    <button type="button" role="tab" id="pt-ccdc-qgis" aria-controls="pp-ccdc-qgis" aria-selected="false" data-tab="qgis" tabindex="-1">In QGIS</button>
   </div>
   <div class="pytabs-body">
     <div role="tabpanel" id="pp-ccdc-janus" aria-labelledby="pt-ccdc-janus" class="pytabs-panel">
@@ -200,6 +201,25 @@ result = zeit.ccdc(bands_cube, qa=zeit.qa_to_fmask(qa, <span class="s">"landsat_
 print(result)
 </code></pre><div class="pycode-btns"><button class="copy" type="button" data-copy="" data-src="assets/python/ccdc.py" aria-label="Copy the whole Python script">Copy</button><a class="copy" href="assets/python/ccdc.py" download="ccdc.py">Download .py</a></div></div>
       <p class="pytabs-note">The code Janus&rsquo;s Copy Python button gives for this pixel and these parameters; it runs with Zeit: the header of the script says which Zeit it needs (<code>pip install zeit-cdts</code>, version 3.2 or later; 3.2.1 for CCDC, CODED and S-CCD). Copy and Download give the same script, with the file&rsquo;s name as it is here (put the script beside your data).</p>
+    </div>
+    <div role="tabpanel" id="pp-ccdc-qgis" aria-labelledby="pt-ccdc-qgis" class="pytabs-panel">
+      <p class="pytabs-h">In QGIS</p>
+      <ol>
+        <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → CCDC</span>. No layer has to be open.</li>
+        <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the 125 Landsat dates. The dates come from the file names, and the quality band is found by its name.</li>
+        <li>Set <span class="ui">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.</li>
+        <li>Among the outputs, set <span class="ui">First break date</span> to <span class="ui">Save to temporary file</span>: it is not one of the maps made by default.</li>
+        <li><span class="ui">Run</span>, then turn on <span class="ui">First break date</span>. At the guide's pin (<code>-63.1191, -10.1301</code>) it is 2022.48, 25 June 2022, as in Janus.</li>
+      </ol>
+      <figure class="fig">
+        <a href="assets/img/qgis/ccdc-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/ccdc-tool.webp"><img src="assets/img/qgis/ccdc-tool.jpg" alt="The CCDC window in QGIS: the folder of the series, quality band not set, reflectance units automatic, consecutive anomalies 6, change probability 0.99, outlier probability 0.999999, an extent in EPSG:4326, CPU cores and the first outputs." width="1000" height="720" loading="lazy"></picture></a>
+        <figcaption><b>The tool's window</b>, with the folder of the dates and the extent.</figcaption>
+      </figure>
+      <figure class="fig">
+        <a href="assets/img/qgis/ccdc-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/ccdc-map.webp"><img src="assets/img/qgis/ccdc-map.jpg" alt="QGIS with the First break date map of the extent: patches from dark purple (2021.58) through blue and green to yellow (2026.64), white where there is no break; the Layers panel also lists Breaks, Largest break date and Largest break magnitude." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>First break date</b>, 2021.58 to 2026.64. White pixels have no break.</figcaption>
+      </figure>
+      <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
     </div>
   </div>
 </div>

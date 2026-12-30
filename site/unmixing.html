@@ -170,6 +170,33 @@
         <figcaption><b>Mean RMSE</b>, 0.007 to 0.042: low on the forest and the water, high on the pastures the three endmembers describe worst.</figcaption>
       </figure>
       <p>The fraction series are series like any other: open <a href="landtrendr.html">LandTrendr</a> or <a href="bfast.html">BFAST</a> on the forest fraction to date the clearings, or the soil fraction to find when fields were bare. They are large (a few hundred MB each here): run on the <span class="ui">Visible area</span> or an <span class="ui">ROI</span> while choosing the endmembers.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add a point or polygon layer of places you know to the map, with a field that names each one's class. The pictures use a layer <code>samples</code> with a field <code>class</code>: water, urban, pasture, forest and agriculture.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Spectral analysis → Spectral unmixing (endmembers)</span>.</li>
+              <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the Landsat dates.</li>
+              <li>In <span class="ui">Endmembers: points or polygons with a class field</span>, choose the layer, and <code>class</code> in <span class="ui">Field with the class</span>. <span class="ui">Constraints</span> stays at <span class="ui">Non-negative, summing to one (FCLS)</span>.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.</li>
+              <li><span class="ui">Run</span>. The folder gets a series of each fraction, their means, the mean RMSE and the observations unmixed. Turn on <span class="ui">Mean Forest fraction</span>.</li>
+            </ol>
+            <p class="pytabs-note">Where this guide takes each endmember from a pin, QGIS takes one spectrum per class from the layer. Without a <span class="ui">Date of the endmembers (not set: the median of the dates)</span> it is the median of all the dates; set it to 23 August 2026 to take them on the date of this guide.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/unmixing-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/unmixing-tool.webp"><img src="assets/img/qgis/unmixing-tool.jpg" alt="The Spectral unmixing (endmembers) window in QGIS: the folder of the series, the samples point layer as endmembers, class as the field, no endmember date, constraints FCLS, an extent, and a folder for the results." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>: the endmembers come from a layer of places.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/unmixing-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/unmixing-map.webp"><img src="assets/img/qgis/unmixing-map.jpg" alt="QGIS with the Mean Forest fraction map from dark purple (0.025) to yellow (0.958): yellow blocks and strips of forest, green lines along the streams, dark fields; the Layers panel lists the fraction series, their means, the mean RMSE and the observations." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Mean Forest fraction</b> over the dates.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="constraints">

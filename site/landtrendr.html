@@ -145,9 +145,10 @@
       <p>The table reads: 6 vertices and 5 segments, of which 1 is a loss; the event a map would show is the greatest loss, <strong>4465.4</strong> from 2002 to 2009, from 8251.5 to 3786.1. The other segments are the noise around the pasture and its slow gain, smaller than the loss.</p>
 <!-- build:python-tabs -->
 <div class="pytabs" data-tabs>
-  <div class="term-tabs pytabs-bar" role="tablist" aria-label="landtrendr: in Janus or in Python" hidden>
+  <div class="term-tabs pytabs-bar" role="tablist" aria-label="landtrendr: in Janus, in Python or in QGIS" hidden>
     <button type="button" role="tab" id="pt-landtrendr-janus" aria-controls="pp-landtrendr-janus" aria-selected="true" data-tab="janus">In Janus</button>
     <button type="button" role="tab" id="pt-landtrendr-python" aria-controls="pp-landtrendr-python" aria-selected="false" data-tab="python" tabindex="-1">In Python</button>
+    <button type="button" role="tab" id="pt-landtrendr-qgis" aria-controls="pp-landtrendr-qgis" aria-selected="false" data-tab="qgis" tabindex="-1">In QGIS</button>
   </div>
   <div class="pytabs-body">
     <div role="tabpanel" id="pp-landtrendr-janus" aria-labelledby="pt-landtrendr-janus" class="pytabs-panel">
@@ -175,6 +176,26 @@ print(fit)
 print(events)
 </code></pre><div class="pycode-btns"><button class="copy" type="button" data-copy="" data-src="assets/python/landtrendr.py" aria-label="Copy the whole Python script">Copy</button><a class="copy" href="assets/python/landtrendr.py" download="landtrendr.py">Download .py</a></div></div>
       <p class="pytabs-note">The code Janus&rsquo;s Copy Python button gives for this pixel and these parameters; it runs with Zeit: the header of the script says which Zeit it needs (<code>pip install zeit-cdts</code>, version 3.2 or later; 3.2.1 for CCDC, CODED and S-CCD). Copy and Download give the same script, with the file&rsquo;s name as it is here (put the script beside your data).</p>
+    </div>
+    <div role="tabpanel" id="pp-landtrendr-qgis" aria-labelledby="pt-landtrendr-qgis" class="pytabs-panel">
+      <p class="pytabs-h">In QGIS</p>
+      <ol>
+        <li>Add the annual stack to the map (<span class="ui">Layer → Add Layer → Add Raster Layer</span>): <code>LT_Stack_NDVI_Rondonia.tif</code>, a band per year. The years come from the band names.</li>
+        <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → LandTrendr</span>.</li>
+        <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack. Leave <span class="ui">Event</span> at <span class="ui">Loss (index drop)</span>, <span class="ui">Max segments</span> at 6 and the other fields as they are.</li>
+        <li>Open <span class="ui">Advanced Parameters</span> and set <span class="ui">Min magnitude</span> to 1000, which is 0.1 NDVI.</li>
+        <li><span class="ui">Run</span>. A group of layers is added: <span class="ui">Year of detection</span>, <span class="ui">Magnitude</span> and <span class="ui">Duration</span>. Turn on <span class="ui">Year of detection</span>.</li>
+      </ol>
+      <p class="pytabs-note">The picture keeps every loss of at least 0.1 NDVI. For the maps of this guide, set <span class="ui">Min magnitude</span> to 2500 and <span class="ui">Pre-event value threshold</span> to 7500. The whole stack, 1686 × 1671 pixels and 40 years, took 8 s.</p>
+      <figure class="fig">
+        <a href="assets/img/qgis/landtrendr-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/landtrendr-tool.webp"><img src="assets/img/qgis/landtrendr-tool.jpg" alt="The LandTrendr window in QGIS: one input selected as the time series, band 1, event Loss (index drop), max segments 6, p-value threshold 0.05, recovery threshold 0.25, CPU cores, Advanced Parameters closed, and the tool&#x27;s help on the right." width="1000" height="720" loading="lazy"></picture></a>
+        <figcaption><b>The tool's window.</b> The stack is the one input; the minimum magnitude is under Advanced Parameters.</figcaption>
+      </figure>
+      <figure class="fig">
+        <a href="assets/img/qgis/landtrendr-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/landtrendr-map.webp"><img src="assets/img/qgis/landtrendr-map.jpg" alt="QGIS with the Year of detection map over the circle of Rondônia, coloured from dark purple (1985) through teal to yellow (2023), white where no loss was found; the Layers panel lists Year of detection, Magnitude and Duration, and the Processing Toolbox shows Janus&#x27;s change detection tools." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>Year of detection</b>, 1985 (dark purple) to 2023 (yellow). White pixels have no loss of at least 0.1 NDVI.</figcaption>
+      </figure>
+      <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
     </div>
   </div>
 </div>

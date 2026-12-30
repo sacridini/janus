@@ -219,6 +219,32 @@
         <figcaption><b>EOF 1 at a pixel,</b> over that pixel's anomalies.</figcaption>
       </figure>
       <p>The two tools meet here. The PC of a mode is a series, and a series can be the driver of the lagged correlation: save the PCs (<span class="ui">Save PCs</span> writes <code>pcs.csv</code>: <code>date</code>, <code>year</code>, <code>filled</code>, then <code>pc1</code>, <code>pc2</code>...), and run Lagged correlation with it as the driver (<em>A CSV file</em>, the file as it is: the first column is the date, and <em>Driver column</em> names the PC wanted, <code>pc2</code> say; left empty it is <code>pc1</code>, the first column that is not <code>year</code> or <code>filled</code>): the map says where the mode's pattern holds, and at what lag it follows the rain.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the EVI stack to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Temporal dynamics → EOF / principal components</span>.</li>
+              <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack.</li>
+              <li>Leave <span class="ui">Modes computed</span> at 10, <span class="ui">Maps written</span> at 4 and <span class="ui">Anomalies</span> at <span class="ui">The monthly climatology</span>.</li>
+              <li>Keep <span class="ui">Open the results in QGIS</span> ticked and <span class="ui">Run</span>. <span class="ui">EOF 1</span> to <span class="ui">EOF 4</span> are added, each name with its share of the variance.</li>
+            </ol>
+            <p class="pytabs-note"><span class="ui">Lagged correlation</span> is in the same group of the toolbox.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/eof-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/eof-tool.webp"><img src="assets/img/qgis/eof-tool.jpg" alt="The EOF window in QGIS: one input, 10 modes computed, 4 maps written, monthly climatology anomalies, 2 harmonics, no extent, Open the results in QGIS ticked." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>, at its defaults.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/eof-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/eof-map.webp"><img src="assets/img/qgis/eof-map.jpg" alt="QGIS with the EOF 1 map, 17.7% of the variance, in a red to blue scale from 0.0123 to 0.0568: red over towns and river valleys, blue over much of the north." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>EOF 1</b>, 17.7% of the variance. All the values in the legend are positive: red is a small amplitude, blue a large one.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="north">

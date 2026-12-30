@@ -146,9 +146,10 @@
       </div>
 <!-- build:python-tabs -->
 <div class="pytabs" data-tabs>
-  <div class="term-tabs pytabs-bar" role="tablist" aria-label="sccd: in Janus or in Python" hidden>
+  <div class="term-tabs pytabs-bar" role="tablist" aria-label="sccd: in Janus, in Python or in QGIS" hidden>
     <button type="button" role="tab" id="pt-sccd-janus" aria-controls="pp-sccd-janus" aria-selected="true" data-tab="janus">In Janus</button>
     <button type="button" role="tab" id="pt-sccd-python" aria-controls="pp-sccd-python" aria-selected="false" data-tab="python" tabindex="-1">In Python</button>
+    <button type="button" role="tab" id="pt-sccd-qgis" aria-controls="pp-sccd-qgis" aria-selected="false" data-tab="qgis" tabindex="-1">In QGIS</button>
   </div>
   <div class="pytabs-body">
     <div role="tabpanel" id="pp-sccd-janus" aria-labelledby="pt-sccd-janus" class="pytabs-panel">
@@ -179,6 +180,26 @@ result = zeit.sccd(bands_cube, qa=zeit.qa_to_fmask(qa, <span class="s">"landsat_
 print(result)
 </code></pre><div class="pycode-btns"><button class="copy" type="button" data-copy="" data-src="assets/python/sccd.py" aria-label="Copy the whole Python script">Copy</button><a class="copy" href="assets/python/sccd.py" download="sccd.py">Download .py</a></div></div>
       <p class="pytabs-note">The code Janus&rsquo;s Copy Python button gives for this pixel and these parameters; it runs with Zeit: the header of the script says which Zeit it needs (<code>pip install zeit-cdts</code>, version 3.2 or later; 3.2.1 for CCDC, CODED and S-CCD). Copy and Download give the same script, with the file&rsquo;s name as it is here (put the script beside your data).</p>
+    </div>
+    <div role="tabpanel" id="pp-sccd-qgis" aria-labelledby="pt-sccd-qgis" class="pytabs-panel">
+      <p class="pytabs-h">In QGIS</p>
+      <ol>
+        <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → S-CCD (stochastic CCDC)</span>. No layer has to be open.</li>
+        <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the 125 Landsat dates.</li>
+        <li>Set <span class="ui">Only this extent</span> to <code>-63.365, -63.285, -10.219, -10.149 [EPSG:4326]</code>. The parameters are the defaults.</li>
+        <li><span class="ui">Run</span>. <span class="ui">Breaks</span>, <span class="ui">First break date</span> and <span class="ui">Last break date</span> are added.</li>
+        <li>Turn on <span class="ui">First break date</span>.</li>
+      </ol>
+      <p class="pytabs-note">For the change in progress of this guide, also set <span class="ui">Monitoring state (last date)</span> and <span class="ui">Latest anomalies (change in progress)</span> to <span class="ui">Save to temporary file</span>.</p>
+      <figure class="fig">
+        <a href="assets/img/qgis/sccd-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/sccd-tool.webp"><img src="assets/img/qgis/sccd-tool.jpg" alt="The S-CCD window in QGIS: the folder of the series, quality band not set, reflectance units automatic, consecutive anomalies 6, change probability 0.99, outlier probability 0.99999, an extent, CPU cores and the first outputs." width="1000" height="720" loading="lazy"></picture></a>
+        <figcaption><b>The tool's window</b>, with the folder of the dates and the extent.</figcaption>
+      </figure>
+      <figure class="fig">
+        <a href="assets/img/qgis/sccd-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/sccd-map.webp"><img src="assets/img/qgis/sccd-map.jpg" alt="QGIS with the First break date map: patches from dark purple (2022.39) through blue and green to yellow (2026.49), white where there is no break." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>First break date</b>, 2022.39 to 2026.49. White pixels have no confirmed break.</figcaption>
+      </figure>
+      <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
     </div>
   </div>
 </div>

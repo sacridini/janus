@@ -152,6 +152,32 @@
         <figcaption><b>Output,</b> after the run.</figcaption>
       </figure>
       <p>What arrives in the Layers panel: the maps (the temporal metrics, the trend and CAT) as result layers named by their step, such as <em>Temporal metrics (FORCE STM): Median</em>; and the series (the interpolated one, the yearly fold and the four phenology metrics, a band per year) as layers named after their files, such as <em>fold_f_mean</em> or <em>polar_metrics_p_DSS</em>. The series you started from stays the active layer.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the EVI stack to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Temporal dynamics → Temporal metrics (FORCE STM)</span>.</li>
+              <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack.</li>
+              <li>In <span class="ui">Metrics</span>, tick <span class="ui">Minimum</span>, <span class="ui">Median</span>, <span class="ui">Maximum</span> and <span class="ui">Standard deviation</span>.</li>
+              <li>Keep <span class="ui">Open the results in QGIS</span> ticked and <span class="ui">Run</span>. One map per metric is written in the <span class="ui">Folder of the results</span> and added to the project.</li>
+            </ol>
+            <p class="pytabs-note">This is one step of the chain, on the series as it is, without the interpolation. In QGIS each step is a tool of its own: <span class="ui">Interpolate (regular grid)</span>, <span class="ui">Fold by period (FORCE)</span>, <span class="ui">Linear trend of a fold (FORCE)</span>, <span class="ui">Change, aftereffect, trend (FORCE CAT)</span> and <span class="ui">Polar phenology (FORCE)</span>.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/tsa-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tsa-tool.webp"><img src="assets/img/qgis/tsa-tool.jpg" alt="The Temporal metrics window in QGIS: one input, the metrics Minimum, Median, Maximum and Standard deviation chosen, Open the results in QGIS ticked and a temporary folder for the results." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>: a list of metrics and one folder for the maps.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/tsa-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/tsa-map.webp"><img src="assets/img/qgis/tsa-map.jpg" alt="QGIS with the Standard deviation map of the EVI over western France, from dark purple (0.066) to yellow (0.189), with large dark patches in the south-west and small dark spots elsewhere." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Standard deviation</b> of the EVI over the 25 years.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="results">

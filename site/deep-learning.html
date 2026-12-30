@@ -183,6 +183,34 @@
         </figure>
       </div>
       <p>The uncertainty points at what the samples did not cover: roads, the edges between forest and pasture, fields cleared during the series. That is where to add samples, or to look first when validating.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the samples to the map: points or polygons with a field that names their class.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Classification &amp; pattern recognition → Train a classifier</span>.</li>
+              <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the Landsat dates, and type NDVI in <span class="ui">Index or formula instead of a band (NDVI, EVI...)</span>. Choose the samples and their field <code>class</code>.</li>
+              <li>In <span class="ui">Method</span>, choose <span class="ui">TempCNN</span>. Under <span class="ui">Advanced Parameters</span>, set <span class="ui">Epochs at most</span> to 30 and <span class="ui">Dates a sample needs a value on (%)</span> to 10, for the reason given above. Choose a file for the model. <span class="ui">Run</span>: the log gives the accuracy on the samples held out.</li>
+              <li>Open <span class="ui">Classify with a model</span>, in the same group. Choose the model, and the same folder and index.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Class</span>, <span class="ui">Probability</span> and <span class="ui">Uncertainty</span> are added.</li>
+            </ol>
+            <p class="pytabs-note">This example uses the NDVI alone, so its map differs from the one above. Set <span class="ui">Area of applicability</span> to a file to have that map too. A random forest, L-TAE, Presto and U-TAE are in the same list of methods.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/deep-learning-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/deep-learning-tool.webp"><img src="assets/img/qgis/deep-learning-tool.jpg" alt="The Classify with a model window in QGIS: a model file, the folder of the series, NDVI as the index, an extent, and a destination for each map." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>Classify with a model</b>: the model, and a series like the one it was trained on.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/deep-learning-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/deep-learning-map.webp"><img src="assets/img/qgis/deep-learning-map.jpg" alt="QGIS with the Class map: light green pasture over most of it, dark green forest, pink agriculture in large rectangles, light blue rivers and small dark blue urban spots." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Class</b>, from a TempCNN trained in QGIS on the 1250 samples.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="ltae">

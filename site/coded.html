@@ -142,9 +142,10 @@
       </div>
 <!-- build:python-tabs -->
 <div class="pytabs" data-tabs>
-  <div class="term-tabs pytabs-bar" role="tablist" aria-label="coded: in Janus or in Python" hidden>
+  <div class="term-tabs pytabs-bar" role="tablist" aria-label="coded: in Janus, in Python or in QGIS" hidden>
     <button type="button" role="tab" id="pt-coded-janus" aria-controls="pp-coded-janus" aria-selected="true" data-tab="janus">In Janus</button>
     <button type="button" role="tab" id="pt-coded-python" aria-controls="pp-coded-python" aria-selected="false" data-tab="python" tabindex="-1">In Python</button>
+    <button type="button" role="tab" id="pt-coded-qgis" aria-controls="pp-coded-qgis" aria-selected="false" data-tab="qgis" tabindex="-1">In QGIS</button>
   </div>
   <div class="pytabs-body">
     <div role="tabpanel" id="pp-coded-janus" aria-labelledby="pt-coded-janus" class="pytabs-panel">
@@ -176,6 +177,25 @@ result = zeit.coded(bands_cube, start=<span class="n">2022.0</span>, train_years
 print(result)
 </code></pre><div class="pycode-btns"><button class="copy" type="button" data-copy="" data-src="assets/python/coded.py" aria-label="Copy the whole Python script">Copy</button><a class="copy" href="assets/python/coded.py" download="coded.py">Download .py</a></div></div>
       <p class="pytabs-note">The code Janus&rsquo;s Copy Python button gives for this pixel and these parameters; it runs with Zeit: the header of the script says which Zeit it needs (<code>pip install zeit-cdts</code>, version 3.2 or later; 3.2.1 for CCDC, CODED and S-CCD). Copy and Download give the same script, with the file&rsquo;s name as it is here (put the script beside your data).</p>
+    </div>
+    <div role="tabpanel" id="pp-coded-qgis" aria-labelledby="pt-coded-qgis" class="pytabs-panel">
+      <p class="pytabs-h">In QGIS</p>
+      <ol>
+        <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → CODED (degradation)</span>. No layer has to be open.</li>
+        <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the 125 Landsat dates.</li>
+        <li>Set <span class="ui">Monitoring start (year)</span> to 2022 and <span class="ui">Training period (years)</span> to 2.</li>
+        <li>Set <span class="ui">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.</li>
+        <li><span class="ui">Run</span>. <span class="ui">Strata</span>, <span class="ui">First change date</span> and <span class="ui">NDFI change at the first change</span> are added. At the guide's pin (<code>-63.1191, -10.1301</code>) the change is in May 2022, with an NDFI change of −1.19, as in Janus.</li>
+      </ol>
+      <figure class="fig">
+        <a href="assets/img/qgis/coded-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/coded-tool.webp"><img src="assets/img/qgis/coded-tool.jpg" alt="The CODED window in QGIS: the folder of the series, monitoring start 2022, training period 2 years, 3 consecutive observations, an extent, CPU cores and the first outputs." width="1000" height="720" loading="lazy"></picture></a>
+        <figcaption><b>The tool's window</b> with the two parameters changed.</figcaption>
+      </figure>
+      <figure class="fig">
+        <a href="assets/img/qgis/coded-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/coded-map.webp"><img src="assets/img/qgis/coded-map.jpg" alt="QGIS with the Strata map: forest in green, non-forest in tan, degradation in orange, deforestation in red and very little disturbance in purple; large red and tan rectangles are fields, orange is scattered around them." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>Strata</b>: forest, non-forest, degradation, deforestation and disturbance, with Janus's colours.</figcaption>
+      </figure>
+      <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
     </div>
   </div>
 </div>

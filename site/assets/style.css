@@ -749,6 +749,7 @@ a.copy:hover { color: var(--pale); }
 .pytabs .code.long { max-height: 30rem; }
 .pytabs .code { overflow: auto; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 3px; font-size: .78rem; line-height: 1.6; tab-size: 4; white-space: pre; }
 .pytabs-note { margin: 12px 0 0; font-size: .88rem; color: var(--mute); }
+.pytabs-panel .fig { margin: 18px 0 0; }
 .pytabs-note code { font-size: .85rem; color: var(--text); white-space: nowrap; }
 .code .k { color: var(--blue-hi); }
 .code .s { color: #98CF9B; }

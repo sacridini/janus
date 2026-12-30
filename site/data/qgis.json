@@ -1,0 +1,530 @@
+{
+ "landtrendr": {
+  "tool": "LandTrendr",
+  "category": "Change detection",
+  "steps": [
+   "Add the annual stack to the map (<span class=\"ui\">Layer → Add Layer → Add Raster Layer</span>): <code>LT_Stack_NDVI_Rondonia.tif</code>, a band per year. The years come from the band names.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → LandTrendr</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack. Leave <span class=\"ui\">Event</span> at <span class=\"ui\">Loss (index drop)</span>, <span class=\"ui\">Max segments</span> at 6 and the other fields as they are.",
+   "Open <span class=\"ui\">Advanced Parameters</span> and set <span class=\"ui\">Min magnitude</span> to 1000, which is 0.1 NDVI.",
+   "<span class=\"ui\">Run</span>. A group of layers is added: <span class=\"ui\">Year of detection</span>, <span class=\"ui\">Magnitude</span> and <span class=\"ui\">Duration</span>. Turn on <span class=\"ui\">Year of detection</span>."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/landtrendr-tool.jpg",
+    "alt": "The LandTrendr window in QGIS: one input selected as the time series, band 1, event Loss (index drop), max segments 6, p-value threshold 0.05, recovery threshold 0.25, CPU cores, Advanced Parameters closed, and the tool's help on the right.",
+    "caption": "<b>The tool's window.</b> The stack is the one input; the minimum magnitude is under Advanced Parameters."
+   },
+   {
+    "src": "assets/img/qgis/landtrendr-map.jpg",
+    "alt": "QGIS with the Year of detection map over the circle of Rondônia, coloured from dark purple (1985) through teal to yellow (2023), white where no loss was found; the Layers panel lists Year of detection, Magnitude and Duration, and the Processing Toolbox shows Janus's change detection tools.",
+    "caption": "<b>Year of detection</b>, 1985 (dark purple) to 2023 (yellow). White pixels have no loss of at least 0.1 NDVI."
+   }
+  ],
+  "note": "The picture keeps every loss of at least 0.1 NDVI. For the maps of this guide, set <span class=\"ui\">Min magnitude</span> to 2500 and <span class=\"ui\">Pre-event value threshold</span> to 7500. The whole stack, 1686 × 1671 pixels and 40 years, took 8 s."
+ },
+ "beast": {
+  "tool": "BEAST (Bayesian changepoints)",
+  "category": "Change detection",
+  "steps": [
+   "Add the annual stack of the LandTrendr guide, <code>LT_Stack_NDVI_Rondonia.tif</code>, to the map.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → BEAST (Bayesian changepoints)</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack. The other fields stay at their defaults.",
+   "BEAST is slow, so set <span class=\"ui\">Only this extent</span>: <code>-63.355, -63.333, -10.231, -10.211 [EPSG:4326]</code>, about 2 km on a side.",
+   "<span class=\"ui\">Run</span>. Turn on <span class=\"ui\">Most probable trend changepoint</span>, and read it with <span class=\"ui\">Its probability</span>."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/beast-tool.jpg",
+    "alt": "The BEAST window in QGIS: one input, band 1, season automatic, grid step 0, max trend and season changepoints 10, Only this extent filled in with a small window in EPSG:4326, and the tool's help on the right.",
+    "caption": "<b>The tool's window</b>, with the extent filled in."
+   },
+   {
+    "src": "assets/img/qgis/beast-map.jpg",
+    "alt": "QGIS zoomed to the small window: every pixel coloured by the year of its most probable trend changepoint, from dark purple (1989) to yellow (2021), in blocks that follow the fields.",
+    "caption": "<b>Most probable trend changepoint</b>, 1989 to 2021. A pixel has a year even where BEAST is unsure of the change."
+   }
+  ]
+ },
+ "ccdc": {
+  "tool": "CCDC",
+  "category": "Change detection",
+  "steps": [
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → CCDC</span>. No layer has to be open.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the 125 Landsat dates. The dates come from the file names, and the quality band is found by its name.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.",
+   "Among the outputs, set <span class=\"ui\">First break date</span> to <span class=\"ui\">Save to temporary file</span>: it is not one of the maps made by default.",
+   "<span class=\"ui\">Run</span>, then turn on <span class=\"ui\">First break date</span>. At the guide's pin (<code>-63.1191, -10.1301</code>) it is 2022.48, 25 June 2022, as in Janus."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/ccdc-tool.jpg",
+    "alt": "The CCDC window in QGIS: the folder of the series, quality band not set, reflectance units automatic, consecutive anomalies 6, change probability 0.99, outlier probability 0.999999, an extent in EPSG:4326, CPU cores and the first outputs.",
+    "caption": "<b>The tool's window</b>, with the folder of the dates and the extent."
+   },
+   {
+    "src": "assets/img/qgis/ccdc-map.jpg",
+    "alt": "QGIS with the First break date map of the extent: patches from dark purple (2021.58) through blue and green to yellow (2026.64), white where there is no break; the Layers panel also lists Breaks, Largest break date and Largest break magnitude.",
+    "caption": "<b>First break date</b>, 2021.58 to 2026.64. White pixels have no break."
+   }
+  ]
+ },
+ "sccd": {
+  "tool": "S-CCD (stochastic CCDC)",
+  "category": "Change detection",
+  "steps": [
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → S-CCD (stochastic CCDC)</span>. No layer has to be open.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the 125 Landsat dates.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.365, -63.285, -10.219, -10.149 [EPSG:4326]</code>. The parameters are the defaults.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Breaks</span>, <span class=\"ui\">First break date</span> and <span class=\"ui\">Last break date</span> are added.",
+   "Turn on <span class=\"ui\">First break date</span>."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/sccd-tool.jpg",
+    "alt": "The S-CCD window in QGIS: the folder of the series, quality band not set, reflectance units automatic, consecutive anomalies 6, change probability 0.99, outlier probability 0.99999, an extent, CPU cores and the first outputs.",
+    "caption": "<b>The tool's window</b>, with the folder of the dates and the extent."
+   },
+   {
+    "src": "assets/img/qgis/sccd-map.jpg",
+    "alt": "QGIS with the First break date map: patches from dark purple (2022.39) through blue and green to yellow (2026.49), white where there is no break.",
+    "caption": "<b>First break date</b>, 2022.39 to 2026.49. White pixels have no confirmed break."
+   }
+  ],
+  "note": "For the change in progress of this guide, also set <span class=\"ui\">Monitoring state (last date)</span> and <span class=\"ui\">Latest anomalies (change in progress)</span> to <span class=\"ui\">Save to temporary file</span>."
+ },
+ "coded": {
+  "tool": "CODED (degradation)",
+  "category": "Change detection",
+  "steps": [
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → CODED (degradation)</span>. No layer has to be open.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the 125 Landsat dates.",
+   "Set <span class=\"ui\">Monitoring start (year)</span> to 2022 and <span class=\"ui\">Training period (years)</span> to 2.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Strata</span>, <span class=\"ui\">First change date</span> and <span class=\"ui\">NDFI change at the first change</span> are added. At the guide's pin (<code>-63.1191, -10.1301</code>) the change is in May 2022, with an NDFI change of −1.19, as in Janus."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/coded-tool.jpg",
+    "alt": "The CODED window in QGIS: the folder of the series, monitoring start 2022, training period 2 years, 3 consecutive observations, an extent, CPU cores and the first outputs.",
+    "caption": "<b>The tool's window</b> with the two parameters changed."
+   },
+   {
+    "src": "assets/img/qgis/coded-map.jpg",
+    "alt": "QGIS with the Strata map: forest in green, non-forest in tan, degradation in orange, deforestation in red and very little disturbance in purple; large red and tan rectangles are fields, orange is scattered around them.",
+    "caption": "<b>Strata</b>: forest, non-forest, degradation, deforestation and disturbance, with Janus's colours."
+   }
+  ]
+ },
+ "bfast": {
+  "tool": "BFAST Monitor",
+  "category": "Change detection",
+  "steps": [
+   "Add the MODIS EVI stack to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>, a band per date.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → BFAST Monitor</span>. This is the monitoring method; <span class=\"ui\">BFAST</span> and <span class=\"ui\">BFAST Lite</span> are beside it.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack.",
+   "Set <span class=\"ui\">Monitoring start (year)</span> to 2010. Leave <span class=\"ui\">Only this extent</span> empty to run the whole image.",
+   "<span class=\"ui\">Run</span>, then turn on <span class=\"ui\">Break date</span>. At the guide's pin (<code>3572625, 2648625</code> in EPSG:3035) the break is in May 2013, as in Janus."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/bfast-tool.jpg",
+    "alt": "The BFAST Monitor window in QGIS: one input, monitoring start 2010, MOSUM window 0.25 of history, monitoring period 10x history, harmonic order 3, no extent.",
+    "caption": "<b>The tool's window</b>, monitoring from 2010."
+   },
+   {
+    "src": "assets/img/qgis/bfast-map.jpg",
+    "alt": "QGIS with the Break date map over the tilted image of western France: mostly dark blue and purple (early in the monitoring period) with green and yellow speckles (later), white dots where there is no break.",
+    "caption": "<b>Break date</b>, 2010.7 to 2024.7, over the whole image."
+   }
+  ],
+  "note": "These steps run BFAST Monitor, not the BFAST of the chart above."
+ },
+ "phenology": {
+  "tool": "Phenology",
+  "category": "Temporal dynamics",
+  "steps": [
+   "Add the MODIS EVI stack of the BFAST guide to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Temporal dynamics → Phenology</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack. The curve, the threshold and the smoothing are the defaults.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>3470000, 3500000, 2590000, 2620000 [EPSG:3035]</code>, a square of 30 km.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Start of season (SOS)</span>, <span class=\"ui\">Peak of season (POS)</span> and <span class=\"ui\">End of season (EOS)</span> are added. Turn on the start."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/phenology-tool.jpg",
+    "alt": "The Phenology window in QGIS: one input, curve Elmore, season start and end at 50% of amplitude, Whittaker smoothing with lambda 10, an extent in EPSG:3035.",
+    "caption": "<b>The tool's window</b>, with its default curve."
+   },
+   {
+    "src": "assets/img/qgis/phenology-map.jpg",
+    "alt": "QGIS with the Start of season map of the 30 km square: blue to green for most pixels, yellow patches where the season starts later and dark purple where it starts earlier; a white strip at the left where there is no data.",
+    "caption": "<b>Start of season</b>, in days of the year; the colours run from day 30 (dark purple) to day 137 (yellow)."
+   }
+  ]
+ },
+ "hotspots": {
+  "tool": "Emerging hot spots",
+  "category": "Spatial pattern analysis",
+  "steps": [
+   "Add the annual stack of the LandTrendr guide, <code>LT_Stack_NDVI_Rondonia.tif</code>, to the map.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Spatial pattern analysis → Emerging hot spots</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack.",
+   "For the maps of this guide, set <span class=\"ui\">Radius</span> to 3 and <span class=\"ui\">Neighbourhood</span> to <span class=\"ui\">Circle</span>. The pictures keep the defaults, 1 and <span class=\"ui\">Square</span>.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.34, -63.10, -10.32, -10.08 [EPSG:4326]</code>, or leave it empty for the whole image.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Pattern</span>, <span class=\"ui\">Trend of the Gi* (z)</span> and <span class=\"ui\">Dates a hot spot</span> are added. Read <span class=\"ui\">Pattern</span>."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/hotspots-tool.jpg",
+    "alt": "The Emerging hot spots window in QGIS: one input, radius 1, square neighbourhood, dates before 1, against each date's mean, and an extent in EPSG:4326.",
+    "caption": "<b>The tool's window</b>, at its default parameters, with an extent."
+   },
+   {
+    "src": "assets/img/qgis/hotspots-map.jpg",
+    "alt": "QGIS with the Pattern map in Janus's Hotspots colours: much grey (no pattern), orange sporadic and pink oscillating hot spots, purple and blue cold spots along the rivers and in the upper right; the Layers panel names the 17 classes.",
+    "caption": "<b>Pattern</b>, with the classes and colours of Janus, at a radius of 1 pixel."
+   }
+  ]
+ },
+ "trend-test": {
+  "tool": "AR(1) trend (remotePARTS)",
+  "category": "Temporal dynamics",
+  "steps": [
+   "Add an annual series to the map. The pictures use the NDVI stack of the LandTrendr guide, <code>LT_Stack_NDVI_Rondonia.tif</code>; for the composites of this guide, pick their folder in <span class=\"ui\">or: folder of the series (one file per date)</span> instead.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Temporal dynamics → AR(1) trend (remotePARTS)</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack. The window stays at its defaults, as in this guide.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Significant slope</span>, <span class=\"ui\">Slope</span> and <span class=\"ui\">p-value</span> are added.",
+   "Turn on <span class=\"ui\">Significant slope</span>: the slope where p is below 0.05."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/trend-test-tool.jpg",
+    "alt": "The AR(1) trend window in QGIS: one input, trend per year, 0 harmonics, missing dates exact, significance level 0.05.",
+    "caption": "<b>The tool's window</b>, at its defaults."
+   },
+   {
+    "src": "assets/img/qgis/trend-test-map.jpg",
+    "alt": "QGIS with the Significant slope map of the Rondônia circle: brown where NDVI falls, teal where it rises, from -122 to 122, white elsewhere; most of the significant pixels are brown.",
+    "caption": "<b>Significant slope</b> in NDVI × 10000 per year: brown falls, teal rises."
+   }
+  ],
+  "note": "The pictures show Rondônia, not the coast of this guide. The test of a whole region (PARTS) is not among the QGIS tools: it is in Janus."
+ },
+ "tsa": {
+  "tool": "Temporal metrics (FORCE STM)",
+  "category": "Temporal dynamics",
+  "steps": [
+   "Add the EVI stack to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Temporal dynamics → Temporal metrics (FORCE STM)</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack.",
+   "In <span class=\"ui\">Metrics</span>, tick <span class=\"ui\">Minimum</span>, <span class=\"ui\">Median</span>, <span class=\"ui\">Maximum</span> and <span class=\"ui\">Standard deviation</span>.",
+   "Keep <span class=\"ui\">Open the results in QGIS</span> ticked and <span class=\"ui\">Run</span>. One map per metric is written in the <span class=\"ui\">Folder of the results</span> and added to the project."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/tsa-tool.jpg",
+    "alt": "The Temporal metrics window in QGIS: one input, the metrics Minimum, Median, Maximum and Standard deviation chosen, Open the results in QGIS ticked and a temporary folder for the results.",
+    "caption": "<b>The tool's window</b>: a list of metrics and one folder for the maps."
+   },
+   {
+    "src": "assets/img/qgis/tsa-map.jpg",
+    "alt": "QGIS with the Standard deviation map of the EVI over western France, from dark purple (0.066) to yellow (0.189), with large dark patches in the south-west and small dark spots elsewhere.",
+    "caption": "<b>Standard deviation</b> of the EVI over the 25 years."
+   }
+  ],
+  "note": "This is one step of the chain, on the series as it is, without the interpolation. In QGIS each step is a tool of its own: <span class=\"ui\">Interpolate (regular grid)</span>, <span class=\"ui\">Fold by period (FORCE)</span>, <span class=\"ui\">Linear trend of a fold (FORCE)</span>, <span class=\"ui\">Change, aftereffect, trend (FORCE CAT)</span> and <span class=\"ui\">Polar phenology (FORCE)</span>."
+ },
+ "envi": {
+  "tool": "Change vector analysis (CVA)",
+  "category": "Change detection",
+  "steps": [
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → Change vector analysis (CVA)</span>. No layer has to be open.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick a folder of Landsat dates. The pictures use the 125 dates of the CCDC guide.",
+   "Set <span class=\"ui\">Before</span> to 1 August 2021 and <span class=\"ui\">After</span> to 23 August 2023. The nearest date of the series is used.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Change magnitude</span> and <span class=\"ui\">Change</span> are added. For the sectors, also set <span class=\"ui\">Change sectors</span> to <span class=\"ui\">Save to temporary file</span>."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/envi-tool.jpg",
+    "alt": "The Change vector analysis window in QGIS: the folder of the series, before 1 August 2021, after 23 August 2023, direction by sectors when red, NIR and SWIR1 are mapped, an extent.",
+    "caption": "<b>The tool's window</b>, with the two dates."
+   },
+   {
+    "src": "assets/img/qgis/envi-map.jpg",
+    "alt": "QGIS with the Change magnitude map from dark blue (0.013) through magenta to yellow (0.231): yellow rectangular fields in the upper half and a bright winding patch at the lower right.",
+    "caption": "<b>Change magnitude</b> between the two dates: the brighter, the larger the change."
+   }
+  ],
+  "note": "The dates and the area differ from the ones above. The other tools of this guide are in the toolbox too. In the log, a note that <span class=\"ui\">Change direction</span> was not written is expected when the direction is given as sectors."
+ },
+ "snic": {
+  "tool": "SNIC segmentation",
+  "category": "Spatial pattern analysis",
+  "steps": [
+   "Add a series to the map. The pictures use the annual NDVI stack of the LandTrendr guide, <code>LT_Stack_NDVI_Rondonia.tif</code>.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Spatial pattern analysis → SNIC segmentation</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack. <span class=\"ui\">Seed spacing</span> 10, <span class=\"ui\">Seed grid</span> rectangular and <span class=\"ui\">Compactness</span> 0.5 are the defaults.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.375, -63.315, -10.246, -10.196 [EPSG:4326]</code>.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Segment</span>, <span class=\"ui\">Segment mean</span> and the polygons <span class=\"ui\">Segments</span> are added."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/snic-tool.jpg",
+    "alt": "The SNIC segmentation window in QGIS: one input, values compared the shown band or index of every date, seed spacing 10, rectangular seed grid, compactness 0.5, an extent.",
+    "caption": "<b>The tool's window</b> with the extent."
+   },
+   {
+    "src": "assets/img/qgis/snic-map.jpg",
+    "alt": "QGIS with the Segment map: irregular segments in many colours, numbered 0 to 395, about the size of a small field.",
+    "caption": "<b>Segment</b>: one colour per segment number. The mean series and the polygons are the other two layers."
+   }
+  ],
+  "note": "For the Landsat series of this guide, pick its folder in <span class=\"ui\">or: folder of the series (one file per date)</span>, type NDVI in <span class=\"ui\">Index or formula instead of a band (NDVI, EVI...)</span>, set <span class=\"ui\">Seed spacing</span> to 12 and, under <span class=\"ui\">Advanced Parameters</span>, <span class=\"ui\">Min dates with a value (%)</span> to 10."
+ },
+ "unmixing": {
+  "tool": "Spectral unmixing (endmembers)",
+  "category": "Spectral analysis",
+  "steps": [
+   "Add a point or polygon layer of places you know to the map, with a field that names each one's class. The pictures use a layer <code>samples</code> with a field <code>class</code>: water, urban, pasture, forest and agriculture.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Spectral analysis → Spectral unmixing (endmembers)</span>.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the Landsat dates.",
+   "In <span class=\"ui\">Endmembers: points or polygons with a class field</span>, choose the layer, and <code>class</code> in <span class=\"ui\">Field with the class</span>. <span class=\"ui\">Constraints</span> stays at <span class=\"ui\">Non-negative, summing to one (FCLS)</span>.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.",
+   "<span class=\"ui\">Run</span>. The folder gets a series of each fraction, their means, the mean RMSE and the observations unmixed. Turn on <span class=\"ui\">Mean Forest fraction</span>."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/unmixing-tool.jpg",
+    "alt": "The Spectral unmixing (endmembers) window in QGIS: the folder of the series, the samples point layer as endmembers, class as the field, no endmember date, constraints FCLS, an extent, and a folder for the results.",
+    "caption": "<b>The tool's window</b>: the endmembers come from a layer of places."
+   },
+   {
+    "src": "assets/img/qgis/unmixing-map.jpg",
+    "alt": "QGIS with the Mean Forest fraction map from dark purple (0.025) to yellow (0.958): yellow blocks and strips of forest, green lines along the streams, dark fields; the Layers panel lists the fraction series, their means, the mean RMSE and the observations.",
+    "caption": "<b>Mean Forest fraction</b> over the dates."
+   }
+  ],
+  "note": "Where this guide takes each endmember from a pin, QGIS takes one spectrum per class from the layer. Without a <span class=\"ui\">Date of the endmembers (not set: the median of the dates)</span> it is the median of all the dates; set it to 23 August 2026 to take them on the date of this guide."
+ },
+ "eof": {
+  "tool": "EOF / principal components",
+  "category": "Temporal dynamics",
+  "steps": [
+   "Add the EVI stack to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Temporal dynamics → EOF / principal components</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the stack.",
+   "Leave <span class=\"ui\">Modes computed</span> at 10, <span class=\"ui\">Maps written</span> at 4 and <span class=\"ui\">Anomalies</span> at <span class=\"ui\">The monthly climatology</span>.",
+   "Keep <span class=\"ui\">Open the results in QGIS</span> ticked and <span class=\"ui\">Run</span>. <span class=\"ui\">EOF 1</span> to <span class=\"ui\">EOF 4</span> are added, each name with its share of the variance."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/eof-tool.jpg",
+    "alt": "The EOF window in QGIS: one input, 10 modes computed, 4 maps written, monthly climatology anomalies, 2 harmonics, no extent, Open the results in QGIS ticked.",
+    "caption": "<b>The tool's window</b>, at its defaults."
+   },
+   {
+    "src": "assets/img/qgis/eof-map.jpg",
+    "alt": "QGIS with the EOF 1 map, 17.7% of the variance, in a red to blue scale from 0.0123 to 0.0568: red over towns and river valleys, blue over much of the north.",
+    "caption": "<b>EOF 1</b>, 17.7% of the variance. All the values in the legend are positive: red is a small amplitude, blue a large one."
+   }
+  ],
+  "note": "<span class=\"ui\">Lagged correlation</span> is in the same group of the toolbox."
+ },
+ "data-preparation": {
+  "tool": "Tmask (cloud screening)",
+  "category": "Data preparation",
+  "steps": [
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Data preparation → Tmask (cloud screening)</span>. No layer has to be open.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick a folder with one file per date and the green and SWIR1 bands named. The pictures use cloudy Landsat 8 dates of an area in UTM zone 23 south.",
+   "Leave <span class=\"ui\">Reflectance units</span> at <span class=\"ui\">Automatic (from the values)</span> and <span class=\"ui\">Only this extent</span> empty.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Observations flagged</span>, <span class=\"ui\">Share flagged</span> and <span class=\"ui\">Screened series</span> are added.",
+   "Turn on <span class=\"ui\">Observations flagged</span> to see where Tmask found the most clouds and shadows."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/data-preparation-tool.jpg",
+    "alt": "The Tmask window in QGIS: the folder of cloudy dates, quality band not set, reflectance units automatic, no extent, and three outputs: observations flagged, share flagged and the screened series.",
+    "caption": "<b>The tool's window</b>: three outputs, all made by default."
+   },
+   {
+    "src": "assets/img/qgis/data-preparation-map.jpg",
+    "alt": "QGIS with the Observations flagged map in dark purple to yellow (0 to 9), yellow mostly in the lower right; the Layers panel also lists the Share flagged (0 to 16.9%) and the Screened series.",
+    "caption": "<b>Observations flagged</b> per pixel; the colours run from 0 to 9."
+   }
+  ],
+  "note": "The other tools of this guide's Data preparation menu that make maps are in the same group of the toolbox."
+ },
+ "ewmacd": {
+  "tool": "EWMACD (monitoring)",
+  "category": "Change detection",
+  "steps": [
+   "Add the series to the map. The pictures use the EVI series of the <a href=\"bfast.html\">BFAST guide</a>, one file with a band per date.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → EWMACD (monitoring)</span>.",
+   "In <span class=\"ui\">Time series: layers open in QGIS, or files</span>, choose the series. For a folder with a file per date, as in this guide, use <span class=\"ui\">or: folder of the series (one file per date)</span>.",
+   "<span class=\"ui\">Training ends before (year)</span> 0 trains on the first three years. <span class=\"ui\">Control limits (sigmas)</span> 3 and <span class=\"ui\">Persistence (dates)</span> 3 are the defaults.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>3470000, 3500000, 2590000, 2620000 [EPSG:3035]</code>.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Disturbance date</span>, <span class=\"ui\">Severity (control limits)</span> and <span class=\"ui\">Recovery date</span> are added."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/ewmacd-tool.jpg",
+    "alt": "The EWMACD window in QGIS: one input, training ends before 0, lambda 0.3, control limits 3 sigmas, persistence 3 dates, an extent, 15 CPU cores.",
+    "caption": "<b>The tool's window</b> with the extent."
+   },
+   {
+    "src": "assets/img/qgis/ewmacd-map.jpg",
+    "alt": "QGIS with the Disturbance date map from dark purple (2004) to yellow (2022): most pixels are purple, with scattered green and yellow ones; white where there was no disturbance.",
+    "caption": "<b>Disturbance date</b>: the first signal after the training years."
+   }
+  ],
+  "note": "On this long series most pixels signal in the first years after training: three years are few to describe the vegetation of twenty-five. Set <span class=\"ui\">Training ends before (year)</span> later for a longer training. <span class=\"ui\">State (last date)</span> and the other maps are lower in the window: set them to <span class=\"ui\">Save to temporary file</span>."
+ },
+ "calculator": {
+  "tool": "Raster calculator",
+  "category": "Raster calculator",
+  "steps": [
+   "Add the series to the map. The pictures use the annual NDVI stack of the <a href=\"landtrendr.html\">LandTrendr guide</a>.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Raster calculator → Raster calculator</span>.",
+   "In <span class=\"ui\">Layer a: an image or the files of a series</span>, choose it. In QGIS the layers are always called <code>a</code>, <code>b</code>, <code>c</code> and <code>d</code>; the last two are under <span class=\"ui\">Advanced Parameters</span>.",
+   "In <span class=\"ui\">Expression</span>, type <code>at(a, 2023) - at(a, 1985)</code>.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Result image</span> is added. An expression that keeps the dates, such as <code>a - mean(a)</code>, writes a series instead."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/calculator-tool.jpg",
+    "alt": "The Raster calculator window in QGIS: the expression at(a, 2023) - at(a, 1985), one input as layer a, layer b empty, cloud-optimized GeoTIFF as the format.",
+    "caption": "<b>The calculator's window</b> with the expression and the layer <code>a</code>."
+   },
+   {
+    "src": "assets/img/qgis/calculator-map.jpg",
+    "alt": "QGIS with the Result image over the circle of Rondônia, from dark red (-3237) through white to blue (3237): red over most fields and along the rivers, blue patches at the left.",
+    "caption": "<b>NDVI of 2023 minus NDVI of 1985</b>: red is a loss, blue a gain."
+   }
+  ],
+  "note": "The whole language of this guide works, bands included (<code>(a.nir - a.red) / (a.nir + a.red)</code>). A result with values on both sides of zero gets a red and blue palette."
+ },
+ "stac": {
+  "tool": "Satellite series from a catalog",
+  "category": "Download data",
+  "steps": [
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Download data → Satellite series from a catalog</span>.",
+   "<span class=\"ui\">Catalog</span> stays at <span class=\"ui\">Earth Search</span>. In <span class=\"ui\">Collection</span>, type <code>sentinel-2-c1-l2a</code>.",
+   "Draw the <span class=\"ui\">Area</span> on the map or type it: <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>. Choose the days: 1 July to 31 August 2024.",
+   "<span class=\"ui\">Most clouds per scene (%)</span> 40, <span class=\"ui\">Bands</span> <code>blue,green,red,nir,scl</code>.",
+   "In <span class=\"ui\">What to make</span>, choose <span class=\"ui\">Composite</span>, and <span class=\"ui\">Median</span> below it.",
+   "<span class=\"ui\">Run</span>. The composite is added. In its properties, choose red, green and blue as the bands to show."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/stac-tool.jpg",
+    "alt": "The Satellite series from a catalog window in QGIS: Earth Search, collection sentinel-2-c1-l2a, an area in longitude and latitude, 1 July to 31 August 2024, at most 40% clouds, five bands, a median composite.",
+    "caption": "<b>The tool's window</b>: the collection, the area and the days."
+   },
+   {
+    "src": "assets/img/qgis/stac-map.jpg",
+    "alt": "QGIS with the median composite in natural colours: bare pinkish fields in rectangles, dark green forest blocks and streams, a river at the upper left.",
+    "caption": "<b>The median of July and August 2024</b>, without clouds, in natural colours."
+   }
+  ],
+  "note": "<span class=\"ui\">What to make</span> also downloads each date as a GeoTIFF, or only writes files that read the images from the internet. <span class=\"ui\">Search a catalog for scenes</span>, in the same group, lists what there is before you download. Copernicus (CDSE) needs access keys, so use it in Janus."
+ },
+ "series": {
+  "tool": "Regularize series",
+  "category": "Data preparation",
+  "steps": [
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Data preparation → Regularize series</span>.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the Landsat dates, and type NDVI in <span class=\"ui\">Index or formula instead of a band (NDVI, EVI...)</span>.",
+   "<span class=\"ui\">Step</span> <span class=\"ui\">Monthly</span>, <span class=\"ui\">Value of a period</span> <span class=\"ui\">Median</span>, <span class=\"ui\">Empty periods</span> <span class=\"ui\">Linear interpolation</span>.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.",
+   "<span class=\"ui\">Run</span>. The folder gets a GeoTIFF for each month, and the first and the last are added to the map."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/series-tool.jpg",
+    "alt": "The Regularize series window in QGIS: the folder of the series, NDVI as the index, a monthly step, the median of a period, linear interpolation for the empty ones, an extent.",
+    "caption": "<b>The tool's window</b>: a month per step, the gaps filled."
+   },
+   {
+    "src": "assets/img/qgis/series-map.jpg",
+    "alt": "QGIS with the regular NDVI of August 2026 in greys: dark rectangular fields, light blocks and strips of forest and black rivers, with no gaps.",
+    "caption": "<b>The NDVI of August 2026</b>, the last month of the regular series."
+   }
+  ],
+  "note": "The folder can go straight into another tool. <span class=\"ui\">Build series from files</span>, <span class=\"ui\">Save series as</span> (COG, NetCDF or Zarr) and <span class=\"ui\">Speckle filter</span>, the other steps of this guide, are in the same group."
+ },
+ "maps-to-numbers": {
+  "tool": "Polygonize",
+  "category": "Vector &amp; tables",
+  "steps": [
+   "Add the class map to the QGIS map.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Vector &amp; tables → Polygonize</span>.",
+   "In <span class=\"ui\">Raster</span>, choose the map. <span class=\"ui\">Smallest patch (ha)</span> 100 merges the smaller patches with their neighbours.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Polygons</span> is added, coloured by class, with the area and the perimeter of each polygon."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/maps-to-numbers-tool.jpg",
+    "alt": "The Polygonize window in QGIS: the mapbiomas raster, band 1, a smallest patch of 100 hectares, 15 CPU cores.",
+    "caption": "<b>The tool's window</b>."
+   },
+   {
+    "src": "assets/img/qgis/maps-to-numbers-map.jpg",
+    "alt": "QGIS with the polygons over the area, coloured by class 1 to 5: light green over most of it, dark green patches, blue rivers and a few pink polygons.",
+    "caption": "<b>The polygons</b>, a colour for each class."
+   }
+  ],
+  "note": "The other steps are beside it: <span class=\"ui\">Areas of each value</span>, <span class=\"ui\">Rasterize</span>, <span class=\"ui\">Zonal statistics</span> and <span class=\"ui\">Series at points and polygons</span>, which give tables you can open in QGIS, and <span class=\"ui\">Reproject, resample, clip</span> in <span class=\"ui\">Data preparation</span>."
+ },
+ "deep-learning": {
+  "tool": "Train a classifier, then Classify with a model",
+  "category": "Classification &amp; pattern recognition",
+  "steps": [
+   "Add the samples to the map: points or polygons with a field that names their class.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Classification &amp; pattern recognition → Train a classifier</span>.",
+   "In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the Landsat dates, and type NDVI in <span class=\"ui\">Index or formula instead of a band (NDVI, EVI...)</span>. Choose the samples and their field <code>class</code>.",
+   "In <span class=\"ui\">Method</span>, choose <span class=\"ui\">TempCNN</span>. Under <span class=\"ui\">Advanced Parameters</span>, set <span class=\"ui\">Epochs at most</span> to 30 and <span class=\"ui\">Dates a sample needs a value on (%)</span> to 10, for the reason given above. Choose a file for the model. <span class=\"ui\">Run</span>: the log gives the accuracy on the samples held out.",
+   "Open <span class=\"ui\">Classify with a model</span>, in the same group. Choose the model, and the same folder and index.",
+   "Set <span class=\"ui\">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.",
+   "<span class=\"ui\">Run</span>. <span class=\"ui\">Class</span>, <span class=\"ui\">Probability</span> and <span class=\"ui\">Uncertainty</span> are added."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/deep-learning-tool.jpg",
+    "alt": "The Classify with a model window in QGIS: a model file, the folder of the series, NDVI as the index, an extent, and a destination for each map.",
+    "caption": "<b>Classify with a model</b>: the model, and a series like the one it was trained on."
+   },
+   {
+    "src": "assets/img/qgis/deep-learning-map.jpg",
+    "alt": "QGIS with the Class map: light green pasture over most of it, dark green forest, pink agriculture in large rectangles, light blue rivers and small dark blue urban spots.",
+    "caption": "<b>Class</b>, from a TempCNN trained in QGIS on the 1250 samples."
+   }
+  ],
+  "note": "This example uses the NDVI alone, so its map differs from the one above. Set <span class=\"ui\">Area of applicability</span> to a file to have that map too. A random forest, L-TAE, Presto and U-TAE are in the same list of methods."
+ },
+ "tune": {
+  "tool": "Tune a change tool",
+  "category": "Change detection",
+  "steps": [
+   "Add the reference points to the map: a field with the year of the change, empty where nothing changed. The pictures use 200 points over the synthetic series of this guide, half of them with a change.",
+   "<span class=\"ui\">Processing → Toolbox</span>, then <span class=\"ui\">Janus → Change detection → Tune a change tool</span>.",
+   "<span class=\"ui\">Tool to tune</span> LandTrendr. In <span class=\"ui\">or: folder of the series (one file per date)</span>, pick the folder of the annual series.",
+   "In <span class=\"ui\">Reference points</span>, choose the layer, and its field in <span class=\"ui\">Date field</span>. <span class=\"ui\">Parameter sets</span> 100, <span class=\"ui\">Date tolerance (years)</span> 1.",
+   "<span class=\"ui\">Run</span>. The table <span class=\"ui\">Ranking of the parameter sets</span> is added: the best set first, with its errors and its parameters."
+  ],
+  "figures": [
+   {
+    "src": "assets/img/qgis/tune-tool.jpg",
+    "alt": "The Tune a change tool window in QGIS: LandTrendr, the folder of the annual series, the reference points and their field year, 100 parameter sets, a tolerance of one year.",
+    "caption": "<b>The tool's window</b>."
+   },
+   {
+    "src": "assets/img/qgis/tune-map.jpg",
+    "alt": "The attribute table of the ranking in QGIS: rank, set, kind, commission, date agreement and F1 of each parameter set, the best first.",
+    "caption": "<b>The ranking</b>: one row per set, the best first."
+   }
+  ],
+  "note": "A Janus validation project works as the reference points too, when it has a calibration split. Type the parameters of the best set in the tool's own window to make its maps."
+ }
+}

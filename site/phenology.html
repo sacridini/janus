@@ -118,9 +118,10 @@
       <p>The peaks move: 24 April in 2012, 26 May in 2014, 2 July in 2015. That is the crop rotation: a winter cereal peaks in spring, sunflower or maize in summer. Hover the map to fit any other pixel.</p>
 <!-- build:python-tabs -->
 <div class="pytabs" data-tabs>
-  <div class="term-tabs pytabs-bar" role="tablist" aria-label="phenology: in Janus or in Python" hidden>
+  <div class="term-tabs pytabs-bar" role="tablist" aria-label="phenology: in Janus, in Python or in QGIS" hidden>
     <button type="button" role="tab" id="pt-phenology-janus" aria-controls="pp-phenology-janus" aria-selected="true" data-tab="janus">In Janus</button>
     <button type="button" role="tab" id="pt-phenology-python" aria-controls="pp-phenology-python" aria-selected="false" data-tab="python" tabindex="-1">In Python</button>
+    <button type="button" role="tab" id="pt-phenology-qgis" aria-controls="pp-phenology-qgis" aria-selected="false" data-tab="qgis" tabindex="-1">In QGIS</button>
   </div>
   <div class="pytabs-body">
     <div role="tabpanel" id="pp-phenology-janus" aria-labelledby="pt-phenology-janus" class="pytabs-panel">
@@ -157,6 +158,25 @@ result = zeit.phenology(series, curve=<span class="s">'elmore'</span>, weights=w
 print(result)
 </code></pre><div class="pycode-btns"><button class="copy" type="button" data-copy="" data-src="assets/python/phenology.py" aria-label="Copy the whole Python script">Copy</button><a class="copy" href="assets/python/phenology.py" download="phenology.py">Download .py</a></div></div>
       <p class="pytabs-note">The code Janus&rsquo;s Copy Python button gives for this pixel and these parameters; it runs with Zeit: the header of the script says which Zeit it needs (<code>pip install zeit-cdts</code>, version 3.2 or later; 3.2.1 for CCDC, CODED and S-CCD). Copy and Download give the same script, with the file&rsquo;s name as it is here (put the script beside your data).</p>
+    </div>
+    <div role="tabpanel" id="pp-phenology-qgis" aria-labelledby="pt-phenology-qgis" class="pytabs-panel">
+      <p class="pytabs-h">In QGIS</p>
+      <ol>
+        <li>Add the MODIS EVI stack of the BFAST guide to the map: <code>EVI_Series_ID_EU_150-X026-Y027_2001_2025.tif</code>.</li>
+        <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Temporal dynamics → Phenology</span>.</li>
+        <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack. The curve, the threshold and the smoothing are the defaults.</li>
+        <li>Set <span class="ui">Only this extent</span> to <code>3470000, 3500000, 2590000, 2620000 [EPSG:3035]</code>, a square of 30 km.</li>
+        <li><span class="ui">Run</span>. <span class="ui">Start of season (SOS)</span>, <span class="ui">Peak of season (POS)</span> and <span class="ui">End of season (EOS)</span> are added. Turn on the start.</li>
+      </ol>
+      <figure class="fig">
+        <a href="assets/img/qgis/phenology-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/phenology-tool.webp"><img src="assets/img/qgis/phenology-tool.jpg" alt="The Phenology window in QGIS: one input, curve Elmore, season start and end at 50% of amplitude, Whittaker smoothing with lambda 10, an extent in EPSG:3035." width="1000" height="720" loading="lazy"></picture></a>
+        <figcaption><b>The tool's window</b>, with its default curve.</figcaption>
+      </figure>
+      <figure class="fig">
+        <a href="assets/img/qgis/phenology-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/phenology-map.webp"><img src="assets/img/qgis/phenology-map.jpg" alt="QGIS with the Start of season map of the 30 km square: blue to green for most pixels, yellow patches where the season starts later and dark purple where it starts earlier; a white strip at the left where there is no data." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>Start of season</b>, in days of the year; the colours run from day 30 (dark purple) to day 137 (yellow).</figcaption>
+      </figure>
+      <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
     </div>
   </div>
 </div>

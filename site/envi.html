@@ -207,6 +207,32 @@ ts = zeit.load_raster("series.tif", masked=True)             # (time, band, y, x
 res = zeit.cva(ts, dates=(0, -1), threshold="otsu",
                direction="sign", roles={"red": 2, "nir": 3, "swir1": 4})
 zeit.cva_table(res)                                          # pixels and area by sector</code></pre></div>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → Change vector analysis (CVA)</span>. No layer has to be open.</li>
+              <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick a folder of Landsat dates. The pictures use the 125 dates of the CCDC guide.</li>
+              <li>Set <span class="ui">Before</span> to 1 August 2021 and <span class="ui">After</span> to 23 August 2023. The nearest date of the series is used.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Change magnitude</span> and <span class="ui">Change</span> are added. For the sectors, also set <span class="ui">Change sectors</span> to <span class="ui">Save to temporary file</span>.</li>
+            </ol>
+            <p class="pytabs-note">The dates and the area differ from the ones above. The other tools of this guide are in the toolbox too. In the log, a note that <span class="ui">Change direction</span> was not written is expected when the direction is given as sectors.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/envi-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/envi-tool.webp"><img src="assets/img/qgis/envi-tool.jpg" alt="The Change vector analysis window in QGIS: the folder of the series, before 1 August 2021, after 23 August 2023, direction by sectors when red, NIR and SWIR1 are mapped, an extent." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>, with the two dates.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/envi-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/envi-map.webp"><img src="assets/img/qgis/envi-map.jpg" alt="QGIS with the Change magnitude map from dark blue (0.013) through magenta to yellow (0.231): yellow rectangular fields in the upper half and a bright winding patch at the lower right." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Change magnitude</b> between the two dates: the brighter, the larger the change.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="imad">

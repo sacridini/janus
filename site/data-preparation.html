@@ -238,6 +238,32 @@ screened = cube.where(clear)                                     # the flagged o
 valid = cube.sel(band=["green", "swir1"]).notnull().all("band")
 n_flagged = (valid &amp; ~clear).sum("time")                         # the first map</code></pre></div>
 
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Data preparation → Tmask (cloud screening)</span>. No layer has to be open.</li>
+              <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick a folder with one file per date and the green and SWIR1 bands named. The pictures use cloudy Landsat 8 dates of an area in UTM zone 23 south.</li>
+              <li>Leave <span class="ui">Reflectance units</span> at <span class="ui">Automatic (from the values)</span> and <span class="ui">Only this extent</span> empty.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Observations flagged</span>, <span class="ui">Share flagged</span> and <span class="ui">Screened series</span> are added.</li>
+              <li>Turn on <span class="ui">Observations flagged</span> to see where Tmask found the most clouds and shadows.</li>
+            </ol>
+            <p class="pytabs-note">The other tools of this guide's Data preparation menu that make maps are in the same group of the toolbox.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/data-preparation-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/data-preparation-tool.webp"><img src="assets/img/qgis/data-preparation-tool.jpg" alt="The Tmask window in QGIS: the folder of cloudy dates, quality band not set, reflectance units automatic, no extent, and three outputs: observations flagged, share flagged and the screened series." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>: three outputs, all made by default.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/data-preparation-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/data-preparation-map.webp"><img src="assets/img/qgis/data-preparation-map.jpg" alt="QGIS with the Observations flagged map in dark purple to yellow (0 to 9), yellow mostly in the lower right; the Layers panel also lists the Share flagged (0 to 16.9%) and the Screened series." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Observations flagged</b> per pixel; the colours run from 0 to 9.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
       <h3 id="clear-observations">Clear-sky observations (FORCE CSO)</h3>
       <p>Before trusting a series, ask how much of it there is. In Rondônia a Sentinel-2 pixel has few clear dates from October to May, and a break date found there is a guess. This tool counts, for each pixel and each window of months, the valid observations, and measures the gaps between them. A map of the longest gap tells where a seasonal curve cannot follow the year, and a map of the count says where a monthly composite would be empty.</p>
       <p><strong>How it works.</strong> It is FORCE's clear-sky observations (the CSO of its time series analysis, Frantz 2019), as <code>zeit.clear_observations</code>. The windows begin on the first day of the month of the first date and go on, <code>months</code> months each, until the one that holds the last date, which is kept whole (FORCE leaves out a last window that starts in the month of its range's end; here every window is made). An observation is valid where its value is not missing: the clouds, the quality band and NoData are missing. In each window the gaps, in days, are those from the start of the window to the first valid observation, between consecutive valid observations, and from the last one to the end of the window. Observations on the same day make no gap, and a window without a valid observation has a count of 0 and one gap as long as the window. Unlike FORCE, which divides some of the statistics by the number of observations instead of the number of gaps, every statistic but the count here is that of the same gaps.</p>

@@ -242,6 +242,32 @@ m &gt;= 0.7 = 3</code></pre>
         <dt>GeoTIFFs</dt><dd><span class="ui">Write GeoTIFFs</span>: the VRTs read once into cloud-optimized GeoTIFFs (DEFLATE, overviews), several dates at a time, as a task in <span class="ui">Tools → Tasks</span>. For a result to keep, to share or to open in another program.</dd>
       </dl>
       <p>The folder keeps the text and the layers it was computed from (<code>calc.json</code>) and the task's log. From the command line, <code>jn SERIES --calc "max(nd(N, R))" --calc-run</code> opens the series, runs the text and adds the result.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the series to the map. The pictures use the annual NDVI stack of the <a href="landtrendr.html">LandTrendr guide</a>.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Raster calculator → Raster calculator</span>.</li>
+              <li>In <span class="ui">Layer a: an image or the files of a series</span>, choose it. In QGIS the layers are always called <code>a</code>, <code>b</code>, <code>c</code> and <code>d</code>; the last two are under <span class="ui">Advanced Parameters</span>.</li>
+              <li>In <span class="ui">Expression</span>, type <code>at(a, 2023) - at(a, 1985)</code>.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Result image</span> is added. An expression that keeps the dates, such as <code>a - mean(a)</code>, writes a series instead.</li>
+            </ol>
+            <p class="pytabs-note">The whole language of this guide works, bands included (<code>(a.nir - a.red) / (a.nir + a.red)</code>). A result with values on both sides of zero gets a red and blue palette.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/calculator-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/calculator-tool.webp"><img src="assets/img/qgis/calculator-tool.jpg" alt="The Raster calculator window in QGIS: the expression at(a, 2023) - at(a, 1985), one input as layer a, layer b empty, cloud-optimized GeoTIFF as the format." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The calculator's window</b> with the expression and the layer <code>a</code>.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/calculator-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/calculator-map.webp"><img src="assets/img/qgis/calculator-map.jpg" alt="QGIS with the Result image over the circle of Rondônia, from dark red (-3237) through white to blue (3237): red over most fields and along the rivers, blue patches at the left." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>NDVI of 2023 minus NDVI of 1985</b>: red is a loss, blue a gain.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="checked">

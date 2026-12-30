@@ -228,7 +228,7 @@ def inside():
             raise ValueError(f"no tool janus:{case['tool']}")
         title = alg.displayName()
         dialog = AlgorithmDialog(alg, False, window)
-        dialog.setParameters(params)
+        dialog.setParameters(params | case.get("shown", {}))    # (no personal folder in a picture)
         dialog.resize(*case.get("window", (1000, 720)))
         dialog.show()
         wait(600)

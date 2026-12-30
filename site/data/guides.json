@@ -477,5 +477,22 @@
     ],
     "figures": 9,
     "thumb": "assets/img/workspace/01-run.jpg"
+  },
+  {
+    "slug": "qgis",
+    "title": "Janus in QGIS",
+    "label": "QGIS plugin",
+    "summary": "Janus's tools in QGIS's Processing toolbox: the inputs, the CPU cores, the maps as layers, batch runs and Python.",
+    "track": "explore",
+    "minutes": 6,
+    "data": null,
+    "learn": [
+      "What it needs",
+      "Where the tools are",
+      "Giving a tool its inputs",
+      "CPU cores"
+    ],
+    "figures": 3,
+    "thumb": "assets/img/qgis/landtrendr-map.jpg"
   }
 ]

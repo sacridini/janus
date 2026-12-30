@@ -178,6 +178,32 @@ T20LNP_20240608T142721_B04_10m.tif
         <p class="h">A filled gap is not an observation</p>
         <p>With <span class="ui">Longest gap</span> at 0, the seven months of each wet season are filled from the curve: right for a tool that needs a value at every step, wrong to read as what the ground did then. Set it (60 days, say) to fill the short gaps only and leave the long ones empty.</p>
       </div>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Data preparation → Regularize series</span>.</li>
+              <li>In <span class="ui">or: folder of the series (one file per date)</span>, pick the folder of the Landsat dates, and type NDVI in <span class="ui">Index or formula instead of a band (NDVI, EVI...)</span>.</li>
+              <li><span class="ui">Step</span> <span class="ui">Monthly</span>, <span class="ui">Value of a period</span> <span class="ui">Median</span>, <span class="ui">Empty periods</span> <span class="ui">Linear interpolation</span>.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>.</li>
+              <li><span class="ui">Run</span>. The folder gets a GeoTIFF for each month, and the first and the last are added to the map.</li>
+            </ol>
+            <p class="pytabs-note">The folder can go straight into another tool. <span class="ui">Build series from files</span>, <span class="ui">Save series as</span> (COG, NetCDF or Zarr) and <span class="ui">Speckle filter</span>, the other steps of this guide, are in the same group.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/series-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/series-tool.webp"><img src="assets/img/qgis/series-tool.jpg" alt="The Regularize series window in QGIS: the folder of the series, NDVI as the index, a monthly step, the median of a period, linear interpolation for the empty ones, an extent." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>: a month per step, the gaps filled.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/series-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/series-map.webp"><img src="assets/img/qgis/series-map.jpg" alt="QGIS with the regular NDVI of August 2026 in greys: dark rectangular fields, light blocks and strips of forest and black rivers, with no gaps." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>The NDVI of August 2026</b>, the last month of the regular series.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="save">

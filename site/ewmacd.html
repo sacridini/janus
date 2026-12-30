@@ -194,6 +194,33 @@
       </div>
       <p>Over this area, 2192 of the 4160 pixels (53%) were disturbed at some point: 672 in 2008, 1303 in 2009 and 217 in 2010. At the last date, 732 pixels are stable, 609 disturbed, 1583 recovered and 1236 in gain. The pine stands are thinned and harvested in rotation, and EWMACD was built to catch the thinning. The 672 that signal in 2008, as soon as monitoring starts, need a closer look: a stand thinned just before 2008, or during the training years, signals right away (as the paper notes), and so does any pixel whose 2008 is unlike its 2005–2007.</p>
       <p>The other maps are layers of their own in the Layers panel. Show one with its eye, or hover the map: the chart keeps the pixel's series and its EWMACD fit, so every colour can be checked against the chart behind it.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li>Add the series to the map. The pictures use the EVI series of the <a href="bfast.html">BFAST guide</a>, one file with a band per date.</li>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Change detection → EWMACD (monitoring)</span>.</li>
+              <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the series. For a folder with a file per date, as in this guide, use <span class="ui">or: folder of the series (one file per date)</span>.</li>
+              <li><span class="ui">Training ends before (year)</span> 0 trains on the first three years. <span class="ui">Control limits (sigmas)</span> 3 and <span class="ui">Persistence (dates)</span> 3 are the defaults.</li>
+              <li>Set <span class="ui">Only this extent</span> to <code>3470000, 3500000, 2590000, 2620000 [EPSG:3035]</code>.</li>
+              <li><span class="ui">Run</span>. <span class="ui">Disturbance date</span>, <span class="ui">Severity (control limits)</span> and <span class="ui">Recovery date</span> are added.</li>
+            </ol>
+            <p class="pytabs-note">On this long series most pixels signal in the first years after training: three years are few to describe the vegetation of twenty-five. Set <span class="ui">Training ends before (year)</span> later for a longer training. <span class="ui">State (last date)</span> and the other maps are lower in the window: set them to <span class="ui">Save to temporary file</span>.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/ewmacd-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/ewmacd-tool.webp"><img src="assets/img/qgis/ewmacd-tool.jpg" alt="The EWMACD window in QGIS: one input, training ends before 0, lambda 0.3, control limits 3 sigmas, persistence 3 dates, an extent, 15 CPU cores." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b> with the extent.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/ewmacd-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/ewmacd-map.webp"><img src="assets/img/qgis/ewmacd-map.jpg" alt="QGIS with the Disturbance date map from dark purple (2004) to yellow (2022): most pixels are purple, with scattered green and yellow ones; white where there was no disturbance." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>Disturbance date</b>: the first signal after the training years.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="strict">

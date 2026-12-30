@@ -172,9 +172,10 @@
       </div>
 <!-- build:python-tabs -->
 <div class="pytabs" data-tabs>
-  <div class="term-tabs pytabs-bar" role="tablist" aria-label="ar_trend: in Janus or in Python" hidden>
+  <div class="term-tabs pytabs-bar" role="tablist" aria-label="ar_trend: in Janus, in Python or in QGIS" hidden>
     <button type="button" role="tab" id="pt-trend-test-janus" aria-controls="pp-trend-test-janus" aria-selected="true" data-tab="janus">In Janus</button>
     <button type="button" role="tab" id="pt-trend-test-python" aria-controls="pp-trend-test-python" aria-selected="false" data-tab="python" tabindex="-1">In Python</button>
+    <button type="button" role="tab" id="pt-trend-test-qgis" aria-controls="pp-trend-test-qgis" aria-selected="false" data-tab="qgis" tabindex="-1">In QGIS</button>
   </div>
   <div class="pytabs-body">
     <div role="tabpanel" id="pp-trend-test-janus" aria-labelledby="pt-trend-test-janus" class="pytabs-panel">
@@ -200,6 +201,26 @@ result = zeit.ar_trend(series, time=<span class="s">'year'</span>, min_valid=<sp
 print(result)
 </code></pre><div class="pycode-btns"><button class="copy" type="button" data-copy="" data-src="assets/python/trend-test.py" aria-label="Copy the whole Python script">Copy</button><a class="copy" href="assets/python/trend-test.py" download="trend-test.py">Download .py</a></div></div>
       <p class="pytabs-note">The code Janus&rsquo;s Copy Python button gives for this pixel and these parameters; it runs with Zeit: the header of the script says which Zeit it needs (<code>pip install zeit-cdts</code>, version 3.2 or later; 3.2.1 for CCDC, CODED and S-CCD). Copy and Download give the same script, with the file&rsquo;s name as it is here (put the script beside your data).</p>
+    </div>
+    <div role="tabpanel" id="pp-trend-test-qgis" aria-labelledby="pt-trend-test-qgis" class="pytabs-panel">
+      <p class="pytabs-h">In QGIS</p>
+      <ol>
+        <li>Add an annual series to the map. The pictures use the NDVI stack of the LandTrendr guide, <code>LT_Stack_NDVI_Rondonia.tif</code>; for the composites of this guide, pick their folder in <span class="ui">or: folder of the series (one file per date)</span> instead.</li>
+        <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Temporal dynamics → AR(1) trend (remotePARTS)</span>.</li>
+        <li>In <span class="ui">Time series: layers open in QGIS, or files</span>, choose the stack. The window stays at its defaults, as in this guide.</li>
+        <li><span class="ui">Run</span>. <span class="ui">Significant slope</span>, <span class="ui">Slope</span> and <span class="ui">p-value</span> are added.</li>
+        <li>Turn on <span class="ui">Significant slope</span>: the slope where p is below 0.05.</li>
+      </ol>
+      <p class="pytabs-note">The pictures show Rondônia, not the coast of this guide. The test of a whole region (PARTS) is not among the QGIS tools: it is in Janus.</p>
+      <figure class="fig">
+        <a href="assets/img/qgis/trend-test-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/trend-test-tool.webp"><img src="assets/img/qgis/trend-test-tool.jpg" alt="The AR(1) trend window in QGIS: one input, trend per year, 0 harmonics, missing dates exact, significance level 0.05." width="1000" height="720" loading="lazy"></picture></a>
+        <figcaption><b>The tool's window</b>, at its defaults.</figcaption>
+      </figure>
+      <figure class="fig">
+        <a href="assets/img/qgis/trend-test-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/trend-test-map.webp"><img src="assets/img/qgis/trend-test-map.jpg" alt="QGIS with the Significant slope map of the Rondônia circle: brown where NDVI falls, teal where it rises, from -122 to 122, white elsewhere; most of the significant pixels are brown." width="1500" height="900" loading="lazy"></picture></a>
+        <figcaption><b>Significant slope</b> in NDVI × 10000 per year: brown falls, teal rises.</figcaption>
+      </figure>
+      <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
     </div>
   </div>
 </div>

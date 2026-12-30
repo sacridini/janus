@@ -193,6 +193,33 @@
         </table>
       </div>
       <p>The best available pixel downloaded 29% of what the medoid did, in 45% of the time. Its target day was the 196th (14 July): 99.4% of its pixels came from 13 July, a clear date, and the rest, near that date's few clouds, from 13 other dates. A pixel had 21 clear observations in the median, 7 at the fewest.</p>
+      <!-- build:qgis -->
+      <div class="pytabs">
+        <div class="pytabs-body">
+          <div class="pytabs-panel">
+            <p class="pytabs-h">In QGIS</p>
+            <ol>
+              <li><span class="ui">Processing → Toolbox</span>, then <span class="ui">Janus → Download data → Satellite series from a catalog</span>.</li>
+              <li><span class="ui">Catalog</span> stays at <span class="ui">Earth Search</span>. In <span class="ui">Collection</span>, type <code>sentinel-2-c1-l2a</code>.</li>
+              <li>Draw the <span class="ui">Area</span> on the map or type it: <code>-63.159, -63.079, -10.165, -10.095 [EPSG:4326]</code>. Choose the days: 1 July to 31 August 2024.</li>
+              <li><span class="ui">Most clouds per scene (%)</span> 40, <span class="ui">Bands</span> <code>blue,green,red,nir,scl</code>.</li>
+              <li>In <span class="ui">What to make</span>, choose <span class="ui">Composite</span>, and <span class="ui">Median</span> below it.</li>
+              <li><span class="ui">Run</span>. The composite is added. In its properties, choose red, green and blue as the bands to show.</li>
+            </ol>
+            <p class="pytabs-note"><span class="ui">What to make</span> also downloads each date as a GeoTIFF, or only writes files that read the images from the internet. <span class="ui">Search a catalog for scenes</span>, in the same group, lists what there is before you download. Copernicus (CDSE) needs access keys, so use it in Janus.</p>
+            <figure class="fig">
+              <a href="assets/img/qgis/stac-tool.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/stac-tool.webp"><img src="assets/img/qgis/stac-tool.jpg" alt="The Satellite series from a catalog window in QGIS: Earth Search, collection sentinel-2-c1-l2a, an area in longitude and latitude, 1 July to 31 August 2024, at most 40% clouds, five bands, a median composite." width="1000" height="720" loading="lazy"></picture></a>
+              <figcaption><b>The tool's window</b>: the collection, the area and the days.</figcaption>
+            </figure>
+            <figure class="fig">
+              <a href="assets/img/qgis/stac-map.jpg"><picture><source type="image/webp" srcset="assets/img/qgis/stac-map.webp"><img src="assets/img/qgis/stac-map.jpg" alt="QGIS with the median composite in natural colours: bare pinkish fields in rectangles, dark green forest blocks and streams, a river at the upper left." width="1500" height="900" loading="lazy"></picture></a>
+              <figcaption><b>The median of July and August 2024</b>, without clouds, in natural colours.</figcaption>
+            </figure>
+            <p class="pytabs-note">What the plugin needs and how it works: <a href="qgis.html">Janus in QGIS</a>.</p>
+          </div>
+        </div>
+      </div>
+      <!-- /build:qgis -->
     </section>
 
     <section id="footprints">
