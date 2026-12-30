@@ -8,3 +8,10 @@ def provider(program: str):
     from .provider import JanusProvider
 
     return JanusProvider(program)
+
+
+def opener(iface, program: str, menu: str):
+    """"Open in Janus" in QGIS's menus, until its `remove()`."""
+    from .open_in import OpenIn
+
+    return OpenIn(iface, program, menu)

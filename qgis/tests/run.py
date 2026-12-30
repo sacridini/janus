@@ -6,11 +6,13 @@
 
 The settings and the profile are made in a temporary folder: nothing of the user's QGIS is read or written. Every run of
 Janus is held to JANUS_TEST_THREADS cores (2). The classes are independent: run in parts, side by side, within the
-cores the machine may give (at most 3 parts at a time of 2 cores each).
+cores the machine may give (at most 3 parts at a time of 2 cores each). JANUS_TEST_LIMIT ends a run that hangs after so
+many seconds, with where it was.
 """
 
 import atexit
 import datetime as dt
+import faulthandler
 import json
 import os
 import shutil
@@ -34,6 +36,9 @@ os.environ.setdefault("JANUS_EXE", str(ROOT.parent / "target" / "release" /
                                        ("janus.exe" if sys.platform == "win32" else "janus")))
 sys.path[:0] = [str(ROOT), str(ROOT / "provider")]
 sys.dont_write_bytecode = True
+# a suite that hangs says where and ends, after so many seconds
+if os.environ.get("JANUS_TEST_LIMIT"):
+    faulthandler.dump_traceback_later(int(os.environ["JANUS_TEST_LIMIT"]), exit=True)
 THREADS = int(os.environ.get("JANUS_TEST_THREADS", "2"))
 JANUS = os.environ["JANUS_EXE"]
 
@@ -46,7 +51,7 @@ QCoreApplication.setOrganizationName("JanusTest")
 QCoreApplication.setApplicationName("JanusTest")
 
 import numpy as np  # noqa: E402
-from osgeo import gdal, osr  # noqa: E402
+from osgeo import gdal, ogr, osr  # noqa: E402
 from qgis.core import (  # noqa: E402
     NULL,
     Qgis,
@@ -96,7 +101,7 @@ if PLUGIN.provider is None:
     raise SystemExit(f"the provider did not load: {PLUGIN.problem}")
 
 from janus_processing import algorithm as algorithm_module  # noqa: E402
-from janus_processing import catalog, compat, process, settings, styles, texts  # noqa: E402
+from janus_processing import catalog, compat, open_in, process, settings, styles, texts  # noqa: E402
 
 CELL, ORIGIN = 30.0, (200000.0, 7500000.0)
 EPSG = 31983
@@ -1259,6 +1264,150 @@ class TestSettings(Case):
         dialog.use.click()
         self.assertEqual(dialog.threads_to_store(), 0)
         self.assertIn(Path(JANUS).name, dialog.detected.text())
+
+
+class Iface:
+    """What the plugin asks of QGIS's window, kept."""
+
+    def __init__(self, selected=()):
+        self.selected, self.said, self.menu, self.custom = list(selected), [], [], []
+
+    def mainWindow(self):
+        return None
+
+    def layerTreeView(self):
+        return mock.Mock(selectedLayersRecursive=lambda: self.selected)
+
+    def activeLayer(self):
+        return None
+
+    def messageBar(self):
+        return mock.Mock(pushMessage=lambda title, text, level: self.said.append(text))
+
+    def addPluginToMenu(self, _menu, action):
+        self.menu.append(action)
+
+    def removePluginMenu(self, _menu, action):
+        self.menu.remove(action)
+
+    def addCustomActionForLayerType(self, action, _menu, kind, _all):
+        self.custom.append((action, kind))
+
+    def removeCustomActionForLayerType(self, action):
+        self.custom = [c for c in self.custom if c[0] is not action]
+
+
+class TestOpenIn(Case):
+    """"Open in Janus": `janus open`, with an inbox of the test's own and no window opened."""
+
+    def raster(self, path):
+        layer = QgsRasterLayer(str(path), Path(path).stem, "gdal")
+        self.assertTrue(layer.isValid())
+        return layer
+
+    def vector(self, path, layers=("a",)):
+        srs = osr.SpatialReference()
+        srs.ImportFromEPSG(EPSG)
+        store = ogr.GetDriverByName("GPKG").CreateDataSource(str(path))
+        for name in layers:
+            made = store.CreateLayer(name, srs, ogr.wkbPoint)
+            made.CreateField(ogr.FieldDefn("kind", ogr.OFTString))
+            for x, kind in ((200015, "x"), (200045, "y")):
+                f = ogr.Feature(made.GetLayerDefn())
+                f.SetField("kind", kind)
+                f.SetGeometry(ogr.CreateGeometryFromWkt(f"POINT ({x} 7499985)"))
+                made.CreateFeature(f)
+        del made, store
+        return str(path)
+
+    def test_what_is_asked(self):
+        rasters = [self.raster(f) for f in files(data("annual"))[:3]]
+        paths = [str(Path(r.source())) for r in rasters]
+        same = [[os.path.normcase(p) for p in open_in.request(rasters[:n], False)[0]] for n in (1, 3)]
+        self.assertEqual(same, [[os.path.normcase(p) for p in paths[:n]] for n in (1, 3)])
+        # a raster alone: its folder's series; several: theirs, whatever the order they were selected in
+        folder = open_in.request(rasters[:1], True)[0]
+        self.assertEqual([os.path.normcase(f) for f in folder], [os.path.normcase(str(Path(paths[0]).parent))])
+        series = open_in.request([rasters[2], rasters[0], rasters[0]], True)[0]
+        self.assertEqual([[os.path.normcase(p) for p in s] for s in series],
+                         [[os.path.normcase(p) for p in (paths[0], paths[2])]])
+        with self.assertRaises(QgsProcessingException):
+            open_in.request([], False)
+        with self.assertRaises(QgsProcessingException):
+            open_in.request([places()], True)
+
+    def test_vectors(self):
+        whole = QgsVectorLayer(self.vector(self.dir / "one.gpkg"), "one", "ogr")
+        (path,), told = open_in.request([whole], False)
+        self.assertEqual((os.path.normcase(path), told), (os.path.normcase(str(self.dir / "one.gpkg")), []))
+        # what no file is whole: copied, and told
+        filtered = QgsVectorLayer(self.vector(self.dir / "two.gpkg"), "a: filtered?", "ogr")
+        self.assertTrue(filtered.setSubsetString("kind = 'x'"))
+        of_many = QgsVectorLayer(self.vector(self.dir / "many.gpkg", ("a", "b")) + "|layername=b", "b", "ogr")
+        for layer, count in ((filtered, 1), (of_many, 2), (places(), places().featureCount())):
+            (path,), told = open_in.request([layer], False)
+            store = ogr.Open(path)
+            self.assertEqual((store.GetLayerCount(), store.GetLayer(0).GetFeatureCount(), len(told)), (1, count, 1))
+            self.assertIn("kind", [f.GetName() for f in store.GetLayer(0).schema])
+
+    def test_the_menus_and_a_request_taken_by_the_open_window(self):
+        inbox = self.dir / "inbox"
+        inbox.mkdir()
+        (inbox / "alive-1").write_bytes(b"")    # (a window that watches: this test)
+        layer = self.raster(files(data("annual"))[0])
+        iface = Iface([layer])
+        opener = open_in.OpenIn(iface, JANUS, "Janus")
+        self.assertEqual([a.text() for a in iface.menu], [open_in.OPEN, open_in.SERIES])
+        self.assertEqual(len(iface.custom), 3)
+        with mock.patch.dict(os.environ, {"JANUS_INBOX": str(inbox)}):
+            iface.menu[0].trigger()
+        taken, until = None, time.monotonic() + 30
+        while taken is None and time.monotonic() < until:
+            for f in inbox.glob("*.json"):
+                taken = json.loads(f.read_text("utf-8"))
+                f.unlink()
+            time.sleep(0.02)
+        self.assertEqual([os.path.normcase(p) for p in taken["paths"]],
+                         [os.path.normcase(str(Path(layer.source())))])
+        self.end(opener)
+        self.assertEqual(iface.said, ["Opening in Janus..."])
+        opener.remove()
+        self.assertEqual((iface.menu, iface.custom), ([], []))
+
+    def end(self, opener):
+        p, folder = opener.running[0]
+        self.assertIsNotNone(p.wait(30))
+        opener.look()
+        self.assertFalse(opener.running or folder.exists())
+
+    def test_a_failure_is_told(self):
+        iface = Iface()
+        opener = open_in.OpenIn(iface, JANUS, "Janus")
+        iface.menu[0].trigger()
+        self.assertIn("Select a layer first", iface.said[-1])
+        opener.start([])    # (Janus refuses a request with nothing in it)
+        self.end(opener)
+        self.assertIn("paths", iface.said[-1])
+        opener.remove()
+
+    def test_the_plugin_puts_it_in_and_takes_it_out(self):
+        iface = Iface()
+        registry = QgsApplication.processingRegistry()
+        # (the tools read anew, as in a QGIS of its own, those of the other tests put back after)
+        with mock.patch.dict(sys.modules), mock.patch.object(registry, "addProvider"), \
+                mock.patch.object(registry, "removeProvider"):
+            for name in [n for n in sys.modules if n.split(".")[0] == locate.PACKAGE]:
+                del sys.modules[name]
+            whole = janus_qgis.classFactory(iface)
+            whole.initGui()
+            self.assertEqual((whole.problem, len(iface.menu), len(iface.custom)), ("", 4, 3))
+            # loaded again, as Settings and Check installation do: still once
+            whole._remove()
+            self.assertEqual((len(iface.menu), len(iface.custom)), (2, 0))
+            whole.initProcessing()
+            self.assertEqual((whole.problem, len(iface.menu), len(iface.custom)), ("", 4, 3))
+            whole.unload()
+        self.assertEqual((iface.menu, iface.custom), ([], []))
 
 
 class TestProcess(Case):

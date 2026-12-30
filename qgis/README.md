@@ -8,6 +8,8 @@ downloads, data preparation, the raster calculator, the classifiers, vectors and
 - `janus_qgis/`: the plugin that goes into a QGIS profile. A thin loader: it finds Janus and loads the tools that come
   with it (a `qgis/` folder beside the program), so they are always those of the version installed. Plugins > Janus has
   "Settings..." (CPU cores by default, the program to use) and "Check installation...".
+- "Open in Janus" and "Open as a time series in Janus" (`provider/janus_processing/open_in.py`): the layers selected
+  shown in Janus's own window by `janus open request.json`, from Plugins > Janus and a layer's right-click menu.
 - `provider/janus_processing/`: the tools, to be shipped with Janus. The forms are made from the catalogue Janus gives,
   kept in the profile (`janus/catalog.json`) until the program changes.
 - `tests/run.py`: the tests, run by QGIS's own Python, in a profile of their own:
@@ -20,6 +22,9 @@ downloads, data preparation, the raster calculator, the classifiers, vectors and
   loss planted in a year, a shift in pixels, numpy's or GDAL's own result). `TestDownloads` needs the internet.
 - `../tools/qgis_shots.py`: the guides' real examples (`tools/qgis_cases.json`) run in QGIS's own window, off the screen,
   checked against the values published in the guides and photographed for the site.
+
+The CI (`qgis-test` of `.github/workflows/build.yml`) runs the tests on Linux in QGIS 3.34, 3.40, 3.44 and 4.4 with the
+packaged Janus, all but `TestDownloads`.
 
 ## Inputs
 
@@ -73,4 +78,4 @@ manager. `JANUS_QGIS_PROFILES` names another folder with `QGIS3/` and `QGIS4/` (
 For development: `JANUS_QGIS_TOOLS` set to `qgis/provider` before QGIS starts, or `provider/janus_processing/` copied
 to `target/release/qgis/`, and `target/release/jn qgis install`.
 
-`MIN_JANUS` in `catalog.py` changes at the release that ships `janus tools`.
+`MIN_JANUS` in `catalog.py`: the first Janus with `janus tools`.

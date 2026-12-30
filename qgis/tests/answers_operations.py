@@ -156,6 +156,10 @@ class TestPreparation(Operations):
                     self.assertTrue(base.Path(out).is_dir())
                     self.assertTrue(any(base.Path(out).iterdir()))
                     continue
+                if ext == ".nc" and not any(gdal.GetDriverByName(d) for d in ("netCDF", "HDF5")):
+                    # (a QGIS without either driver cannot read it: NetCDF 4's signature)
+                    self.assertEqual(base.Path(out).read_bytes()[:4], b"\x89HDF")
+                    continue
                 ds = gdal.Open(out)
                 if ds.RasterCount == 0:
                     ds = gdal.Open(next(n for n, _ in ds.GetSubDatasets()))

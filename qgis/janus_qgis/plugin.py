@@ -154,6 +154,7 @@ class JanusPlugin:
     def __init__(self, iface):
         self.iface = iface
         self.provider = None
+        self.opener = None    # "Open in Janus" (janus_processing/open_in.py)
         self.actions = []
         self.problem = ""
         self._folder = None
@@ -183,7 +184,10 @@ class JanusPlugin:
             sys.path.insert(0, self._folder)
             package = importlib.import_module(locate.PACKAGE)
             self.provider = package.provider(str(found.program))
+            if self.iface is not None and hasattr(package, "opener"):
+                self.opener = package.opener(self.iface, str(found.program), MENU)
         except Exception as e:  # noqa: BLE001 (a broken installation must not stop QGIS)
+            self.provider = None
             self._forget()
             self._say(str(e) if type(e).__name__ == "JanusError" else
                       f"The tools of {found.program} were not loaded: {e}", "Download", self._download)
@@ -199,6 +203,9 @@ class JanusPlugin:
         self._remove()
 
     def _remove(self):
+        if self.opener is not None:
+            self.opener.remove()
+            self.opener = None
         if self.provider is not None:
             QgsApplication.processingRegistry().removeProvider(self.provider)
             self.provider = None

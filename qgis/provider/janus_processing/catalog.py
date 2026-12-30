@@ -13,8 +13,8 @@ from . import process
 PROTOCOL = 1    # what this plugin understands of `tools` and `run`
 FORMAT = 2      # of the catalogue as kept: raised when what _good asks of it changes, so that it is asked again
 # the first Janus with `tools` and `run`. An older one opens its window on arguments it does not know, so it is not
-# asked: this changes at the release that ships them
-MIN_JANUS = "1.37.0"
+# asked
+MIN_JANUS = "2.0.0"
 
 
 class JanusError(Exception):
