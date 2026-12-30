@@ -6,7 +6,7 @@ from pathlib import Path
 from qgis.core import Qgis, QgsApplication, QgsMessageLog, QgsProcessingProvider
 from qgis.PyQt.QtGui import QIcon
 
-from . import catalog, operations, settings, texts
+from . import catalog, operations, settings, texts, widgets
 from .algorithm import JanusAlgorithm
 from .params import Unsupported, check_supported
 
@@ -22,11 +22,13 @@ class JanusProvider(QgsProcessingProvider):
 
     def load(self):
         settings.add(self.icon())
+        widgets.register()
         self.refreshAlgorithms()
         return True
 
     def unload(self):
         settings.remove()
+        widgets.unregister()
 
     def loadAlgorithms(self):
         colormaps = self.catalogue["colormaps"]

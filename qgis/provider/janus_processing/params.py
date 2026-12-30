@@ -19,7 +19,7 @@ from qgis.core import (
     QgsProcessingParameterString,
 )
 
-from . import compat, settings
+from . import compat, settings, widgets
 
 # the kinds of parameter and of input this plugin knows; a newer Janus may have others
 KINDS = ("int", "float", "bool", "enum", "text", "multi", "file", "series", "layers", "folder", "patterns",
@@ -227,7 +227,9 @@ def help_html(tool, folder_results, outputs):
 
 
 def _wrapper(parameter, labels):
-    parameter.setMetadata({"widget_wrapper": {"class": f"{__package__}.widgets.LabelledEnum", "labels": labels}})
+    # (QGIS 3 takes the class, QGIS 4.4 the type: see widgets.py)
+    maker = {"class": f"{__package__}.widgets.LabelledEnum"} if widgets.WidgetWrapper else {"widget_type": widgets.WIDGET}
+    parameter.setMetadata({"widget_wrapper": {"labels": labels, **maker}})
 
 
 def qa_rule():

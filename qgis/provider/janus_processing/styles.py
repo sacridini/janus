@@ -8,6 +8,7 @@ import numpy as np
 from osgeo import gdal
 from processing.core.ProcessingConfig import ProcessingConfig
 from qgis.core import (
+    QgsApplication,
     QgsBasicNumericFormat,
     QgsCategorizedSymbolRenderer,
     QgsColorRampLegendNodeSettings,
@@ -155,9 +156,10 @@ def chosen(algorithm, output):
     """Whether the user chose a style for this output ("Edit rendering styles for outputs") or for every raster."""
     try:
         from processing.gui.RenderingStyles import RenderingStyles
-    except ImportError:
-        from processing.core.RenderingStyles import RenderingStyles    # (in case a later QGIS moves it)
-    return bool(RenderingStyles.getStyle(algorithm, output) or
+        style = RenderingStyles.getStyle(algorithm, output)
+    except ImportError:    # (QGIS 4.4)
+        style = QgsApplication.processingRegistry().defaultStyleRegistry().defaultStyleForOutput(algorithm, output)
+    return bool(style or
                 ProcessingConfig.getSetting(ProcessingConfig.RASTER_STYLE))
 
 

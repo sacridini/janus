@@ -49,6 +49,7 @@ import numpy as np  # noqa: E402
 from osgeo import gdal, osr  # noqa: E402
 from qgis.core import (  # noqa: E402
     NULL,
+    Qgis,
     QgsApplication,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
@@ -82,7 +83,6 @@ assert str(TEMP) in QgsSettings().fileName().replace("/", os.sep), f"settings no
 
 import processing  # noqa: E402
 from processing.core.Processing import Processing  # noqa: E402
-from processing.gui.RenderingStyles import RenderingStyles  # noqa: E402
 
 Processing.initialize()
 
@@ -474,8 +474,10 @@ class TestProvider(Case):
         self.assertEqual(names("snic")["OUTPUT_POLYGONS"].type(), "vectorDestination")
 
     def test_the_list_of_several_in_every_window(self):
-        from processing.gui.wrappers import WidgetWrapperFactory
-
+        try:
+            from processing.gui.wrappers import WidgetWrapperFactory
+        except ImportError:
+            self.skipTest("QGIS 4.4 makes it from a factory: the next test")
         param = self.algorithm("temporal_metrics")
         definition = param.parameterDefinition("METRICS").clone()
         for window in ("AlgorithmDialog", "BatchAlgorithmDialog", "ModelerParametersDialog"):
@@ -488,6 +490,28 @@ class TestProvider(Case):
             self.assertEqual(wrapper.value(), ["max", "std"], window)
             wrapper.setValue([])
             self.assertEqual(wrapper.value(), [], window)
+
+    def test_the_list_of_several_from_the_factory(self):
+        from janus_processing import widgets
+        from qgis.gui import QgsGui
+
+        if widgets.WidgetWrapper:
+            self.skipTest("this QGIS makes it from the class: the test before")
+        from qgis.PyQt.QtWidgets import QWidget
+        alg = self.algorithm("temporal_metrics")
+        definition, context = alg.parameterDefinition("METRICS"), QgsProcessingContext()
+        for mode in (Qgis.ProcessingMode.Standard, Qgis.ProcessingMode.Batch, Qgis.ProcessingMode.Modeler):
+            window = QWidget()
+            wrapper = QgsGui.processingGuiRegistry().createParameterWidgetWrapper(definition, mode)
+            combo = wrapper.createWrappedWidget(context)
+            combo.setParent(window)
+            self.assertEqual(wrapper.parameterValue(), list(definition.defaultValue()), mode)
+            text = combo.itemText(definition.options().index("p25"))
+            self.assertTrue(text.startswith("25th percentile"), text)
+            wrapper.setParameterValue(["max", "std"], context)
+            self.assertEqual(wrapper.parameterValue(), ["max", "std"], mode)
+            wrapper.setParameterValue([], context)
+            self.assertEqual(wrapper.parameterValue(), [], mode)
 
     def test_the_form(self):
         alg = self.algorithm("landtrendr")
@@ -770,15 +794,23 @@ class TestStyle(Case):
 
     def test_a_file_of_the_users_keeps_its_name(self):
         project = self.load({"SERIES_FOLDER": data("annual"), "OUTPUT_YOD": str(self.dir / "my_map.tif")})
-        self.assertEqual([v.name() for v in project.mapLayers().values()], ["my_map"])
+        # (QGIS 4.4 names every tool's layer by the output, its own tools' too)
+        by_file = Qgis.versionInt() < 40400
+        self.assertEqual([v.name() for v in project.mapLayers().values()], ["my_map" if by_file else "Year of detection"])
         self.assertEqual(next(iter(project.mapLayers().values())).renderer().type(), "singlebandpseudocolor")
 
     def test_a_style_chosen_by_the_user_is_kept(self):
         layer = QgsRasterLayer(files(data("annual"))[0], "x")
         qml = str(self.dir / "grey.qml")
         layer.saveNamedStyle(qml)
-        RenderingStyles.styles["janus:landtrendr"] = {"OUTPUT_YOD": qml}
-        self.addCleanup(RenderingStyles.styles.pop, "janus:landtrendr")
+        try:
+            from processing.gui.RenderingStyles import RenderingStyles
+            RenderingStyles.styles["janus:landtrendr"] = {"OUTPUT_YOD": qml}
+            self.addCleanup(RenderingStyles.styles.pop, "janus:landtrendr")
+        except ImportError:    # (QGIS 4.4)
+            kept = QgsApplication.processingRegistry().defaultStyleRegistry()
+            kept.setDefaultStyleForOutput("janus:landtrendr", "OUTPUT_YOD", qml)
+            self.addCleanup(kept.setDefaultStyleForOutput, "janus:landtrendr", "OUTPUT_YOD", "")
         project = self.load({"SERIES_FOLDER": data("annual"), "OUTPUT_YOD": "TEMPORARY_OUTPUT",
                              "OUTPUT_MAGNITUDE": "TEMPORARY_OUTPUT"})
         by = {v.name(): v.renderer().type() for v in project.mapLayers().values()}
