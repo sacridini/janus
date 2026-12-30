@@ -2711,6 +2711,13 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   resultado fica acima da barra de cores, e a data da série não aparece quando só há resultados à vista. Falta: um
   `Ctrl+V` de verdade no teclado, também num Mac; os GeoPackages em `pasted/` se acumulam; um texto de dezenas de MB
   segura a interface por alguns segundos.
+- 2.0.0: o Janus no QGIS (`qgis/`, 3.34 a 4.x): 71 ferramentas no Processing, calculadas pelo Janus em outro processo
+  (`janus tools --json`, `janus run job.json`); "Open in Janus" nas camadas do QGIS (`janus open request.json`, pela
+  inbox da janela aberta); o plugin posto nos perfis pelo instalador, por Help → QGIS plugin... ou por
+  `jn qgis install`; a aba "In QGIS" em 24 guias e a página `site/qgis.html`; 49 paletas novas; a janela aberta
+  continua a atender o `open_in_janus` do MCP depois dos primeiros 15 s; o Janus não trava mais ao sair. Testes em
+  `qgis/tests`, no CI em QGIS 3.34, 3.40, 3.44 e 4.4 no Linux. Falta: cliques de verdade no QGIS num Mac e no Linux; o
+  download do CHIRPS pelo plugin (o servidor estava fora do ar em 2026-12-30).
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
