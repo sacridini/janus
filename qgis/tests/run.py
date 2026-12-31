@@ -1493,13 +1493,11 @@ class TestLocate(Case):
 
 
 def main():
-    """Runs the tests of the script called and ends at once with their result: QGIS 4.4 on Linux crashes when Python
-    takes its objects down at the end, after every test has passed."""
+    """Runs the tests of the script called, then ends QGIS before Python: QGIS 4.4 crashes in a script that opened a
+    vector layer and leaves without exitQgis (seen on Linux without Janus too)."""
     ended = unittest.main(verbosity=2, exit=False).result
-    shutil.rmtree(TEMP, True)
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(0 if ended.wasSuccessful() and ended.testsRun else 1)
+    APP.exitQgis()
+    sys.exit(0 if ended.wasSuccessful() and ended.testsRun else 1)
 
 
 if __name__ == "__main__":
