@@ -803,10 +803,12 @@ class TestStyle(Case):
 
     def test_a_file_of_the_users_keeps_its_name(self):
         project = self.load({"SERIES_FOLDER": data("annual"), "OUTPUT_YOD": str(self.dir / "my_map.tif")})
-        # (QGIS 4.4 names every tool's layer by the output, its own tools' too)
-        by_file = Qgis.versionInt() < 40400
-        self.assertEqual([v.name() for v in project.mapLayers().values()], ["my_map" if by_file else "Year of detection"])
-        self.assertEqual(next(iter(project.mapLayers().values())).renderer().type(), "singlebandpseudocolor")
+        layer, = project.mapLayers().values()
+        # (QGIS 4.4 names every tool's layer by the output, its own tools' too; and any QGIS a file it takes for a
+        # temporary one: on Linux all of /tmp, where these tests write)
+        by_file = Qgis.versionInt() < 40400 and not layer.isTemporary()
+        self.assertEqual(layer.name(), "my_map" if by_file else "Year of detection")
+        self.assertEqual(layer.renderer().type(), "singlebandpseudocolor")
 
     def test_a_style_chosen_by_the_user_is_kept(self):
         layer = QgsRasterLayer(files(data("annual"))[0], "x")
@@ -1478,8 +1480,9 @@ class TestLocate(Case):
         janus = self.program("app", program)
         jn = self.program("app", "bin", "jn.com" if sys.platform == "win32" else "jn")
         os.chmod(jn, 0o755)
-        with mock.patch.dict(os.environ, {"PATH": str(jn.parent), "JANUS_EXE": "", "LOCALAPPDATA": str(self.dir),
-                                          "ProgramFiles": str(self.dir)}):
+        # (no Janus in the installers' places, which come before the PATH: the CI has one in /opt/janus)
+        with mock.patch.object(locate, "_places", return_value=[]), \
+                mock.patch.dict(os.environ, {"PATH": str(jn.parent), "JANUS_EXE": ""}):
             self.assertEqual(locate.find().program, janus.resolve())
 
     def test_no_janus(self):
@@ -1489,5 +1492,15 @@ class TestLocate(Case):
                 self.assertIsNone(locate.find())
 
 
+def main():
+    """Runs the tests of the script called and ends at once with their result: QGIS 4.4 on Linux crashes when Python
+    takes its objects down at the end, after every test has passed."""
+    ended = unittest.main(verbosity=2, exit=False).result
+    shutil.rmtree(TEMP, True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0 if ended.wasSuccessful() and ended.testsRun else 1)
+
+
 if __name__ == "__main__":
-    unittest.main(argv=[sys.argv[0], *sys.argv[1:]], verbosity=2)
+    main()

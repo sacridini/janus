@@ -10,8 +10,6 @@ The answers are written from what the data were made with, never from what a too
 
 import csv
 import datetime as dt
-import sys
-import unittest
 
 import numpy as np
 import run as base
@@ -708,4 +706,4 @@ class TestSpace(Answers):
 
 
 if __name__ == "__main__":
-    unittest.main(argv=[sys.argv[0], *sys.argv[1:]], verbosity=2)
+    base.main()

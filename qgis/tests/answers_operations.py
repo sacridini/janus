@@ -7,7 +7,6 @@ against numpy, GDAL and the data's known answer. As answers.py; TestDownloads ne
 
 import csv
 import datetime as dt
-import unittest
 
 import answers as known
 import numpy as np
@@ -490,4 +489,4 @@ class TestDownloads(Operations):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    base.main()
