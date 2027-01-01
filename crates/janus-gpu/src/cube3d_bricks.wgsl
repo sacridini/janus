@@ -1,11 +1,14 @@
-// The bricks of the 3D cube (cube3d.rs): for each block of 8 x 8 x 4 voxels, its smallest and largest value and
-// whether it holds any gap (nodata of a pixel that has a value at some date) and any value, so that the walk crosses in one step those with nothing to show.
-// A brick an invocation; empty slots hold neither.
+// The bricks of the 3D cube (cube3d.rs): for each block of 4 x 4 x 4 voxels, whether it holds any gap (nodata of a
+// pixel that has a value at some date; z) and any value (w), so that the walk crosses in one step those with
+// nothing to show. A brick an invocation; empty slots hold neither. Made a slab of brick layers a submission (cube3d.rs), so that a
+// slow GPU is never busy long with one.
 
 @group(0) @binding(0) var cube: texture_2d_array<f32>;
 @group(0) @binding(1) var<storage, read> slots: array<i32>;
-@group(0) @binding(2) var out: texture_storage_3d<rgba32float, write>;
+@group(0) @binding(2) var out: texture_storage_3d<rgba8unorm, write>;
 @group(0) @binding(3) var stats0: texture_2d<f32>;
+// x: the slab's first layer of bricks, y: how many
+@group(0) @binding(4) var<uniform> slab: vec4<u32>;
 
 // NaN by its bits: compilers may fold x != x away.
 fn is_nan(x: f32) -> bool {
@@ -15,14 +18,13 @@ fn is_nan(x: f32) -> bool {
 @compute @workgroup_size(4, 4, 4)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let count = textureDimensions(out);
-    if (id.x >= count.x || id.y >= count.y || id.z >= count.z) {
+    let brick = vec3<u32>(id.xy, id.z + slab.x);
+    if (brick.x >= count.x || brick.y >= count.y || brick.z >= count.z || id.z >= slab.y) {
         return;
     }
     let size = vec3<u32>(textureDimensions(cube), arrayLength(&slots));
-    let lo = id * vec3<u32>(8u, 8u, 4u);
-    let hi = min(lo + vec3<u32>(8u, 8u, 4u), size);
-    var mn = 3.0e38;
-    var mx = -3.0e38;
+    let lo = brick * vec3<u32>(4u, 4u, 4u);
+    let hi = min(lo + vec3<u32>(4u, 4u, 4u), size);
     var nodata = 0.0;
     var valid = 0.0;
     for (var z = lo.z; z < hi.z; z++) {
@@ -38,11 +40,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     }
                 } else {
                     valid = 1.0;
-                    mn = min(mn, v);
-                    mx = max(mx, v);
                 }
             }
         }
     }
-    textureStore(out, id, vec4<f32>(mn, mx, nodata, valid));
+    textureStore(out, brick, vec4<f32>(0.0, 0.0, nodata, valid));
 }

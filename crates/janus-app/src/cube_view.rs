@@ -3,7 +3,13 @@
 //! target of its own, and only when something changed; its edges, ticks and labels are egui's, from the same
 //! projection. Values: every valid voxel in the map's colours. Gaps: only the nodata of pixels that have a value
 //! at some date. Equal steps between dates, the newest on top; a spectrum's shortest wavelength on top, its RGB
-//! composite on that face, empty where it breaks. `--measure-cube` times the drawing.
+//! composite on that face, empty where it breaks.
+//!
+//! So that a slow GPU does not stutter, no submission is longer than a few ms (janus_gpu::cube_quality): the
+//! submissions are timed without waiting for them, one at a time; while the camera moves the picture is drawn
+//! smaller as needed; once still it is refined in bands at full size; the bricks are made in slabs. Nothing is drawn
+//! again once the still picture is whole. JANUS_CUBE_SLOWDOWN=N takes the GPU for N times slower, to see here what a
+//! slow one does. `--measure-cube` times the drawing.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -12,7 +18,8 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use janus_cube::CubeInfo;
 use janus_cube::multidim::format_g;
-use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Renderer, Show, Voxels, WARM};
+use janus_gpu::cube_quality::{self, BUDGET_MS, Quality};
+use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Renderer, Show, Started, Timing, Voxels, WARM};
 use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
 use crate::analysis::{colour_scale, colour_scale_width, percent};
@@ -23,12 +30,14 @@ use crate::theme;
 
 /// Analysis' tab of the cube.
 pub const TAB: usize = 13;
-/// The target the block is drawn into.
-pub const CUBE_SLOT: i32 = 97;
+/// The targets the block is drawn into: one shown while the next is drawn in the other.
+pub const CUBE_SLOTS: [i32; 2] = [97, 95];
 /// The camera is taken for moving this long after its last change: one ray a pixel meanwhile.
 const MOVING: Duration = Duration::from_millis(200);
 const LINE: Color32 = Color32::from_gray(215);
 const LONG: Color32 = Color32::from_rgb(255, 153, 51);
+/// With this many dates or fewer each one is labelled, where the labels fit.
+const FEW_DATES: usize = 12;
 
 pub struct CubeView {
     pub show: Show,
@@ -37,12 +46,22 @@ pub struct CubeView {
     pub camera: Camera,
     /// the pipelines, made when the tab is first opened
     renderer: Option<Renderer>,
-    /// what the target holds (None: nothing, or released)
-    drawn: Option<u64>,
+    /// what the GPU takes and what is drawn at once
+    quality: Quality,
+    /// the picture shown
+    front: Option<Front>,
+    /// the submission the GPU has (never more than one)
+    job: Option<Job>,
+    /// the still picture under way
+    refine: Option<Refine>,
+    /// the still picture of what is asked for is shown whole
+    settled: bool,
     /// the statistics the bricks were made with
     bricks_stats: Option<u64>,
-    /// drawn with the still camera's rays
-    still: bool,
+    /// JANUS_CUBE_SLOWDOWN: the GPU taken for this many times slower
+    slowdown: f64,
+    /// the panel asked for in a window of its own (app.rs)
+    pub own_window: bool,
     moved: Option<Instant>,
     /// the image's ground (the cube's id, its width and height, whether north is up)
     ground: Option<(u64, [f64; 2], bool)>,
@@ -53,16 +72,62 @@ pub struct CubeView {
     gaps: Option<(u64, f64, f64)>,
 }
 
+/// A picture in one of CUBE_SLOTS.
+#[derive(Clone, Copy)]
+struct Front {
+    slot: i32,
+    /// what it was drawn from
+    key: u64,
+    /// the still picture (not the moving one, small and one ray a pixel)
+    full: bool,
+    /// its camera over the whole panel, for the edges, the labels and the pointer's voxel
+    projection: Projection,
+}
+
+/// A submission being timed.
+struct Job {
+    timing: Timing,
+    work: Work,
+}
+
+enum Work {
+    /// a slab of bricks of these voxels
+    Bricks(u64),
+    /// the moving picture: its view and its rays
+    Picture(usize, f64),
+    /// a band of the still picture: its view, its rays and its rows
+    Band(usize, f64, u32),
+}
+
+/// The still picture under way, band by band.
+struct Refine {
+    key: u64,
+    next: u32,
+    /// the last band's rows and ms
+    last: Option<(u32, f64)>,
+    rays: f64,
+    ms: f64,
+    pieces: u32,
+    longest: f64,
+    started: Instant,
+}
+
 impl Default for CubeView {
     fn default() -> Self {
+        let slowdown = std::env::var("JANUS_CUBE_SLOWDOWN").ok().and_then(|v| v.parse::<f64>().ok());
         CubeView {
             show: Show::Values,
             height: 0.7,
             camera: Camera::isometric(),
             renderer: None,
-            drawn: None,
+            quality: Quality::default(),
+            front: None,
+            job: None,
+            refine: None,
+            settled: false,
             bricks_stats: None,
-            still: false,
+            slowdown: slowdown.filter(|v| v.is_finite()).map_or(1.0, |v| v.clamp(1.0, 1000.0)),
+            own_window: false,
             moved: None,
             ground: None,
             range: None,
@@ -184,11 +249,22 @@ fn ticks(info: &CubeInfo, axis: &[Option<usize>], least: f64) -> Vec<(f64, Strin
             out
         });
     }
+    // a few dates: each one, where the labels fit; else every so many
+    let dates = || {
+        let step = (least.ceil() as usize).max(1);
+        (0..n)
+            .step_by(step)
+            .filter_map(|k| axis[k].map(|d| (k as f64 + 0.5, info.layers[d].label.clone())))
+            .collect::<Vec<_>>()
+    };
+    if info.time_is_date && n <= FEW_DATES && least <= 1.0 {
+        return dates();
+    }
     if info.time_is_date {
         let year = |t: f64| i64::from(janus_cube::dates::civil_from_days((t / 86400.0).floor() as i64).0);
         let years: Vec<i64> = (0..n).filter_map(|k| time(k).map(year)).collect();
         let (Some(&first), Some(&last)) = (years.first(), years.last()) else { return Vec::new() };
-        let out = spaced(&[1, 2, 5, 10, 20, 50], &|step| {
+        let out = spaced(&[1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 50], &|step| {
             (first + 1..=last)
                 .filter(|y| y % step == 0)
                 .filter_map(|y| Some((years.iter().position(|&v| v >= y)? as f64, y.to_string())))
@@ -196,6 +272,9 @@ fn ticks(info: &CubeInfo, axis: &[Option<usize>], least: f64) -> Vec<(f64, Strin
         });
         if out.len() >= 2 {
             return out;
+        }
+        if n <= FEW_DATES && dates().len() >= 2 {
+            return dates();
         }
         // within a year or two: the first and the last date
         let label = |k: usize| axis[k].map_or_else(String::new, |d| info.layers[d].label.clone());
@@ -230,9 +309,9 @@ const NORMALS: [[f32; 3]; 6] =
     [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, 1.0]];
 
 impl State {
-    /// The tab's target and bricks released once it is closed (the panel closed, another tab, another data).
+    /// The tab's targets and bricks released once it is closed (the panel closed, another tab, another data).
     pub(crate) fn pump_cube(&mut self) {
-        if self.cube_view.drawn.is_none() {
+        if self.cube_view.front.is_none() && self.cube_view.job.is_none() {
             return;
         }
         let shown = self.analysis.show && self.session.is_some() && self.shown_analysis_tab() == TAB;
@@ -243,15 +322,20 @@ impl State {
     }
 
     fn release_cube(&mut self) {
-        self.cube_view.drawn = None;
+        self.cube_view.front = None;
+        self.cube_view.job = None;
+        self.cube_view.refine = None;
+        self.cube_view.settled = false;
         if let Some(r) = &mut self.cube_view.renderer {
             r.drop_bricks();
         }
-        if let Some(gpu) = &mut self.gpu {
-            gpu.release_target(CUBE_SLOT);
-        }
-        if let Some(id) = self.map_textures.remove(&CUBE_SLOT) {
-            self.render_state.renderer.write().free_texture(&id);
+        for slot in CUBE_SLOTS {
+            if let Some(gpu) = &mut self.gpu {
+                gpu.release_target(slot);
+            }
+            if let Some(id) = self.map_textures.remove(&slot) {
+                self.render_state.renderer.write().free_texture(&id);
+            }
         }
     }
 
@@ -261,8 +345,7 @@ impl State {
             return true;
         }
         let Some(s) = &self.session else { return true };
-        self.cube_view.drawn.is_some()
-            && self.cube_view.still
+        self.cube_view.settled
             && s.uploaded.iter().all(|&u| u)
             && (self.cube_view.show == Show::Values || s.stats.is_some())
     }
@@ -350,6 +433,34 @@ impl State {
     /// Analysis > Cube.
     pub(crate) fn cube_tab(&mut self, ui: &mut Ui) {
         let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return };
+        let scene = self.cube_scene();
+        // a wide, low panel (the default one): the controls beside the block, which keeps the whole height
+        let scale = crate::fit::scale_of(ui.ctx());
+        let room = ui.available_size();
+        if room.x >= 600.0 * scale && room.y < 330.0 * scale {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    let w = 200.0 * scale;
+                    ui.set_width(w);
+                    ui.set_max_width(w);
+                    self.cube_controls(ui, true);
+                    if let Some(scene) = &scene {
+                        self.cube_note(ui, scene);
+                    }
+                });
+                self.cube_picture(ui, &info, scene.as_ref());
+            });
+        } else {
+            self.cube_controls(ui, false);
+            if let Some(scene) = &scene {
+                self.cube_note(ui, scene);
+            }
+            self.cube_picture(ui, &info, scene.as_ref());
+        }
+    }
+
+    /// `column`: beside the block, where a separator between the wrapped controls would only be a stray line.
+    fn cube_controls(&mut self, ui: &mut Ui, column: bool) {
         let view = &mut self.cube_view;
         crate::figure::controls_wrapped(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -360,11 +471,15 @@ impl State {
                  where and when data are missing. Bright: missing on that face of the block;\n\
                  dim: a value there, a gap further inside.",
             );
-            ui.separator();
+            if !column {
+                ui.separator();
+            }
             crate::fit::wrap_before(ui, crate::fit::slider_width(ui, "2.00", "Height"));
             ui.add(egui::Slider::new(&mut view.height, 0.2..=2.0).fixed_decimals(2).text("Height"))
                 .on_hover_text("The block's height, as a share of the shorter side of the image on the ground");
-            ui.separator();
+            if !column {
+                ui.separator();
+            }
             let presets = [
                 ("Isometric", Camera::isometric as fn() -> Camera),
                 ("Top", Camera::top),
@@ -376,6 +491,15 @@ impl State {
                     view.camera = camera();
                 }
             }
+            if ui.ctx().viewport_id() == egui::ViewportId::ROOT
+                && ui
+                    .button("Own window")
+                    .on_hover_text("The Analysis panel in a larger window of its own; close it to bring it back")
+                    .clicked()
+            {
+                view.own_window = true;
+                ui.ctx().request_repaint();
+            }
             ui.weak("(?)").on_hover_text(
                 "Left drag: turn. Middle drag or Shift + drag: move. Wheel: zoom at the pointer.\n\
                  Double click: back to the isometric view. Hover: the pixel, date and value.\n\
@@ -383,15 +507,23 @@ impl State {
                  on top); an orange mark on the edge where an interval is much longer than usual.",
             );
         });
-        let Some(scene) = self.cube_scene() else {
+    }
+
+    /// The line under the controls: what is missing, or that the dates are still read.
+    fn cube_note(&mut self, ui: &mut Ui, scene: &Scene) {
+        if self.cube_view.show == Show::Gaps {
+            self.cube_gaps_text(ui, scene);
+        } else if !scene.complete {
+            ui.weak(format!("Reading the {}...", scene.info.steps_noun()));
+        }
+    }
+
+    /// The block and its colour scale, in the room left.
+    fn cube_picture(&mut self, ui: &mut Ui, info: &CubeInfo, scene: Option<&Scene>) {
+        let Some(scene) = scene else {
             ui.weak(format!("Reading the {}...", info.steps_noun()));
             return;
         };
-        if self.cube_view.show == Show::Gaps {
-            self.cube_gaps_text(ui, &scene);
-        } else if !scene.complete {
-            ui.weak(format!("Reading the {}...", info.steps_noun()));
-        }
         let scale = self.cube_view.show == Show::Values && scene.classes.is_none();
         let label = {
             let info = scene.info.clone();
@@ -403,7 +535,7 @@ impl State {
         let avail = ui.available_size();
         let size = vec2((avail.x - scale_w).max(64.0), avail.y.max(100.0));
         ui.horizontal_top(|ui| {
-            self.cube_canvas(ui, size, &scene);
+            self.cube_canvas(ui, size, scene);
             if scale {
                 colour_scale(ui, size.y, scene.cmap, lo, hi, &label);
             }
@@ -468,15 +600,13 @@ impl State {
         if moving {
             ui.ctx().request_repaint_after(MOVING);
         }
-        let rays = if moving { 1 } else { 2 };
-        let Some((texture, remade)) = self.target_texture(CUBE_SLOT, pixels) else { return };
         let bg = theme::map_background();
         let show = self.cube_view.show;
         let key = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let c = &self.cube_view.camera;
             [c.azimuth, c.elevation, c.zoom, c.pan[0], c.pan[1], self.cube_view.height].map(f32::to_bits).hash(&mut h);
-            (pixels, show, rays, scene.cmap, &scene.slots, scene.complete, scene.info.id).hash(&mut h);
+            (pixels, show, scene.cmap, &scene.slots, scene.complete, scene.info.id).hash(&mut h);
             scene.range.map(f32::to_bits).hash(&mut h);
             bg.map(f32::to_bits).hash(&mut h);
             scene.classes.as_ref().map(|c| Arc::as_ptr(c) as usize).hash(&mut h);
@@ -486,43 +616,29 @@ impl State {
             }
             h.finish()
         };
-        if remade || self.cube_view.drawn != Some(key) {
-            // the bricks know which pixels can have gaps from the statistics: none before them, and again after
-            let stats = self.session.as_ref().filter(|s| s.stats.is_some()).map(|s| s.stats_gen);
-            let picture = Picture {
-                projection,
-                slots: &scene.slots,
-                show,
-                range: scene.range,
-                cmap: scene.cmap,
-                classes: scene.classes.as_ref(),
-                rgb: scene.rgb,
-                bg,
-                rays,
-                bricks: scene.complete && stats.is_some(),
-            };
-            let (Some(gpu), Some(cube)) = (self.gpu.as_mut(), self.session.as_ref().and_then(|s| s.cube.as_ref()))
-            else {
-                return;
-            };
-            let renderer = self.cube_view.renderer.get_or_insert_with(|| Renderer::new(gpu));
-            if stats != self.cube_view.bricks_stats {
-                renderer.drop_bricks();
-                self.cube_view.bricks_stats = stats;
-            }
-            renderer.draw(gpu, CUBE_SLOT, pixels, cube, &picture);
-            self.cube_view.drawn = Some(key);
-            self.cube_view.still = !moving;
-        }
+        self.cube_collect();
+        self.cube_submit(ui.ctx(), scene, projection, key, moving);
+        let view = &mut self.cube_view;
+        view.settled = view.job.is_none() && view.front.is_some_and(|f| f.full && f.key == key);
+
+        let Some(front) = view.front else { return };
+        let Some(&texture) = self.map_textures.get(&front.slot) else { return };
+        // the picture shown may be of the camera a moment ago: what is drawn over it follows it
+        let projection = front.projection;
+        let k = vec2(projection.image[0] / rect.width().max(1.0), projection.image[1] / rect.height().max(1.0));
         let painter = ui.painter_at(rect);
         painter.image(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         let at = |v: [f32; 3]| {
             let p = projection.project(v);
             pos2(rect.min.x + p[0] / k.x, rect.min.y + p[1] / k.y)
         };
-        draw_marks(&painter, scene, &projection, show, &at);
+        // (not over another series' picture)
+        if projection.shape.voxels == scene.voxels {
+            draw_marks(&painter, scene, &projection, show, &at);
+        }
         if let Some(p) = resp.hover_pos()
             && !resp.dragged()
+            && projection.shape.voxels == scene.voxels
         {
             let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
             if let Some(lines) = self.cube_hover(scene, &projection, pixel) {
@@ -533,6 +649,156 @@ impl State {
                 });
             }
         }
+    }
+
+    /// What the GPU has finished since the last frame, taken into the estimates.
+    fn cube_collect(&mut self) {
+        let view = &mut self.cube_view;
+        let Some(ms) = view.job.as_ref().and_then(|j| j.timing.ms()) else { return };
+        let Some(job) = view.job.take() else { return };
+        match job.work {
+            Work::Bricks(voxels) => view.quality.slab_done(voxels, ms),
+            Work::Picture(kind, rays) => view.quality.observe(kind, rays, ms),
+            Work::Band(kind, rays, rows) => {
+                let Some(r) = &mut view.refine else { return };
+                r.last = Some((rows, ms));
+                r.rays += rays;
+                r.ms += ms;
+                r.pieces += 1;
+                r.longest = r.longest.max(ms);
+                // the whole picture is what the estimate learns from: its bands differ in cost
+                if view.front.is_some_and(|f| f.full && f.key == r.key) {
+                    view.quality.observe(kind, r.rays, r.ms);
+                    if view.slowdown > 1.0 {
+                        eprintln!(
+                            "cube: still picture in {:.0} ms, {} pieces, longest {:.1} ms; moving at {} of each side",
+                            r.started.elapsed().as_secs_f64() * 1000.0,
+                            r.pieces,
+                            r.longest,
+                            view.quality.scale()
+                        );
+                    }
+                    view.refine = None;
+                }
+            }
+        }
+    }
+
+    /// The next submission toward the picture asked for (`key`), if the GPU has none: the moving picture while the
+    /// camera moves (or first, when the still one takes long), then the bricks a slab at a time, then the still
+    /// picture a band at a time.
+    fn cube_submit(&mut self, ctx: &egui::Context, scene: &Scene, projection: Projection, key: u64, moving: bool) {
+        let view = &self.cube_view;
+        if view.job.is_some() {
+            return;
+        }
+        let shown = view.front.is_some_and(|f| f.key == key);
+        if shown && (moving || view.front.is_some_and(|f| f.full)) {
+            return;
+        }
+        let back = if view.front.is_some_and(|f| f.slot == CUBE_SLOTS[0]) { CUBE_SLOTS[1] } else { CUBE_SLOTS[0] };
+        let show = view.show;
+        let pixels = projection.image.map(|v| v as u32);
+        // the bricks know which pixels can have gaps from the statistics: none before them, and again after
+        let stats = self.session.as_ref().filter(|s| s.stats.is_some()).map(|s| s.stats_gen);
+        let (Some(gpu), Some(cube)) = (self.gpu.as_ref(), self.session.as_ref().and_then(|s| s.cube.as_ref())) else {
+            return;
+        };
+        let view = &mut self.cube_view;
+        let renderer = view.renderer.get_or_insert_with(|| Renderer::new(gpu));
+        if stats != view.bricks_stats {
+            renderer.drop_bricks();
+            view.bricks_stats = stats;
+        }
+        let wanted = scene.complete && stats.is_some();
+        let ready = wanted && renderer.bricks_ready(gpu, cube, &scene.slots);
+        let gaps = show == Show::Gaps;
+        let whole = f64::from(pixels[0]) * f64::from(pixels[1]);
+        let last = view.quality.predict(cube_quality::view(gaps, wanted), whole * 4.0);
+        let preview = !shown && (moving || last.is_none_or(|ms| ms > BUDGET_MS));
+        let kind = cube_quality::view(gaps, ready);
+        if preview {
+            // (drawn over whatever a still picture had done there)
+            view.refine = None;
+        }
+        let (size, rays, filter) = if preview {
+            let scale = view.quality.moving_scale(kind, whole);
+            let size = pixels.map(|v| ((v as f32 * scale).round() as u32).max(1));
+            (size, 1, if scale < 1.0 { wgpu::FilterMode::Linear } else { wgpu::FilterMode::Nearest })
+        } else if wanted && !ready {
+            let (start, voxels) = (Started::new(gpu), view.quality.slab_voxels());
+            let voxels = renderer.make_bricks(gpu, cube, &scene.slots, voxels);
+            if voxels > 0 {
+                let timing = timing(gpu, start, view.slowdown, ctx);
+                view.job = Some(Job { timing, work: Work::Bricks(voxels) });
+            }
+            return;
+        } else {
+            (pixels, 2, wgpu::FilterMode::Nearest)
+        };
+        let picture = Picture {
+            projection: Projection::new(&projection.camera, &projection.shape, size.map(|v| v as f32)),
+            slots: &scene.slots,
+            show,
+            range: scene.range,
+            cmap: scene.cmap,
+            classes: scene.classes.as_ref(),
+            rgb: scene.rgb,
+            bg: theme::map_background(),
+            rays,
+            bricks: ready,
+        };
+        let band = (!preview).then(|| {
+            if view.refine.as_ref().is_none_or(|r| r.key != key) {
+                view.refine = Some(Refine {
+                    key,
+                    next: 0,
+                    last: None,
+                    rays: 0.0,
+                    ms: 0.0,
+                    pieces: 0,
+                    longest: 0.0,
+                    started: Instant::now(),
+                });
+            }
+            let (next, last) = view.refine.as_ref().map_or((0, None), |r| (r.next, r.last));
+            let rows = view.quality.band_rows(kind, [size[0] * 4, size[1]], size[1] - next, last);
+            next..next + rows
+        });
+        let Some((texture, _)) = self.target_texture(back, size) else { return };
+        {
+            let rs = &self.render_state;
+            let Some(target) = self.gpu.as_ref().and_then(|g| g.target(back)) else { return };
+            rs.renderer.write().update_egui_texture_from_wgpu_texture(&rs.device, &target.view, filter, texture);
+        }
+        let (Some(gpu), Some(cube)) = (self.gpu.as_mut(), self.session.as_ref().and_then(|s| s.cube.as_ref())) else {
+            return;
+        };
+        let view = &mut self.cube_view;
+        let Some(renderer) = &mut view.renderer else { return };
+        let start = Started::new(gpu);
+        if !renderer.draw_rows(gpu, back, size, cube, &picture, band.clone()) {
+            return;
+        }
+        let front = Front { slot: back, key, full: !preview, projection };
+        let work = match band {
+            None => {
+                view.front = Some(front);
+                Work::Picture(kind, f64::from(size[0]) * f64::from(size[1]))
+            }
+            Some(rows) => {
+                if let Some(r) = &mut view.refine {
+                    r.next = rows.end;
+                }
+                // shown once its last band is on its way (the interface's own drawing comes after it)
+                if rows.end >= size[1] {
+                    view.front = Some(front);
+                }
+                let n = rows.end - rows.start;
+                Work::Band(kind, f64::from(size[0]) * f64::from(n) * 4.0, n)
+            }
+        };
+        view.job = Some(Job { timing: timing(gpu, start, view.slowdown, ctx), work });
     }
 
     /// Left drag turns, middle or Shift + left drag moves, the wheel zooms at the pointer, a double click resets.
@@ -657,7 +923,7 @@ impl State {
                 rays,
                 bricks,
             };
-            renderer.draw(gpu, CUBE_SLOT, size, cube, &picture);
+            renderer.draw(gpu, CUBE_SLOTS[0], size, cube, &picture);
             let done = gpu.device().poll(wgpu::PollType::wait_indefinitely()).is_ok();
             if done { start.elapsed().as_secs_f64() * 1000.0 } else { f64::NAN }
         };
@@ -695,6 +961,8 @@ impl State {
                 }
             }
         }
+        self.measure_cube_pieces(&scene)?;
+        let gpu = self.gpu.as_mut()?;
         // (the last pictures were without bricks: they are still held)
         let target = size[0] as usize * size[1] as usize * 8;
         println!(
@@ -703,10 +971,117 @@ impl State {
             renderer.bytes() as f64 / 1048576.0,
             target as f64 / 1048576.0
         );
-        gpu.release_target(CUBE_SLOT);
+        gpu.release_target(CUBE_SLOTS[0]);
         // once: the window takes a frame or two more to close
         self.opts.measure_cube = false;
         Some(0)
+    }
+}
+
+/// A submission's timing that wakes the interface when it is done.
+fn timing(gpu: &janus_gpu::Gpu, start: Started, slowdown: f64, ctx: &egui::Context) -> Timing {
+    let (ctx, viewport) = (ctx.clone(), ctx.viewport_id());
+    Timing::new(gpu, start, slowdown, move || ctx.request_repaint_of(viewport))
+}
+
+impl State {
+    /// `--measure-cube`'s last part: the block drawn at 1920 x 1080 the way the tab draws it (the bricks in slabs,
+    /// the moving picture at the scale the budget gives, the still one in bands), and the longest submission.
+    fn measure_cube_pieces(&mut self, scene: &Scene) -> Option<()> {
+        let gpu = self.gpu.as_mut()?;
+        let cube = self.session.as_ref()?.cube.as_ref()?;
+        let slowdown = self.cube_view.slowdown;
+        let shape = cube3d::Shape::new(scene.voxels, scene.ground, self.cube_view.height);
+        let size = [1920u32, 1080];
+        let wait = |gpu: &janus_gpu::Gpu, start: Instant| {
+            let done = gpu.device().poll(wgpu::PollType::wait_indefinitely()).is_ok();
+            if done { start.elapsed().as_secs_f64() * 1000.0 * slowdown } else { f64::NAN }
+        };
+        if slowdown > 1.0 {
+            println!("in pieces, the GPU taken for {slowdown} times slower (JANUS_CUBE_SLOWDOWN):");
+        } else {
+            println!("in pieces, as the tab draws:");
+        }
+        let mut renderer = Renderer::new(gpu);
+        let mut quality = Quality::default();
+        let mut longest = 0.0f64;
+        for show in [Show::Values, Show::Gaps] {
+            let kind = cube_quality::view(show == Show::Gaps, true);
+            renderer.drop_bricks();
+            let (mut slabs, mut slab_ms, mut slab_all) = (0, 0.0f64, 0.0);
+            loop {
+                let start = Instant::now();
+                let voxels = renderer.make_bricks(gpu, cube, &scene.slots, quality.slab_voxels());
+                if voxels == 0 {
+                    break;
+                }
+                let ms = wait(gpu, start);
+                quality.slab_done(voxels, ms);
+                slabs += 1;
+                slab_ms = slab_ms.max(ms);
+                slab_all += ms;
+            }
+            println!("{show:?} bricks: {slabs} slabs, {slab_all:.1} ms, longest {slab_ms:.1} ms");
+            let picture = |camera: Camera, size: [u32; 2], rays| Picture {
+                projection: Projection::new(&camera, &shape, size.map(|v| v as f32)),
+                slots: &scene.slots,
+                show,
+                range: scene.range,
+                cmap: scene.cmap,
+                classes: scene.classes.as_ref(),
+                rgb: scene.rgb,
+                bg: theme::map_background(),
+                rays,
+                bricks: true,
+            };
+            let pixels = f64::from(size[0]) * f64::from(size[1]);
+            let mut ms: Vec<f64> = (0..120)
+                .map(|a| {
+                    let camera = Camera::looking_from(a as f32 * 3.0, [15.0, 35.0, 60.0][a % 3]);
+                    let scale = quality.moving_scale(kind, pixels);
+                    let small = size.map(|v| ((v as f32 * scale).round() as u32).max(1));
+                    let start = Instant::now();
+                    renderer.draw_rows(gpu, CUBE_SLOTS[0], small, cube, &picture(camera, small, 1), None);
+                    let ms = wait(gpu, start);
+                    quality.observe(kind, f64::from(small[0]) * f64::from(small[1]), ms);
+                    ms
+                })
+                .collect();
+            let first = ms.iter().copied().fold(0f64, f64::max);
+            // (the first pictures find the scale)
+            let mut settled = ms.split_off(10);
+            settled.sort_by(f64::total_cmp);
+            println!(
+                "{show:?} moving: scale {}, median {:.1} ms, p95 {:.1} ms, longest {first:.1} ms",
+                quality.scale(),
+                settled[settled.len() / 2],
+                settled[settled.len() * 95 / 100]
+            );
+            let still = picture(Camera::isometric(), size, 2);
+            let (mut row, mut last, mut pieces, mut all, mut most) = (0, None, 0, 0.0, 0.0f64);
+            let began = Instant::now();
+            while row < size[1] {
+                let rows = quality.band_rows(kind, [size[0] * 4, size[1]], size[1] - row, last);
+                let start = Instant::now();
+                if !renderer.draw_rows(gpu, CUBE_SLOTS[0], size, cube, &still, Some(row..row + rows)) {
+                    break;
+                }
+                let ms = wait(gpu, start);
+                last = Some((rows, ms));
+                row += rows;
+                pieces += 1;
+                all += ms;
+                most = most.max(ms);
+            }
+            quality.observe(kind, pixels * 4.0, all);
+            println!(
+                "{show:?} still: {pieces} pieces, {all:.1} ms on the GPU ({:.1} ms here), longest {most:.1} ms",
+                began.elapsed().as_secs_f64() * 1000.0
+            );
+            longest = longest.max(slab_ms).max(first).max(most);
+        }
+        println!("longest single submission: {longest:.1} ms");
+        Some(())
     }
 }
 
@@ -759,7 +1134,7 @@ fn draw_marks(
     if length >= 24.0 {
         let along = |z: f64| bottom + (top - bottom) * (z as f32 / n);
         let row = painter.fonts_mut(|f| f.row_height(&font));
-        let least = f64::from(row * 1.3 / length * n);
+        let least = f64::from((row + 2.0) / length * n);
         for (z, label) in ticks(&scene.info, &scene.axis, least) {
             let p = along(z);
             line(p, p - vec2(6.0, 0.0), 1.0, LINE);

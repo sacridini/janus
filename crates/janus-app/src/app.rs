@@ -1150,7 +1150,7 @@ impl JanusApp {
         );
         crate::panels::set_window_icon(&cc.egui_ctx, crate::window_icon());
         if detach {
-            app.detach_map();
+            app.detach_tab(Tab::Map);
         }
         app.state.settings.show |= app.state.opts.settings_open;
         if let Some(spec) = app.state.opts.stac.clone()
@@ -1282,16 +1282,16 @@ impl JanusApp {
         }
     }
 
-    /// The map in a window of its own from the start (--detach-map).
-    fn detach_map(&mut self) {
-        if let Some(path) = self.dock.find_tab(&Tab::Map) {
-            if let Some(h) = home_of(self.dock.main_surface(), Tab::Map, &[]) {
-                self.homes.insert(Tab::Map, h);
+    /// A panel of the main window in a window of its own (--detach-map from the start; the cube's "Own window").
+    fn detach_tab(&mut self, tab: Tab) {
+        if let Some(path) = self.dock.find_tab(&tab).filter(|p| p.surface.is_main()) {
+            if let Some(h) = home_of(self.dock.main_surface(), tab, &[]) {
+                self.homes.insert(tab, h);
             }
             self.dock.remove_tab(path);
             self.window_count += 1;
             let id = ViewportId::from_hash_of(("janus window", self.window_count));
-            self.windows.push(Detached { id, dock: DockState::new(vec![Tab::Map]), at: None });
+            self.windows.push(Detached { id, dock: DockState::new(vec![tab]), at: None });
         }
     }
 
@@ -3417,6 +3417,10 @@ impl eframe::App for JanusApp {
                 .show_inside(ui, &mut Tabs { s: &mut self.state });
             self.new_view_button(ui);
         });
+
+        if std::mem::take(&mut self.state.cube_view.own_window) {
+            self.detach_tab(Tab::Analysis);
+        }
 
         // tabs dragged out of the window: windows of their own, to take to another screen
         let floating = floating_tabs(&mut self.dock);

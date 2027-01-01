@@ -7,6 +7,7 @@
 
 pub mod colormaps;
 pub mod cube3d;
+pub mod cube_quality;
 pub mod phase;
 
 pub mod vector;

@@ -22,15 +22,18 @@ struct Params {
 // the date of each slot, bottom to top; -1: nothing there (a break of the spectrum, a date not read or out of
 // the season)
 @group(0) @binding(3) var<storage, read> slots: array<i32>;
-// per brick of 8 x 8 x 4 voxels: min, max, has nodata, has a value
+// per brick of 4 x 4 x 4 voxels: z has nodata, w has a value
 @group(0) @binding(4) var bricks: texture_3d<f32>;
 @group(0) @binding(5) var cmap: texture_2d<f32>;
 @group(0) @binding(6) var cmap_sampler: sampler;
 @group(0) @binding(7) var class_lut: texture_2d<f32>;
 
-const BRICK: vec3<i32> = vec3<i32>(8, 8, 4);
+const BRICK: vec3<i32> = vec3<i32>(4, 4, 4);
 // the light of a slab's top seen through the break above it
 const SHADOW: f32 = 0.35;
+// with this many slots or fewer a darker line parts them on the side faces (once a slot is 4 pixels or more)
+const LINE_SLOTS: u32 = 12u;
+const LINE_LIGHT: f32 = 0.55;
 const WARM: vec3<f32> = vec3<f32>(0.90980392, 0.50196078, 0.17254902);
 
 @vertex
@@ -101,10 +104,28 @@ fn gap_light(depth: f32) -> f32 {
     return 1.0;
 }
 
-// The colour of a shown voxel entered through a face across `axis`, `depth` inside the box.
-fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32) -> vec3<f32> {
+// The colour of a shown voxel entered through a face across `axis`, `depth` inside the box, at the height `at`
+// (slots from the bottom).
+fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
     let d = u.d.xyz;
-    let shade = face_shade(axis, d.z);
+    var shade = face_shade(axis, d.z);
+    // on a side face, what a pixel covers of it: slots up it, columns (rows) along it
+    var tall = 0.0;
+    var wide = 0.0;
+    if (axis != 2) {
+        // (the face's own axis, x or y; no vector is indexed by a variable anywhere here: Direct3D's FXC
+        // compiler refuses that inside loops)
+        let across = select(vec3<f32>(u.dx.y, u.dy.y, d.y), vec3<f32>(u.dx.x, u.dy.x, d.x), axis == 0);
+        let side = select(vec3<f32>(u.dx.x, u.dy.x, d.x), vec3<f32>(u.dx.y, u.dy.y, d.y), axis == 0);
+        tall = max(abs(u.dx.z - d.z * across.x / across.z), abs(u.dy.z - d.z * across.y / across.z));
+        wide = max(abs(side.x - side.z * across.x / across.z), abs(side.y - side.z * across.y / across.z));
+        if (u.size.z <= LINE_SLOTS && tall < 0.25) {
+            let line = floor(at + 0.5);
+            if (line >= 1.0 && line <= f32(u.size.z) - 1.0 && abs(at - line) < 0.5 * tall) {
+                shade *= LINE_LIGHT;
+            }
+        }
+    }
     if (u.flags.x == 1u) {
         return WARM * shade * gap_light(depth);
     }
@@ -120,31 +141,38 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32) -> vec3<f32> {
         return class_color(v).rgb * light;
     }
     if (axis != 2) {
-        // on a side face where several dates fall within a pixel: their mean around the hit, so that dense series
-        // do not shimmer
-        // (the face's own axis, x or y; no vector is indexed by a variable anywhere here: Direct3D's FXC
-        // compiler refuses that inside loops)
-        let across = select(vec3<f32>(u.dx.y, u.dy.y, d.y), vec3<f32>(u.dx.x, u.dy.x, d.x), axis == 0);
-        let along_x = abs(u.dx.z - d.z * across.x / across.z);
-        let along_y = abs(u.dy.z - d.z * across.y / across.z);
-        let footprint = max(along_x, along_y);
-        if (footprint >= 1.5) {
-            let count = i32(min(footprint + 0.5, 16.0));
-            let first = cell.z - count / 2;
+        // where several dates fall within a pixel (and, once still, several columns): their mean around the hit,
+        // so that dense series neither shimmer nor streak. The rays of a pixel share it between them.
+        let n = f32(u.flags.w);
+        let count = i32(min(tall / n + 0.5, 16.0 / n));
+        var cols = 1;
+        if (u.flags.w > 1u) {
+            cols = i32(clamp(wide / n + 0.5, 1.0, 4.0));
+        }
+        if (count >= 2 || cols >= 2) {
+            let dates = max(count, 1);
+            let first = cell.z - dates / 2;
+            let column = select(cell.x, cell.y, axis == 0);
+            let columns = select(i32(u.size.x), i32(u.size.y), axis == 0);
+            let left = column - cols / 2;
             var sum = 0.0;
-            var n = 0.0;
-            for (var k = 0; k < count; k++) {
+            var found = 0.0;
+            for (var k = 0; k < dates; k++) {
                 let z = first + k;
                 if (z < 0 || z >= i32(u.size.z)) { continue; }
                 let lay = slots[z];
                 if (lay < 0) { continue; }
-                let x = value_at(cell.xy, lay);
-                if (is_nan(x)) { continue; }
-                sum += x;
-                n += 1.0;
+                for (var c = 0; c < cols; c++) {
+                    let i = left + c;
+                    if (i < 0 || i >= columns) { continue; }
+                    let x = value_at(select(vec2<i32>(i, cell.y), vec2<i32>(cell.x, i), axis == 0), lay);
+                    if (is_nan(x)) { continue; }
+                    sum += x;
+                    found += 1.0;
+                }
             }
-            if (n > 0.0) {
-                v = sum / n;
+            if (found > 0.0) {
+                v = sum / found;
             }
         }
     }
@@ -261,8 +289,8 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
         }
         if (solid(cell)) {
             let tin = (vec3<f32>(cell) + select(vec3<f32>(1.0), vec3<f32>(0.0), forward) - o) * inv;
-            let depth = max(max(max(tin.x, tin.y), tin.z) - t0, 0.0);
-            return vec4<f32>(voxel_color(cell, axis, depth), 1.0);
+            let into = max(max(tin.x, tin.y), tin.z);
+            return vec4<f32>(voxel_color(cell, axis, max(into - t0, 0.0), o.z + d.z * into), 1.0);
         }
         let a = first_axis((vec3<f32>(cell) + off - o) * inv);
         cell = select(cell, cell + stp, one_axis(a));

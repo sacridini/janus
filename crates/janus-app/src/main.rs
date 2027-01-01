@@ -222,7 +222,10 @@ Developer options:
                       time to the first whole draw, memory), picking and extracting the series at every
                       feature, timed (JANUS_MEASURE_JSON, JANUS_MEASURE_PNG: the numbers, the frames)
   --measure-cube IN   the 3D cube of the series drawn at 1920 x 1080 from 120 angles, each view, still and
-                      moving, with and without bricks: ms a frame (median, p95) and the GPU memory added
+                      moving, with and without bricks: ms a frame (median, p95), then in pieces as the tab draws it and
+                      the longest single submission, and the GPU memory added
+  JANUS_CUBE_SLOWDOWN=N  (environment) the 3D cube takes the GPU for N times slower (1 to 1000), to see
+                      what it does on a slow one
   --measure-validation IN  the strata of a map (a buffer of 1 px), its areas, a sample of 1000 points, the
                       map at them and the estimators, timed
   The state of the window once the series is open (for screenshots):

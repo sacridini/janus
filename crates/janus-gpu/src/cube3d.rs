@@ -4,17 +4,27 @@
 //! slots of the vertical axis, and the same walk and colours on the CPU (the pointer's voxel, the tests).
 
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
 use crate::{Gpu, GpuCube, GpuTexture, TARGET_FORMAT, buffer_entry, tex_entry};
 
 /// The voxels of a brick (columns, rows, slots).
-pub const BRICK: [u32; 3] = [8, 8, 4];
+pub const BRICK: [u32; 3] = [4, 4, 4];
 /// The colour of a gap.
 pub const WARM: [u8; 3] = [232, 128, 44];
-/// The most dates averaged where they fall within one pixel of a side face.
+/// The most dates averaged where they fall within one pixel of a side face, and in the still picture the most
+/// columns (rows) beside them.
 const MAX_AVERAGE: f32 = 16.0;
+const MAX_COLUMNS: f32 = 4.0;
+/// With this many slots or fewer a darker line parts them on the side faces (once a slot is 4 pixels or more).
+const LINE_SLOTS: usize = 12;
+const LINE_LIGHT: f32 = 0.55;
+/// The voxels of a slab of bricks where the caller does not time them.
+const SLAB: u64 = 16_000_000;
 /// The shares of the target's width and height the box may take at zoom 1 (the labels stand at its sides).
 const FILL: [f32; 2] = [0.80, 0.94];
 
@@ -278,6 +288,8 @@ pub struct Hit {
     pub rgb: Option<[f32; 3]>,
     /// how far inside the box the voxel is entered (world units; 0: on a face)
     pub depth: f32,
+    /// the height (slots from the bottom) where the ray enters it
+    pub at: f32,
 }
 
 fn class_color(table: &[u8], v: f32) -> [f32; 4] {
@@ -321,7 +333,7 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
             let z = cell[2] as usize;
             let date = usize::try_from(v.slots[z]).unwrap_or(dates[2]);
             let value = v.at(date, x, y);
-            return Some(Hit { x, y, z, date, value, axis, rgb: Some(rgb), depth: 0.0 });
+            return Some(Hit { x, y, z, date, value, axis, rgb: Some(rgb), depth: 0.0, at: dims[2] as f32 });
         }
     }
     loop {
@@ -336,7 +348,8 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
                 let into = (0..3)
                     .map(|a| (cell[a] as f32 + if d[a] > 0.0 { 0.0 } else { 1.0 } - o[a]) * inv[a])
                     .fold(f32::MIN, f32::max);
-                return Some(Hit { x, y, z, date, value, axis, rgb: None, depth: (into - t0).max(0.0) });
+                let (depth, at) = ((into - t0).max(0.0), o[2] + d[2] * into);
+                return Some(Hit { x, y, z, date, value, axis, rgb: None, depth, at });
             }
         }
         let tmax: [f32; 3] =
@@ -378,17 +391,32 @@ fn gap_light(depth: f32) -> f32 {
     if depth > 1e-4 { 0.22 + 0.30 * (-depth * 8.0).exp() } else { 1.0 }
 }
 
-/// The colour (0-1) of the voxel met.
-pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit) -> [f32; 3] {
+/// The colour (0-1) of the voxel met by one of `rays` x `rays` rays of a pixel.
+pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) -> [f32; 3] {
     if let (Some(rgb), Some((_, range))) = (hit.rgb, paint.rgb) {
         return rgb.map(|x| norm(x, range));
     }
-    let shade = match hit.axis {
+    let mut shade = match hit.axis {
         2 if p.d[2] < 0.0 => 1.0,
         2 => 0.70,
         0 => 0.80,
         _ => 0.90,
     };
+    // on a side face, what a pixel covers of it: slots up it, columns (rows) along it
+    let (mut tall, mut wide) = (0.0f32, 0.0f32);
+    if hit.axis != 2 {
+        let n = hit.axis;
+        let m = 1 - n;
+        let along = |step: [f32; 3], a: usize| (step[a] - p.d[a] * step[n] / p.d[n]).abs();
+        tall = along(p.dx, 2).max(along(p.dy, 2));
+        wide = along(p.dx, m).max(along(p.dy, m));
+        if v.slots.len() <= LINE_SLOTS && tall < 0.25 {
+            let line = (hit.at + 0.5).floor();
+            if line >= 1.0 && line <= v.slots.len() as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+                shade *= LINE_LIGHT;
+            }
+        }
+    }
     if paint.show == Show::Gaps {
         let shade = shade * gap_light(hit.depth);
         return WARM.map(|c| f32::from(c) / 255.0 * shade);
@@ -402,27 +430,30 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit) -> [f32; 3] {
         let c = class_color(table, value);
         return [c[0] * shade, c[1] * shade, c[2] * shade];
     }
-    if hit.axis != 2 {
-        let n = hit.axis;
-        let along_x = (p.dx[2] - p.d[2] * p.dx[n] / p.d[n]).abs();
-        let along_y = (p.dy[2] - p.d[2] * p.dy[n] / p.d[n]).abs();
-        let footprint = along_x.max(along_y);
-        if footprint >= 1.5 {
-            let count = (footprint + 0.5).min(MAX_AVERAGE) as i32;
-            let first = hit.z as i32 - count / 2;
-            let (mut sum, mut k) = (0.0f32, 0.0f32);
-            for z in (first..first + count).filter(|&z| z >= 0 && (z as usize) < v.slots.len()) {
-                let Ok(t) = usize::try_from(v.slots[z as usize]) else { continue };
-                let x = v.at(t, hit.x, hit.y);
+    // where several dates fall within a pixel (and, once still, several columns): their mean around the hit, so
+    // that dense series neither shimmer nor streak. The rays of a pixel share it between them.
+    let n = rays.max(1) as f32;
+    let count = (tall / n + 0.5).min(MAX_AVERAGE / n) as i32;
+    let cols = if rays > 1 { (wide / n + 0.5).clamp(1.0, MAX_COLUMNS) as i32 } else { 1 };
+    if hit.axis != 2 && (count >= 2 || cols >= 2) {
+        let count = count.max(1);
+        let first = hit.z as i32 - count / 2;
+        let (column, columns) = if hit.axis == 0 { (hit.y, v.h) } else { (hit.x, v.w) };
+        let left = column as i32 - cols / 2;
+        let (mut sum, mut k) = (0.0f32, 0.0f32);
+        for z in (first..first + count).filter(|&z| z >= 0 && (z as usize) < v.slots.len()) {
+            let Ok(t) = usize::try_from(v.slots[z as usize]) else { continue };
+            for i in (left..left + cols).filter(|&i| i >= 0 && (i as usize) < columns) {
+                let x = if hit.axis == 0 { v.at(t, hit.x, i as usize) } else { v.at(t, i as usize, hit.y) };
                 if x.is_nan() {
                     continue;
                 }
                 sum += x;
                 k += 1.0;
             }
-            if k > 0.0 {
-                value = sum / k;
-            }
+        }
+        if k > 0.0 {
+            value = sum / k;
         }
     }
     lut_color(paint.lut, norm(value, paint.range)).map(|c| c * shade)
@@ -446,7 +477,7 @@ pub fn render(v: &Voxels, paint: &Paint, p: &Projection, rays: u32) -> Vec<u8> {
                     ];
                     let hit = walk(v, paint, p.origin(at), p.d);
                     met += if hit.is_some() { 1.0 } else { 0.0 };
-                    let c = hit.map_or([paint.bg[0], paint.bg[1], paint.bg[2]], |hit| color(v, paint, p, &hit));
+                    let c = hit.map_or([paint.bg[0], paint.bg[1], paint.bg[2]], |hit| color(v, paint, p, &hit, n));
                     for (s, c) in sum.iter_mut().zip(c) {
                         *s += c;
                     }
@@ -497,10 +528,100 @@ pub struct Picture<'a> {
 }
 
 struct Bricks {
-    /// the texture of the dates and the slots they were made from
+    /// the texture of the dates and the slots they are made from
     key: (u64, u64),
     view: wgpu::TextureView,
+    /// bricks along x, y and the slots; the layers of them made so far
+    count: [u32; 3],
+    made: u32,
     bytes: usize,
+}
+
+/// The bricks' key: what they are made from.
+fn brick_key(cube: &GpuCube, slots: &[i32]) -> (u64, u64) {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    slots.hash(&mut h);
+    (cube.id, h.finish())
+}
+
+/// The bricks along each axis, and whether this device has them.
+fn brick_count(gpu: &Gpu, cube: &GpuCube, slots: &[i32]) -> ([u32; 3], bool) {
+    let voxels = [cube.w, cube.h, slots.len() as u32];
+    let count: [u32; 3] = std::array::from_fn(|a| voxels[a].div_ceil(BRICK[a]));
+    // (OpenGL: bricks written there by wgpu 30 gave a wrong picture; the walk is the same without them)
+    let has = !gpu.gl && !slots.is_empty() && count.iter().all(|&n| n <= gpu.device.limits().max_texture_dimension_3d);
+    (count, has)
+}
+
+/// A submission about to be timed (`end` once it is made).
+pub struct Started {
+    since: Instant,
+    /// when the GPU was through with what it had before
+    before: Arc<OnceLock<Instant>>,
+}
+
+impl Started {
+    /// Before the submission: anything written and not yet submitted (textures being uploaded) goes first, and is
+    /// not counted.
+    pub fn new(gpu: &Gpu) -> Started {
+        gpu.queue.submit([]);
+        let before = Arc::new(OnceLock::new());
+        let at = before.clone();
+        gpu.queue.on_submitted_work_done(move || {
+            let _ = at.set(Instant::now());
+        });
+        Started { since: Instant::now(), before }
+    }
+}
+
+/// A submission being timed without the interface waiting for it.
+pub struct Timing(Arc<OnceLock<f64>>);
+
+impl Timing {
+    /// Times what was submitted after `started`: `ms` once the GPU is through with it, and `done` is then called
+    /// (from another thread). `slowdown` over 1: as a GPU that many times slower would take, told as late.
+    pub fn new(gpu: &Gpu, started: Started, slowdown: f64, done: impl FnOnce() + Send + 'static) -> Timing {
+        let Started { since, before } = started;
+        let ms = Arc::new(OnceLock::new());
+        let end = Arc::new(OnceLock::new());
+        let at = end.clone();
+        gpu.queue.on_submitted_work_done(move || {
+            let _ = at.set(Instant::now());
+        });
+        let (device, told) = (gpu.device.clone(), ms.clone());
+        // (never uses GDAL: no need of janus_gdal::thread)
+        #[allow(clippy::disallowed_methods)]
+        std::thread::Builder::new()
+            .name("cube timing".into())
+            .spawn(move || {
+                // polled, not waited for: a wait would hold wgpu's locks against the interface
+                while end.get().is_none() && since.elapsed() < Duration::from_secs(10) {
+                    if device.poll(wgpu::PollType::Poll).is_err() {
+                        break;
+                    }
+                    let nap = (since.elapsed() / 20).clamp(Duration::from_micros(200), Duration::from_millis(4));
+                    if end.get().is_none() {
+                        std::thread::sleep(nap);
+                    }
+                }
+                // from when the GPU could begin it: the work queued before it is not its cost
+                let begun = before.get().map_or(since, |&b| b.max(since));
+                let real = end.get().map_or_else(|| since.elapsed(), |e| e.saturating_duration_since(begun));
+                // (both may be seen by the same poll)
+                let real = real.max(Duration::from_micros(200));
+                if slowdown > 1.0 {
+                    std::thread::sleep(real.mul_f64(slowdown - 1.0).min(Duration::from_secs(10)));
+                }
+                let _ = told.set(real.as_secs_f64() * 1000.0 * slowdown.max(1.0));
+                done();
+            })
+            .expect("thread");
+        Timing(ms)
+    }
+
+    pub fn ms(&self) -> Option<f64> {
+        self.0.get().copied()
+    }
 }
 
 /// The cube's pipelines and what they keep on the GPU: made when first asked for.
@@ -522,7 +643,7 @@ fn brick_texture(d: &wgpu::Device, size: [u32; 3]) -> wgpu::Texture {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::Rgba32Float,
+        format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
         view_formats: &[],
     })
@@ -598,12 +719,13 @@ impl Renderer {
                     visibility: compute,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba32Float,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
                         view_dimension: wgpu::TextureViewDimension::D3,
                     },
                     count: None,
                 },
                 tex_entry(3, compute, d2, false),
+                buffer_entry(4, compute, wgpu::BufferBindingType::Uniform, false),
             ],
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -640,9 +762,83 @@ impl Renderer {
             + size_of::<Params>()
     }
 
-    /// Whether the last picture could skip bricks.
+    /// Whether the bricks are made (the last picture asked for could skip them).
     pub fn has_bricks(&self) -> bool {
-        self.bricks.is_some()
+        self.bricks.as_ref().is_some_and(|b| b.made == b.count[2])
+    }
+
+    /// Whether a picture with bricks can be drawn without making any first (also where there are none to be had).
+    pub fn bricks_ready(&self, gpu: &Gpu, cube: &GpuCube, slots: &[i32]) -> bool {
+        let key = brick_key(cube, slots);
+        !brick_count(gpu, cube, slots).1 || self.bricks.as_ref().is_some_and(|b| b.key == key && b.made == b.count[2])
+    }
+
+    fn upload_slots(&mut self, d: &wgpu::Device, slots: &[i32]) {
+        if self.slots.as_ref().is_none_or(|s| s.0 != slots) {
+            let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cube slots"),
+                contents: bytemuck::cast_slice(slots),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            self.slots = Some((slots.to_vec(), buffer));
+        }
+    }
+
+    /// Makes the next slab of the bricks of this texture and these slots, of about `voxels` voxels (a layer of
+    /// bricks at least), in a submission of its own. Returns the voxels it reads (0: nothing left to make).
+    pub fn make_bricks(&mut self, gpu: &Gpu, cube: &GpuCube, slots: &[i32], voxels: u64) -> u64 {
+        let (count, has) = brick_count(gpu, cube, slots);
+        if !has || slots.iter().any(|&t| t >= cube.t as i32) {
+            return 0;
+        }
+        let d = &gpu.device;
+        let key = brick_key(cube, slots);
+        if self.bricks.as_ref().is_none_or(|b| b.key != key) {
+            let view = brick_texture(d, count).create_view(&Default::default());
+            let bytes = count.iter().map(|&n| n as usize).product::<usize>() * 4;
+            self.bricks = Some(Bricks { key, view, count, made: 0, bytes });
+        }
+        self.upload_slots(d, slots);
+        let (Some(bricks), Some((_, slots))) = (&mut self.bricks, &self.slots) else { return 0 };
+        if bricks.made >= count[2] {
+            return 0;
+        }
+        let layer = u64::from(cube.w) * u64::from(cube.h) * u64::from(BRICK[2]);
+        let layers = (voxels / layer.max(1)).clamp(1, u64::from(count[2] - bricks.made)) as u32;
+        let slab = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cube slab"),
+            contents: bytemuck::cast_slice(&[bricks.made, layers, 0, 0]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let dates = cube.texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let stats = cube.stats[0].create_view(&Default::default());
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cube bricks"),
+            layout: &self.brick_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&dates) },
+                wgpu::BindGroupEntry { binding: 1, resource: slots.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&bricks.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&stats) },
+                wgpu::BindGroupEntry { binding: 4, resource: slab.as_entire_binding() },
+            ],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cube bricks"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.brick_pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(count[0].div_ceil(4), count[1].div_ceil(4), layers.div_ceil(4));
+        }
+        gpu.queue.submit([enc.finish()]);
+        bricks.made += layers;
+        layer * u64::from(layers)
     }
 
     /// The bricks thrown away, to be made again: also for the caller to do when the statistics over time (which
@@ -651,68 +847,51 @@ impl Renderer {
         self.bricks = None;
     }
 
-    /// Draws the picture into target `slot` of `size` pixels (made if needed).
+    /// Draws the picture into target `slot` of `size` pixels (made if needed), making first any bricks it asks
+    /// for and does not have.
     pub fn draw(&mut self, gpu: &mut Gpu, slot: i32, size: [u32; 2], cube: &GpuCube, p: &Picture) {
+        if p.bricks {
+            while self.make_bricks(gpu, cube, p.slots, SLAB) > 0 {}
+        }
+        self.draw_rows(gpu, slot, size, cube, p, None);
+    }
+
+    /// Draws `rows` of the picture (None: all of it) into target `slot`, the rows outside them kept; the first row
+    /// clears the target. Bricks only if they are made already. Whether anything was submitted.
+    pub fn draw_rows(
+        &mut self,
+        gpu: &mut Gpu,
+        slot: i32,
+        size: [u32; 2],
+        cube: &GpuCube,
+        p: &Picture,
+        rows: Option<Range<u32>>,
+    ) -> bool {
         let voxels = p.projection.shape.voxels;
         if p.slots.is_empty() || voxels != [cube.w, cube.h, p.slots.len() as u32] {
-            return;
+            return false;
         }
         if p.slots.iter().any(|&t| t >= cube.t as i32) {
-            return;
+            return false;
         }
         gpu.ensure_target(slot, size);
+        let rows = rows.map(|r| r.start.min(size[1])..r.end.min(size[1]));
+        if rows.as_ref().is_some_and(|r| r.is_empty()) {
+            return false;
+        }
         let cmap = gpu.colormap(p.cmap);
-        let Some(target) = gpu.targets.get(&slot) else { return };
+        let Some(target) = gpu.targets.get(&slot) else { return false };
         let d = &gpu.device;
         let mut enc = d.create_command_encoder(&Default::default());
-        if self.slots.as_ref().is_none_or(|s| s.0 != p.slots) {
-            let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cube slots"),
-                contents: bytemuck::cast_slice(p.slots),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-            self.slots = Some((p.slots.to_vec(), buffer));
-        }
-        let Some((_, slots)) = &self.slots else { return };
+        self.upload_slots(d, p.slots);
+        let Some((_, slots)) = &self.slots else { return false };
         let view = cube.texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        let count: [u32; 3] = std::array::from_fn(|a| voxels[a].div_ceil(BRICK[a]));
         let stats = cube.stats[0].create_view(&Default::default());
-        // (OpenGL: bricks written there by wgpu 30 gave a wrong picture; the walk is the same without them)
-        let bricks = p.bricks && !gpu.gl && count.iter().all(|&n| n <= d.limits().max_texture_dimension_3d);
-        if bricks {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            p.slots.hash(&mut h);
-            let key = (cube.id, h.finish());
-            if self.bricks.as_ref().is_none_or(|b| b.key != key) {
-                let texture = brick_texture(d, count);
-                let out = texture.create_view(&Default::default());
-                let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("cube bricks"),
-                    layout: &self.brick_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                        wgpu::BindGroupEntry { binding: 1, resource: slots.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out) },
-                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&stats) },
-                    ],
-                });
-                {
-                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("cube bricks"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&self.brick_pipeline);
-                    pass.set_bind_group(0, &group, &[]);
-                    let [x, y, z] = count.map(|n| n.div_ceil(4));
-                    pass.dispatch_workgroups(x, y, z);
-                }
-                let bytes = count.iter().map(|&n| n as usize).product::<usize>() * 16;
-                self.bricks = Some(Bricks { key, view: out, bytes });
-            }
-        }
+        let key = brick_key(cube, p.slots);
+        let bricks = self.bricks.as_ref().filter(|b| p.bricks && b.key == key && b.made == b.count[2]);
         let pr = &p.projection;
         let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
         let fix = |r: [f32; 2]| [r[0], if r[1] > r[0] { r[1] } else { r[0] + 1e-6 }];
@@ -735,15 +914,12 @@ impl Renderer {
             flags: [
                 u32::from(p.show == Show::Gaps),
                 u32::from(p.classes.is_some()),
-                u32::from(bricks),
+                u32::from(bricks.is_some()),
                 p.rays.clamp(1, 4),
             ],
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
-        let bricks_view = match &self.bricks {
-            Some(b) if bricks => &b.view,
-            _ => &self.no_bricks,
-        };
+        let bricks_view = bricks.map_or(&self.no_bricks, |b| &b.view);
         let tv = wgpu::BindingResource::TextureView;
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cube3d"),
@@ -767,7 +943,11 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: if rows.as_ref().is_some_and(|r| r.start > 0) {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -778,9 +958,13 @@ impl Renderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &group, &[]);
+            if let Some(r) = &rows {
+                pass.set_scissor_rect(0, r.start, size[0].max(1), r.end - r.start);
+            }
             pass.draw(0..3, 0..1);
         }
         gpu.queue.submit([enc.finish()]);
+        true
     }
 }
 
