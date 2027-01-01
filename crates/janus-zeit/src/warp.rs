@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gdal::Dataset;
-
 /// gdalwarp's resampling methods offered (-r).
 pub const RESAMPLING: [&str; 8] = ["near", "bilinear", "cubic", "average", "mode", "min", "max", "med"];
 
@@ -181,7 +179,11 @@ pub(crate) unsafe extern "C" fn on_progress(done: f64, _msg: *const c_char, arg:
 /// Warps `src` into `dst` (replaced); `progress` returns false to stop.
 pub fn warp(src: &str, dst: &str, opts: &WarpOptions, progress: &dyn Fn(f64) -> bool) -> Result<(), String> {
     let args = opts.args()?;
-    let ds = Dataset::open(src).map_err(|e| format!("{src}: {e}"))?;
+    let product = janus_cube::products::is_product(src);
+    if product && opts.format == Format::Vrt {
+        return Err(janus_cube::products::refusal("A virtual (VRT) result"));
+    }
+    let ds = janus_cube::open_raster(src).map_err(|e| format!("{src}: {e}"))?;
     let c = |s: &str| CString::new(s).map_err(|_| format!("{s}: a NUL in it"));
     let dst_c = c(dst)?;
     let p = Progress { f: progress };
@@ -229,7 +231,11 @@ pub fn warp_files(
 ) -> Result<Vec<String>, String> {
     let mut names: Vec<PathBuf> = Vec::with_capacity(files.len());
     for (i, f) in files.iter().enumerate() {
-        let stem = Path::new(f).file_stem().map_or(format!("map_{i}"), |s| s.to_string_lossy().into_owned());
+        let stem = if janus_cube::products::is_product(f) {
+            janus_cube::display_name(f)
+        } else {
+            Path::new(f).file_stem().map_or(format!("map_{i}"), |s| s.to_string_lossy().into_owned())
+        };
         let mut p = out_dir.join(format!("{stem}.{}", opts.format.extension()));
         // two files of one name (from different folders): the second numbered
         if names.contains(&p) {
@@ -258,6 +264,7 @@ pub fn warp_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gdal::Dataset;
     use gdal::spatial_ref::SpatialRef;
 
     fn source(path: &str, w: usize, h: usize) -> Vec<f32> {

@@ -172,7 +172,7 @@ fn finish_file(tmp: &str, path: &str, ok: bool) -> Result<(), String> {
 
 /// The CRS (WKT) of a raster file, empty without one.
 fn file_wkt(path: &str) -> String {
-    gdal::Dataset::open(path).ok().map(|d| d.projection()).unwrap_or_default()
+    janus_cube::open_raster(path).ok().map(|d| d.projection()).unwrap_or_default()
 }
 
 /// A NULL-terminated KEY=VALUE list for GDAL.
@@ -825,8 +825,7 @@ impl State {
             if !what.is_empty() {
                 let _ = out.set_metadata_item("JANUS_QUANTITY", &what, "");
             }
-            let src = std::path::absolute(&info.layers[t].path)
-                .map_or(info.layers[t].path.clone(), |p| p.to_string_lossy().into_owned());
+            let src = crate::provenance::absolute(&info.layers[t].path);
             let _ = out.set_metadata_item("JANUS_SOURCE", &src, "");
             let mut ok = true;
             let mut error = String::new();

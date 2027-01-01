@@ -3503,6 +3503,10 @@ pub(crate) fn series_inputs(
     spec: &mut janus_zeit::job::JobSpec,
 ) -> Result<(), String> {
     let vrt = |suffix: &str, band: i32, raw: bool| -> Result<String, String> {
+        // an EMIT or Tanager spectrum is read by its name: a VRT on disk could not
+        if let Some(name) = janus_cube::products::series_file(info, band) {
+            return Ok(name.to_string());
+        }
         let path = format!("{}{suffix}.vrt", stem.display());
         janus_cube::vrt::write_cube_vrt(info, &path, band, raw).map(|_| path)
     };

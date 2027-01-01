@@ -169,7 +169,7 @@ pub fn measure_cache(args: &[String], threads: Option<usize>) -> i32 {
 pub fn describe(inputs: &[String]) -> i32 {
     use janus_cube::multidim::{format_g, list_variables};
     let t0 = Instant::now();
-    if inputs.len() == 1 {
+    if inputs.len() == 1 && janus_cube::products::product_path(&inputs[0]).is_none() {
         let vars = list_variables(&inputs[0]);
         if vars.len() > 1 {
             println!("{} variables ({:.0} ms):", vars.len(), ms(t0));

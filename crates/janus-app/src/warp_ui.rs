@@ -431,9 +431,7 @@ impl State {
             // its Python: gdal.Warp with the same options, file by file
             let like = self.warp.layer.and_then(|s| self.layer_file(s));
             let code = crate::scripts::warp(&files, &opts, like.as_deref(), &folder);
-            if std::fs::write(folder.join(crate::provenance::SCRIPT), code).is_ok() {
-                p.python = crate::provenance::SCRIPT.into();
-            }
+            crate::scripts::attach(&folder, &mut p, code);
             self.begin_provenance(&folder, p);
         }
         let status = Arc::new(Mutex::new(JobStatus {

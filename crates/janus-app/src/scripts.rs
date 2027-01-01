@@ -138,6 +138,11 @@ fn day_text(days: i64) -> String {
 
 /// The script written beside a run (rerun.py) and named its Python in the provenance.
 pub fn attach(folder: &Path, p: &mut crate::provenance::Provenance, code: String) {
+    // a script naming an EMIT or Tanager spectrum would not run: Python does not know the name
+    if code.contains("SPECTRUM:") {
+        p.python_note = janus_cube::products::refusal("Python");
+        return;
+    }
     if std::fs::write(folder.join(crate::provenance::SCRIPT), code).is_ok() {
         p.python = crate::provenance::SCRIPT.into();
     }

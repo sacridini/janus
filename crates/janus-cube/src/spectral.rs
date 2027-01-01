@@ -120,11 +120,16 @@ fn enmap_wavelengths(path: &str, bands: usize) -> Vec<f64> {
 }
 
 /// A band's wavelength (nm) from its metadata: ENVI's "wavelength" and "wavelength_units" (the dataset's units
-/// when the band has none), or GDAL's IMAGERY domain (CENTRAL_WAVELENGTH_UM); 0 without one.
+/// when the band has none), also in the plural ("wavelengths", Planet Tanager's), or GDAL's IMAGERY domain
+/// (CENTRAL_WAVELENGTH_UM); 0 without one.
 fn band_wavelength(rb: &gdal::raster::RasterBand, ds_units: Option<&String>) -> f64 {
-    if let Some(w) = rb.metadata_item("wavelength", "") {
+    if let Some(w) = rb.metadata_item("wavelength", "").or_else(|| rb.metadata_item("wavelengths", "")) {
         let v = w.trim().parse::<f64>().unwrap_or(0.0);
-        let u = rb.metadata_item("wavelength_units", "").or_else(|| ds_units.cloned()).unwrap_or_default();
+        let u = rb
+            .metadata_item("wavelength_units", "")
+            .or_else(|| rb.metadata_item("wavelengths_units", ""))
+            .or_else(|| ds_units.cloned())
+            .unwrap_or_default();
         let mut f = to_nanometres(&u);
         if f == 0.0 {
             // no unit: micrometres are small numbers
@@ -138,8 +143,8 @@ fn band_wavelength(rb: &gdal::raster::RasterBand, ds_units: Option<&String>) -> 
     }
 }
 
-/// The wavelength (nm) of every band of a file, from the band metadata (band_wavelength) or EnMAP's
-/// METADATA.XML; empty unless each band has one, at least 3 and all different.
+/// The wavelength (nm) of every band of a file, from the band metadata (band_wavelength), EnMAP's
+/// METADATA.XML or EMIT's array of wavelengths; empty unless each band has one, at least 3 and all different.
 pub fn band_wavelengths(ds: &Dataset, path: &str) -> Vec<f64> {
     let n = ds.raster_count();
     if n < 3 {
@@ -158,7 +163,10 @@ pub fn band_wavelengths(ds: &Dataset, path: &str) -> Vec<f64> {
         }
     }
     if !all {
-        nm = enmap_wavelengths(path, n);
+        nm = match crate::products::wavelengths(path) {
+            Some(v) if v.len() == n => v,
+            _ => enmap_wavelengths(path, n),
+        };
     }
     if nm.is_empty() || nm.iter().any(|v| v.is_nan() || *v <= 0.0) {
         return Vec::new();

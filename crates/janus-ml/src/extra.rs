@@ -32,7 +32,7 @@ struct Opened {
 }
 
 fn open(e: &Extra, info: &CubeInfo) -> Result<Opened, String> {
-    let ds = Dataset::open(&e.path).map_err(|err| format!("{} ({}): {err}", e.name, e.path))?;
+    let ds = janus_cube::open_raster(&e.path).map_err(|err| format!("{} ({}): {err}", e.name, e.path))?;
     let (w, h) = ds.raster_size();
     if e.band == 0 || e.band > ds.raster_count() {
         return Err(format!("{} ({}): no band {}", e.name, e.path, e.band));

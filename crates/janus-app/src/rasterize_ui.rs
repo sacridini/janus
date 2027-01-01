@@ -262,7 +262,9 @@ impl State {
                     }
                     (g, h) => g == h,
                 };
-                let same = (info.width, info.height) == (a.width, a.height) && near;
+                // (a band of an EMIT or Tanager spectrum is no mask: GDAL's vrt:// cannot name it)
+                let spectrum = info.layers.iter().any(|l| l.band > 1 && janus_cube::products::is_product(&l.path));
+                let same = (info.width, info.height) == (a.width, a.height) && near && !spectrum;
                 same.then(|| (info.id, self.layers[i].name.clone()))
             })
             .collect()

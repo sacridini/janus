@@ -411,7 +411,7 @@ impl EmbeddingStore {
         let per_cell = 65536.0 / cells as f64; // vectors from each
         for t in 0..t_n {
             let l = &info.layers[t];
-            let ds = Dataset::open(&l.path).map_err(|e| format!("{}: {e}", l.path))?;
+            let ds = janus_cube::open_raster(&l.path).map_err(|e| format!("{}: {e}", l.path))?;
             if ds.raster_count() < l.band_base as usize + d {
                 return Err(format!("{}: fewer bands than the first year", l.path));
             }
@@ -471,7 +471,7 @@ impl EmbeddingStore {
         let r = self.ranges().ok_or("no ranges")?;
         let (d, n) = (self.d, self.pixels());
         let l = &info.layers[t];
-        let ds = Dataset::open(&l.path).map_err(|e| format!("{}: {e}", l.path))?;
+        let ds = janus_cube::open_raster(&l.path).map_err(|e| format!("{}: {e}", l.path))?;
         if ds.raster_count() < l.band_base as usize + d {
             return Err(format!("{}: fewer bands than the first year", l.path));
         }

@@ -209,7 +209,13 @@ impl State {
         for k in 0..self.layers.len() {
             let Some(s) = self.layer_session(k) else { continue };
             let i = &s.info;
-            if self.layers[k].canvas || i.t() != 1 || i.remote || i.multidim || i.layers[0].band > 1 {
+            if self.layers[k].canvas
+                || i.t() != 1
+                || i.remote
+                || i.multidim
+                || i.layers[0].band > 1
+                || janus_cube::products::is_product(&i.layers[0].path)
+            {
                 continue;
             }
             let p = &i.layers[0].path;

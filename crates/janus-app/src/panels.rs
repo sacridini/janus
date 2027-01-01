@@ -1659,6 +1659,9 @@ impl State {
     /// shown, a normalized difference, a quality band; applied by reopening the layer.
     fn bands_ui(&mut self, ui: &mut Ui, info: &janus_cube::CubeInfo) {
         if info.spectral {
+            if self.lists_variables(info) {
+                self.multidim_ui(ui, info);
+            }
             self.spectral_index_ui(ui, info);
             section(ui, "Analysis");
             if ui
@@ -1674,7 +1677,7 @@ impl State {
             }
             return;
         }
-        if info.multidim {
+        if self.lists_variables(info) {
             self.multidim_ui(ui, info);
             return;
         }

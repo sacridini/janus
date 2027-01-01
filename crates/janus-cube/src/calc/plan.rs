@@ -1200,6 +1200,10 @@ impl Plan {
         progress: &dyn Fn(f64, &str),
         cancel: &AtomicBool,
     ) -> Result<Written, String> {
+        // its VRTs on disk would name their sources, which only Janus's own reads could open
+        if self.used.iter().any(|&l| layers[l].info.layers.iter().any(|l| crate::products::is_product(&l.path))) {
+            return Err(crate::products::refusal("The calculator (its VRTs; the Display panel's expression works)"));
+        }
         vrt::register();
         // what Janus kept open of an earlier result here (its GeoTIFFs computed), written again
         super::eval::close_files_under(dir);

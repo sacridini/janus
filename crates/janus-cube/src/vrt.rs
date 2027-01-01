@@ -16,6 +16,9 @@ fn g17(v: f64) -> String {
 /// band's codes as they are).
 pub fn write_cube_vrt(info: &CubeInfo, path: &str, source_band: i32, raw: bool) -> Result<(), String> {
     info.require_float_bands("The series' VRT (what a Zeit run reads)")?;
+    if info.layers.iter().any(|l| crate::products::is_product(&l.path)) {
+        return Err(crate::products::refusal("A VRT on disk (what this run reads)"));
+    }
     let srs = dataset_srs(info);
     if source_band <= 0
         && let Some(e) = &info.expr

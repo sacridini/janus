@@ -300,7 +300,8 @@ pub(crate) struct Inputs {
 }
 
 fn open(path: &str) -> Result<Dataset, String> {
-    Dataset::open(path).map_err(|e| format!("{path}: {e}"))
+    // (a series' file may be an EMIT or Tanager spectrum, which GDAL alone does not open)
+    janus_cube::open_raster(path).map_err(|e| format!("{path}: {e}"))
 }
 
 /// A dataset opened once per reading thread: its bands (a file per date, most often compressed) read on several

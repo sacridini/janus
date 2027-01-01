@@ -231,6 +231,9 @@ struct Reads {
 /// all the rasters of it, else the list.
 fn reads(info: &CubeInfo, path: &dyn Fn(&str) -> String) -> Result<Reads, String> {
     info.require_float_bands("Copy Python")?;
+    if info.layers.iter().any(|l| janus_cube::products::is_product(&l.path)) {
+        return Err(janus_cube::products::refusal("Copy Python"));
+    }
     let bpd = info.bands_per_date.max(1);
     let first = &info.layers[0].path;
     let stack = info.layers.iter().all(|l| &l.path == first);

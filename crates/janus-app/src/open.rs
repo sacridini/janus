@@ -24,7 +24,8 @@ pub enum OpenResult {
 /// The open itself (off the interface's thread).
 pub fn open(inputs: Vec<String>, sel: &BandSelection) -> OpenResult {
     let mut inputs = inputs;
-    if inputs.len() == 1 {
+    // an EMIT or Tanager file opens as its spectrum, without asking for a variable
+    if inputs.len() == 1 && janus_cube::products::product_path(&inputs[0]).is_none() {
         let vars = janus_cube::multidim::list_variables(&inputs[0]);
         if vars.len() > 1 {
             return OpenResult::Variables(vars);
@@ -223,6 +224,15 @@ impl State {
         }
     }
 
+    /// Whether the Display panel lists the variables of the layer's file: a variable with dimensions, an EMIT or
+    /// Tanager spectrum, or another variable picked from such a file (its list already read).
+    pub(crate) fn lists_variables(&self, info: &CubeInfo) -> bool {
+        info.multidim
+            || janus_cube::products::is_product(&info.first_path)
+            || (self.open_ui.md_vars.len() > 1
+                && self.open_ui.md_vars_for == janus_cube::multidim::container_of(&info.first_path))
+    }
+
     /// The Display panel's variable and level of a NetCDF / Zarr layer: another one reopens it in place.
     pub(crate) fn multidim_ui(&mut self, ui: &mut Ui, info: &CubeInfo) {
         self.list_container_variables(ui.ctx(), info);
@@ -232,12 +242,18 @@ impl State {
             ui.add(egui::Separator::default().horizontal());
         });
         let busy = self.opening.is_some();
+        // (the array's own name: an HDF5's groups before it do not fit the panel)
+        let shown = match info.md_variable.rsplit('/').next() {
+            Some(v) if !v.is_empty() => v.to_string(),
+            _ => janus_cube::display_name(&info.first_path),
+        };
         let mut reopen: Option<(Vec<String>, BandSelection)> = None;
         ui.add_enabled_ui(!busy, |ui| {
             if self.open_ui.md_vars.len() > 1 {
                 egui::ComboBox::from_id_salt("variable")
                     .width(ui.available_width())
-                    .selected_text(&info.md_variable)
+                    .truncate()
+                    .selected_text(&shown)
                     .show_ui(ui, |ui| {
                         for v in &self.open_ui.md_vars {
                             if ui.selectable_label(v.name == info.md_variable, &v.name).on_hover_text(&v.desc).clicked()
@@ -253,11 +269,7 @@ impl State {
                          panel, date, pins and view kept)",
                     );
             } else {
-                ui.label(if info.md_variable.is_empty() {
-                    janus_cube::display_name(&info.first_path)
-                } else {
-                    info.md_variable.clone()
-                });
+                ui.label(&shown);
             }
             if !info.md_levels.is_empty() {
                 let cur = (info.sel.band.max(1) as usize).min(info.md_levels.len()) - 1;

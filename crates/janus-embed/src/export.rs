@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use gdal::Dataset;
 use janus_cube::CubeInfo;
 
 use crate::classify::Classifier;
@@ -89,7 +88,7 @@ pub fn compute_embedding_export(
     let mut dss = Vec::new();
     for &t in &years {
         let l = info.layers.get(t).ok_or("no such year")?;
-        let ds = Dataset::open(&l.path).map_err(|er| format!("{}: {er}", l.path))?;
+        let ds = janus_cube::open_raster(&l.path).map_err(|er| format!("{}: {er}", l.path))?;
         let (sw, sh) = ds.raster_size();
         if ds.raster_count() < l.band_base as usize + d || sw < x1 || sh < y1 {
             return Err(format!("{}: not the layer's grid or bands", l.path));

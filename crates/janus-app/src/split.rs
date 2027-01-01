@@ -53,6 +53,10 @@ pub(crate) fn step_input(info: &CubeInfo, t: usize) -> Option<(String, BandSelec
     if info.multidim || info.encoding.is_some() || l.band_base != 0 || (one_file && info.bands_per_date > 1) {
         return None;
     }
+    // GDAL's vrt:// does not know an EMIT or Tanager spectrum's name
+    if one_file && janus_cube::products::is_product(&l.path) {
+        return None;
+    }
     if one_file {
         let path = l.path.replace('\\', "/");
         Some((format!("vrt://{path}?bands={}", l.band), BandSelection::default()))

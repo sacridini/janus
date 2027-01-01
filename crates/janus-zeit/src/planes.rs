@@ -285,7 +285,7 @@ pub(crate) fn region_mask(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     let (w, h) = (window[2] - window[0], window[3] - window[1]);
-    if let Ok(ds) = Dataset::open(file)
+    if let Ok(ds) = janus_cube::open_raster(file)
         && ds.raster_count() > 0
     {
         let (sw, sh) = src.raster_size();

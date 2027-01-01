@@ -1959,7 +1959,7 @@ pub(crate) fn classified_warning(r: &janus_ml::apply::Applied, model: &janus_ml:
 
 /// A series' name for its files: its folder's (a file a date), else its file's.
 fn series_stem(info: &CubeInfo) -> String {
-    let p = Path::new(&info.first_path);
+    let p = Path::new(janus_cube::dataset_file(&info.first_path));
     let of = |q: Option<&std::ffi::OsStr>| q.map(|s| s.to_string_lossy().into_owned());
     (if info.layers.len() > 1 { of(p.parent().and_then(Path::file_name)) } else { of(p.file_stem()) })
         .unwrap_or_else(|| "series".into())
