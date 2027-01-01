@@ -1368,10 +1368,10 @@ harmonizada, *Copy Python*, *Use in Time series analysis*). Tools → *Analysis-
 | 63 | 1.21.0 | **EOF temporal e correlação com defasagem**: os modos das anomalias como mapas, componentes, North, varimax; o r de cada pixel com uma série motora (chuva do CHIRPS), a melhor defasagem, o p com o n efetivo e o FDR; a aba Analysis → Modes | concluída |
 | 64 | — | **Cubo 3D, protótipo**: bloco opaco lido da textura que já está na GPU, câmera, eixos, as vistas Valores e Falhas; aprovado pelo usuário | concluída |
 | 65 | — | **Cubo, seleção**: plano de corte ligado à data ou banda, histograma e filtro de valores, destaque no mapa | concluída |
-| 66 | — | **Cubo, vistas rápidas**: Anomalia pela média e Mudança | em andamento |
-| 67 | — | **Cubo, lugar**: recorte, ROI, pinos, Cortina; resolução total em área pequena | planejada |
+| 66 | — | **Cubo, vistas rápidas**: Anomalia (mesma época do ano ou média do pixel), Mudança (um ano antes ou data anterior) e o perfil da cena no tempo | concluída |
+| 67 | — | **Cubo, lugar**: recorte, ROI, pinos, Cortina; resolução total em área pequena | em andamento |
 | 68 | — | **Cubo, adaptação**: placas, bandas de uma data, classes e radar | planejada |
-| 69 | — | **Cubo, vistas de tempo e resumo da série**: Anomalia por mês, Primeira vez, Anos lado a lado | planejada |
+| 69 | — | **Cubo, vistas de tempo e resumo da série**: Primeira vez, Anos lado a lado | planejada |
 | 70 | — | **Cubo, Terreno**: a imagem da data sobre o modelo de elevação | planejada |
 | 71 | — | **Cubo, acabamento**: animação girando, PNG, janela separada, guia e autoteste | planejada |
 
@@ -3384,7 +3384,7 @@ Um cartão ao lado do cubo: observações válidas por pixel, maior intervalo se
 - **66, vistas rápidas:** Anomalia pela média e Mudança (a média e o desvio de cada pixel já estão na GPU).
 - **67, lugar:** recorte, ROI, pinos e Cortina; em área pequena, leitura em resolução total (antes, usa a visão reduzida do mapa).
 - **68, adaptação:** placas, bandas de uma data, classes e radar.
-- **69, vistas de tempo e resumo:** Anomalia por mês, Primeira vez, Anos lado a lado e o cartão.
+- **69, vistas de tempo e resumo:** Primeira vez, Anos lado a lado e o cartão.
 - **70, Terreno:** elevação do Copernicus (o Janus já baixa) ou de um arquivo seu.
 - **71, acabamento:** animações, PNG, janela separada, guia no site e autoteste.
 
@@ -3395,6 +3395,8 @@ Um cartão ao lado do cubo: observações válidas por pixel, maior intervalo se
 **Fase 64b, velocidade e aparência:** nunca mais de uma submissão na GPU; girando, a resolução cai até 1/4 por lado se o quadro passar de 12 ms; parado, a imagem é refinada em faixas, e os bloquinhos (agora 4 × 4 × 4) são feitos em fatias. DX12: Valores 16,6 → 9,8 ms parado e 4,2 → 3,0 girando; Falhas 20,8 → 14,5 e 4,9 → 3,9; no Vulkan, igual ou até 20% mais lento em Valores. Com uma placa 40 vezes mais lenta, simulada (`JANUS_CUBE_SLOWDOWN`), a imagem parada fica pronta em 2 a 5 s, sem travar a janela. Falta medir em gráfico integrado e em Mac.
 
 **Fase 65, seleção:** a data (ou banda) do mapa aparece contornada no bloco, com uma etiqueta que se arrasta; clicar num voxel vai para a data dele, e "Cut at the date" corta o bloco ali. O filtro de valores é o destaque do mapa, com um histograma de todas as datas. Com muitas datas, esconder o que fica fora deixa um bloco maciço que não informa nada: acima de 60 posições o padrão é manter o bloco e pôr o resto no cinza do mapa ("Hide the others" troca), e as laterais mostram a proporção de valores dentro da faixa. DX12 / Vulkan: resto em cinza 10,5 / 6,2 ms parado (igual a Valores); cortado no meio 5,9 / 4,0; só os 5% mais altos, com o resto escondido, 27 / 17 ms, o caso mais caro. Os shaders compilam numa thread própria: abrir a aba não trava mais.
+
+**Fase 66, vistas rápidas:** Anomaly tira de cada valor a média do mesmo mês nos outros anos (o padrão numa série datada de vários anos; veio da fase 69) ou a média do pixel; Change tira o valor de um ano antes ou o da data anterior (até 8 posições para trás). Filtro, histograma, corte e hover valem sobre a diferença, com botões para os 2% de cada ponta. Os lados do bloco mostram só a borda da imagem, e uma seca na cena toda ficava discreta neles: ao lado do bloco, um perfil mostra a média da cena em cada data (com o filtro, a parte dentro dele; em Gaps, a parte que falta), e clicar nele muda a data. Na série da França, conferida com o numpy em todos os pixels, a média da cena por data difere no máximo 0,0025 na anomalia e 0,0054 na mudança. A data mais baixa é 2022-08-13 nas duas; 2018 a 2020 não se destacam nem no cubo nem nos dados. DX12 / Vulkan, parado: Anomaly 14,6 / 7,0 ms, Change 19,1 / 7,1; só os 2% de maior queda, com o resto escondido, 153 / 33 ms, desenhado em pedaços de até 26 ms. 53 MB a mais na GPU, 22 deles das médias mensais. No painel encaixado com fonte 22 o perfil não cabe.
 
 **Riscos:** o bloco pode ficar bonito e pouco útil (por isso a parada na 64); vistas demais confundem (cada uma só entra se responder à pergunta nos dados reais); cubo muito filtrado exige mais da GPU; o número de datas segue o limite de camadas da placa.
 

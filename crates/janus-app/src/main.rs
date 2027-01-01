@@ -35,6 +35,8 @@ mod coregister_ui;
 mod crash;
 mod crash_ui;
 mod cube_date;
+mod cube_profile;
+mod cube_quantity;
 mod cube_values;
 mod cube_view;
 mod cycles;
@@ -262,8 +264,11 @@ Developer options:
                       highlight=LO:HI: those values highlighted, the others dimmed)
   --analysis seasonal|cycles|atlas|dates|cube|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel
                       at that tab
-                      (cube:gaps,az=40,el=30: values|gaps, az=, el=, zoom=, height=, iso|top|south|east,
-                      cut, t=N the date from 1, range=LO:HI the values shown, hide|dim the others, window;
+                      (cube:gaps,az=40,el=30: values|gaps|anomaly|change, az=, el=, zoom=, height=,
+                      iso|top|south|east, cut, t=N the date from 1, range=LO:HI the values shown,
+                      hide|dim the others, window; cube:anomaly,month|mean (from the same time of year or the
+                      pixel's mean), cube:change,year|before (since a year or a date before); low|falls,
+                      high|rises: the 2 % at that end of an anomaly or a change;
                       seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore; radar,vhvv|rvi;
                       atlas,shapes,groups[=N],density|value|mean|amplitude|trend: the curves' shapes compared,
                       three groups found (or N, 2 to 10), the points' colour;

@@ -1,7 +1,8 @@
 //! The 3D cube of Analysis > Cube: a series (x, y, date) or a spectrum (x, y, wavelength) as an opaque block,
 //! drawn by a ray walking shader (cube3d.wgsl) from the texture of the dates already on the GPU, into one of the
 //! offscreen targets. No copy of the data, no mesh. The first part of this file is free of wgpu: the camera, the
-//! slots of the vertical axis, and the same walk and colours on the CPU (the pointer's voxel, the tests).
+//! slots of the vertical axis, and the same walk and colours on the CPU (the pointer's voxel, the tests). A voxel
+//! shows its value, or the value less a reference (Quantity).
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -25,6 +26,8 @@ const LINE_SLOTS: usize = 12;
 const LINE_LIGHT: f32 = 0.55;
 /// The voxels of a slab of bricks where the caller does not time them.
 const SLAB: u64 = 16_000_000;
+/// How many slots back the value before a voxel is looked for (Quantity::SinceBefore).
+pub const LOOK_BACK: usize = 8;
 /// The shares of the target's width and height the box may take at zoom 1 (the labels stand at its sides).
 const FILL: [f32; 2] = [0.80, 0.94];
 
@@ -36,6 +39,22 @@ pub enum Show {
     Values,
     /// only the nodata voxels of pixels with a value at some date
     Gaps,
+}
+
+/// What a voxel shows in Values: its value, or the value less a reference. Without its reference a voxel is not
+/// shown. The number of each is the shaders'.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Quantity {
+    #[default]
+    Value = 0,
+    /// less the mean of the pixel's values of the same calendar month, over every year
+    FromMonth = 1,
+    /// less the pixel's mean over time
+    FromMean = 2,
+    /// less the pixel's value at another date, given per slot
+    SinceSlot = 3,
+    /// less the pixel's valid value before, at most LOOK_BACK slots back
+    SinceBefore = 4,
 }
 
 /// The box: its voxels (columns, rows, slots) and its size in the world (x east, y north, z up), the longer side
@@ -247,11 +266,45 @@ pub struct Voxels<'a> {
     pub slots: &'a [i32],
     /// by date (a date without data: an empty slice, never in a slot)
     pub layers: &'a [&'a [f32]],
+    /// per slot, what the quantity needs: the calendar month (FromMonth, 0 to 11) or the date compared with
+    /// (SinceSlot, -1: none); empty for the others
+    pub refs: &'a [i32],
+    /// of a pixel (row * width + column): its mean of a calendar month (FromMonth), or its mean over time
+    /// (FromMean, the month not used)
+    pub base: &'a dyn Fn(usize, usize) -> f32,
 }
 
 impl Voxels<'_> {
     fn at(&self, date: usize, x: usize, y: usize) -> f32 {
         self.layers[date].get(y * self.w + x).copied().unwrap_or(f32::NAN)
+    }
+
+    /// The value the voxel at slot `z` is compared with, and the date it is of where it is of one; NaN: none.
+    pub fn reference(&self, of: Quantity, x: usize, y: usize, z: usize) -> (f32, Option<usize>) {
+        let none = (f32::NAN, None);
+        let at = |date: usize| (self.at(date, x, y), Some(date));
+        let of_ref = || self.refs.get(z).copied().unwrap_or(-1);
+        match of {
+            Quantity::Value => none,
+            Quantity::FromMonth => ((self.base)(y * self.w + x, usize::try_from(of_ref()).unwrap_or(0)), None),
+            Quantity::FromMean => ((self.base)(y * self.w + x, 0), None),
+            Quantity::SinceSlot => usize::try_from(of_ref()).map_or(none, at),
+            Quantity::SinceBefore => (1..=LOOK_BACK.min(z))
+                .filter_map(|k| usize::try_from(self.slots[z - k]).ok())
+                .map(at)
+                .find(|(v, _)| !v.is_nan())
+                .unwrap_or(none),
+        }
+    }
+
+    /// What the voxel at slot `z` shows (the shader's quantity_at): NaN for nothing.
+    pub fn quantity(&self, of: Quantity, x: usize, y: usize, z: usize) -> f32 {
+        let Ok(date) = usize::try_from(self.slots[z]) else { return f32::NAN };
+        let v = self.at(date, x, y);
+        if of == Quantity::Value || v.is_nan() {
+            return v;
+        }
+        v - self.reference(of, x, y, z).0
     }
 
     /// Whether the pixel has a value at some shown date.
@@ -263,6 +316,8 @@ impl Voxels<'_> {
 /// How the voxels are coloured (the map's).
 pub struct Paint<'a> {
     pub show: Show,
+    /// what Values shows of a voxel
+    pub of: Quantity,
     pub range: [f32; 2],
     pub lut: &'a [[u8; 4]; 256],
     /// categorical data: CLASS_LUT_SIZE RGBA texels, as the map's table
@@ -375,7 +430,10 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
     loop {
         let (x, y, z) = (cell[0] as usize, cell[1] as usize, cell[2] as usize);
         if let Ok(date) = usize::try_from(v.slots[z]) {
-            let value = v.at(date, x, y);
+            let value = match paint.show {
+                Show::Gaps => v.at(date, x, y),
+                Show::Values => v.quantity(paint.of, x, y, z),
+            };
             let solid = match paint.show {
                 Show::Gaps => value.is_nan() && v.ever_valid(x, y),
                 Show::Values => {
@@ -433,9 +491,11 @@ const SHADOW: f32 = 0.35;
 const CUT_SHADOW: f32 = 0.45;
 
 /// The light of a value shown inside a filtered block, `depth` in: dimmer than on a face, and dimmer with depth,
-/// else the values scattered through a deep box make it one flat block.
-fn filtered_light(depth: f32) -> f32 {
-    0.45 + 0.40 * (-depth * 8.0).exp()
+/// else the values scattered through a deep box make it one flat block. Less so for anomalies and changes: the ends
+/// of a diverging colormap are dark themselves, and what is filtered for is there.
+fn filtered_light(depth: f32, of: Quantity) -> f32 {
+    let (low, more) = if of == Quantity::Value { (0.45, 0.40) } else { (0.75, 0.25) };
+    low + more * (-depth * 8.0).exp()
 }
 
 /// A gap's light: full on a face of the box; inside it, seen through voxels with values, dim and dimmer with
@@ -481,7 +541,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     let shade = if inside && hit.z + 1 < top && v.slots[hit.z + 1] < 0 {
         shade * SHADOW
     } else if paint.hides() && hit.depth > 1e-4 {
-        shade * filtered_light(hit.depth)
+        shade * filtered_light(hit.depth, paint.of)
     } else if inside && paint.cut.is_some() {
         shade * CUT_SHADOW
     } else {
@@ -507,9 +567,12 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
         let left = column as i32 - cols / 2;
         let (mut sum, mut k, mut sum_all, mut k_all) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for z in (first..first + count).filter(|&z| z >= 0 && (z as usize) < top) {
-            let Ok(t) = usize::try_from(v.slots[z as usize]) else { continue };
+            if v.slots[z as usize] < 0 {
+                continue;
+            }
             for i in (left..left + cols).filter(|&i| i >= 0 && (i as usize) < columns) {
-                let x = if hit.axis == 0 { v.at(t, hit.x, i as usize) } else { v.at(t, i as usize, hit.y) };
+                let (px, py) = if hit.axis == 0 { (hit.x, i as usize) } else { (i as usize, hit.y) };
+                let x = v.quantity(paint.of, px, py, z as usize);
                 if x.is_nan() {
                     continue;
                 }
@@ -591,7 +654,8 @@ struct Params {
     flags: [u32; 4],
     /// the values shown (lo, hi), and the same in the bricks' steps
     filter: [f32; 4],
-    /// the slots of the box as it is cut, whether it is; the filter: 0 none, 1 the others hidden, 2 dimmed
+    /// the slots of the box as it is cut, whether it is; the filter: 0 none, 1 the others hidden, 2 dimmed; the
+    /// quantity
     more: [u32; 4],
 }
 
@@ -601,6 +665,10 @@ pub struct Picture<'a> {
     /// the date of each slot, bottom to top (-1: nothing there): as many as the projection's shape has
     pub slots: &'a [i32],
     pub show: Show,
+    /// what Values shows of a voxel (the classes and the composite are of Value only)
+    pub of: Quantity,
+    /// per slot, the calendar month (FromMonth) or the date compared with (SinceSlot, -1: none); else empty
+    pub refs: &'a [i32],
     pub range: [f32; 2],
     pub cmap: usize,
     pub classes: Option<&'a GpuTexture>,
@@ -632,11 +700,36 @@ struct Bricks {
 }
 
 /// The bricks' key: what they are made from.
-fn brick_key(cube: &GpuCube, slots: &[i32], span: [f32; 2]) -> (u64, u64) {
+fn brick_key(cube: &GpuCube, p: &Picture) -> (u64, u64) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    slots.hash(&mut h);
-    span.map(f32::to_bits).hash(&mut h);
+    (p.slots, p.refs, p.of).hash(&mut h);
+    p.span.map(f32::to_bits).hash(&mut h);
     (cube.id, h.finish())
+}
+
+/// The monthly means' key: the texture of the dates, and the dates of each month.
+fn means_key(cube: &GpuCube, slots: &[i32], months: &[i32]) -> (u64, u64) {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (slots, months).hash(&mut h);
+    (cube.id, h.finish())
+}
+
+/// The slots as the shaders read them: the date and what the quantity needs.
+fn slot_pairs(slots: &[i32], refs: &[i32]) -> Vec<[i32; 2]> {
+    slots.iter().enumerate().map(|(k, &t)| [t, refs.get(k).copied().unwrap_or(-1)]).collect()
+}
+
+struct Means {
+    key: (u64, u64),
+    view: wgpu::TextureView,
+    /// the 13 places and the dates by month (cube3d_means.wgsl)
+    months: wgpu::Buffer,
+    /// the rows of pixels made so far, of all of them
+    made: u32,
+    rows: u32,
+    /// the dates the means read
+    dates: u32,
+    bytes: usize,
 }
 
 /// A colormap's or the bricks' range with a width.
@@ -730,10 +823,31 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     brick_pipeline: wgpu::ComputePipeline,
     brick_layout: wgpu::BindGroupLayout,
+    means_pipeline: wgpu::ComputePipeline,
+    means_layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     no_bricks: wgpu::TextureView,
+    no_means: wgpu::TextureView,
     bricks: Option<Bricks>,
-    slots: Option<(Vec<i32>, wgpu::Buffer)>,
+    means: Option<Means>,
+    slots: Option<(Vec<[i32; 2]>, wgpu::Buffer)>,
+}
+
+fn means_texture(d: &wgpu::Device, [w, h]: [u32; 2], layers: u32) -> wgpu::TextureView {
+    d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cube monthly means"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: layers },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    })
+    .create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
 }
 
 fn brick_texture(d: &wgpu::Device, size: [u32; 3]) -> wgpu::Texture {
@@ -778,6 +892,7 @@ impl Renderer {
                     count: None,
                 },
                 tex_entry(7, frag, d2, false),
+                tex_entry(8, frag, array, false),
             ],
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -831,6 +946,7 @@ impl Renderer {
                 },
                 tex_entry(3, compute, d2, false),
                 buffer_entry(4, compute, wgpu::BufferBindingType::Uniform, false),
+                tex_entry(5, compute, array, false),
             ],
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -850,6 +966,41 @@ impl Renderer {
             compilation_options: Default::default(),
             cache: None,
         });
+        let means_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cube monthly means"),
+            entries: &[
+                tex_entry(0, compute, array, false),
+                buffer_entry(1, compute, read, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: compute,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::R32Float,
+                        view_dimension: array,
+                    },
+                    count: None,
+                },
+                buffer_entry(3, compute, wgpu::BufferBindingType::Uniform, false),
+            ],
+        });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cube monthly means"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cube3d_means.wgsl").into()),
+        });
+        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cube monthly means"),
+            bind_group_layouts: &[Some(&means_layout)],
+            immediate_size: 0,
+        });
+        let means_pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cube monthly means"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let uniform = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cube3d"),
             size: size_of::<Params>() as u64,
@@ -857,13 +1008,29 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let no_bricks = brick_texture(d, [1, 1, 1]).create_view(&Default::default());
-        Renderer { pipeline, layout, brick_pipeline, brick_layout, uniform, no_bricks, bricks: None, slots: None }
+        let no_means = means_texture(d, [1, 1], 1);
+        Renderer {
+            pipeline,
+            layout,
+            brick_pipeline,
+            brick_layout,
+            means_pipeline,
+            means_layout,
+            uniform,
+            no_bricks,
+            no_means,
+            bricks: None,
+            means: None,
+            slots: None,
+        }
     }
 
-    /// Bytes on the GPU besides the dates and the target: the bricks, the slots and the parameters.
+    /// Bytes on the GPU besides the dates and the target: the bricks, the monthly means, the slots and the
+    /// parameters.
     pub fn bytes(&self) -> usize {
         self.bricks.as_ref().map_or(0, |b| b.bytes)
-            + self.slots.as_ref().map_or(0, |s| s.0.len() * 4)
+            + self.means.as_ref().map_or(0, |m| m.bytes)
+            + self.slots.as_ref().map_or(0, |s| s.0.len() * 8)
             + size_of::<Params>()
     }
 
@@ -873,48 +1040,139 @@ impl Renderer {
     }
 
     /// Whether a picture with bricks can be drawn without making any first (also where there are none to be had).
-    pub fn bricks_ready(&self, gpu: &Gpu, cube: &GpuCube, slots: &[i32], span: [f32; 2]) -> bool {
-        let key = brick_key(cube, slots, span);
-        !brick_count(gpu, cube, slots).1 || self.bricks.as_ref().is_some_and(|b| b.key == key && b.made == b.count[2])
+    pub fn bricks_ready(&self, gpu: &Gpu, cube: &GpuCube, p: &Picture) -> bool {
+        let key = brick_key(cube, p);
+        !brick_count(gpu, cube, p.slots).1 || self.bricks.as_ref().is_some_and(|b| b.key == key && b.made == b.count[2])
     }
 
-    fn upload_slots(&mut self, d: &wgpu::Device, slots: &[i32]) {
-        if self.slots.as_ref().is_none_or(|s| s.0 != slots) {
-            let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("cube slots"),
-                contents: bytemuck::cast_slice(slots),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-            self.slots = Some((slots.to_vec(), buffer));
-        }
+    /// Whether the monthly means the picture reads are made (true where it reads none).
+    pub fn means_ready(&self, cube: &GpuCube, p: &Picture) -> bool {
+        p.of != Quantity::FromMonth
+            || self.means.as_ref().is_some_and(|m| m.key == means_key(cube, p.slots, p.refs) && m.made == m.rows)
     }
 
-    /// Makes the next slab of the bricks of this texture, these slots and this range of values, of about `voxels`
-    /// voxels (a layer of bricks at least), in a submission of its own. Returns the voxels it reads (0: nothing
+    /// The monthly means thrown away (the data changed under them, or nothing reads them any more).
+    pub fn drop_means(&mut self) {
+        self.means = None;
+    }
+
+    /// Makes the next band of rows of the monthly means of these slots (`months`: the calendar month of each), of
+    /// about `voxels` voxels (8 rows at least), in a submission of its own. Returns the voxels it reads (0: nothing
     /// left to make).
-    pub fn make_bricks(&mut self, gpu: &Gpu, cube: &GpuCube, slots: &[i32], span: [f32; 2], voxels: u64) -> u64 {
-        let (count, has) = brick_count(gpu, cube, slots);
-        if !has || slots.iter().any(|&t| t >= cube.t as i32) {
+    pub fn make_means(&mut self, gpu: &Gpu, cube: &GpuCube, slots: &[i32], months: &[i32], voxels: u64) -> u64 {
+        if slots.iter().any(|&t| t >= cube.t as i32) {
             return 0;
         }
         let d = &gpu.device;
-        let key = brick_key(cube, slots, span);
+        let key = means_key(cube, slots, months);
+        if self.means.as_ref().is_none_or(|m| m.key != key) {
+            let mut list = [0i32; 13];
+            let mut dates = Vec::new();
+            for (month, first) in (0..).zip(&mut list[..12]) {
+                *first = 13 + dates.len() as i32;
+                dates.extend(slots.iter().zip(months).filter(|&(&t, &m)| t >= 0 && m == month).map(|(&t, _)| t));
+            }
+            list[12] = 13 + dates.len() as i32;
+            let n = dates.len() as u32;
+            let mut all = list.to_vec();
+            all.extend(dates);
+            let months = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cube months"),
+                contents: bytemuck::cast_slice(&all),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            let view = means_texture(d, [cube.w, cube.h], 12);
+            let bytes = cube.w as usize * cube.h as usize * 12 * 4;
+            self.means = Some(Means { key, view, months, made: 0, rows: cube.h, dates: n.max(1), bytes });
+        }
+        let Some(means) = &mut self.means else { return 0 };
+        if means.made >= means.rows {
+            return 0;
+        }
+        let row = u64::from(cube.w) * u64::from(means.dates);
+        // (whole workgroups, but for the last)
+        let rows = ((voxels / row.max(1)).max(8) / 8 * 8).min(u64::from(means.rows - means.made)) as u32;
+        let band = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cube months band"),
+            contents: bytemuck::cast_slice(&[means.made, rows, crate::NAN_BITS, 0]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let dates = cube.texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cube monthly means"),
+            layout: &self.means_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&dates) },
+                wgpu::BindGroupEntry { binding: 1, resource: means.months.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&means.view) },
+                wgpu::BindGroupEntry { binding: 3, resource: band.as_entire_binding() },
+            ],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cube monthly means"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.means_pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(cube.w.div_ceil(8), rows.div_ceil(8), 1);
+        }
+        gpu.queue.submit([enc.finish()]);
+        means.made += rows;
+        row * u64::from(rows)
+    }
+
+    fn upload_slots(&mut self, d: &wgpu::Device, slots: &[i32], refs: &[i32]) {
+        let pairs = slot_pairs(slots, refs);
+        if self.slots.as_ref().is_none_or(|s| s.0 != pairs) {
+            let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cube slots"),
+                contents: bytemuck::cast_slice(&pairs),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            self.slots = Some((pairs, buffer));
+        }
+    }
+
+    /// Makes the next slab of the bricks of what the picture shows (its texture, slots, quantity and range of
+    /// values), of about `voxels` voxels (a layer of bricks at least), in a submission of its own. Returns the
+    /// voxels it reads (0: nothing left to make, or the monthly means are not made yet).
+    pub fn make_bricks(&mut self, gpu: &Gpu, cube: &GpuCube, p: &Picture, voxels: u64) -> u64 {
+        let (count, has) = brick_count(gpu, cube, p.slots);
+        if !has || p.slots.iter().any(|&t| t >= cube.t as i32) || !self.means_ready(cube, p) {
+            return 0;
+        }
+        let d = &gpu.device;
+        let key = brick_key(cube, p);
         if self.bricks.as_ref().is_none_or(|b| b.key != key) {
             let view = brick_texture(d, count).create_view(&Default::default());
             let bytes = count.iter().map(|&n| n as usize).product::<usize>() * 4;
             self.bricks = Some(Bricks { key, view, count, made: 0, bytes });
         }
-        self.upload_slots(d, slots);
+        self.upload_slots(d, p.slots, p.refs);
         let (Some(bricks), Some((_, slots))) = (&mut self.bricks, &self.slots) else { return 0 };
         if bricks.made >= count[2] {
             return 0;
         }
         let layer = u64::from(cube.w) * u64::from(cube.h) * u64::from(BRICK[2]);
         let layers = (voxels / layer.max(1)).clamp(1, u64::from(count[2] - bricks.made)) as u32;
-        let [lo, hi] = widened(span);
+        let [lo, hi] = widened(p.span);
         let slab = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cube slab"),
-            contents: bytemuck::cast_slice(&[bricks.made, layers, 0, 0, lo.to_bits(), hi.to_bits(), 0, 0]),
+            contents: bytemuck::cast_slice(&[
+                bricks.made,
+                layers,
+                p.of as u32,
+                crate::NAN_BITS,
+                lo.to_bits(),
+                hi.to_bits(),
+                0,
+                0,
+            ]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let dates = cube.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -922,6 +1180,7 @@ impl Renderer {
             ..Default::default()
         });
         let stats = cube.stats[0].create_view(&Default::default());
+        let means = self.means.as_ref().filter(|_| p.of == Quantity::FromMonth).map_or(&self.no_means, |m| &m.view);
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cube bricks"),
             layout: &self.brick_layout,
@@ -931,6 +1190,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&bricks.view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&stats) },
                 wgpu::BindGroupEntry { binding: 4, resource: slab.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(means) },
             ],
         });
         let mut enc = d.create_command_encoder(&Default::default());
@@ -954,17 +1214,21 @@ impl Renderer {
         self.bricks = None;
     }
 
-    /// Draws the picture into target `slot` of `size` pixels (made if needed), making first any bricks it asks
-    /// for and does not have.
+    /// Draws the picture into target `slot` of `size` pixels (made if needed), making first any monthly means and
+    /// bricks it asks for and does not have.
     pub fn draw(&mut self, gpu: &mut Gpu, slot: i32, size: [u32; 2], cube: &GpuCube, p: &Picture) {
+        if p.of == Quantity::FromMonth {
+            while self.make_means(gpu, cube, p.slots, p.refs, SLAB) > 0 {}
+        }
         if p.bricks {
-            while self.make_bricks(gpu, cube, p.slots, p.span, SLAB) > 0 {}
+            while self.make_bricks(gpu, cube, p, SLAB) > 0 {}
         }
         self.draw_rows(gpu, slot, size, cube, p, None);
     }
 
     /// Draws `rows` of the picture (None: all of it) into target `slot`, the rows outside them kept; the first row
-    /// clears the target. Bricks only if they are made already. Whether anything was submitted.
+    /// clears the target. Bricks only if they are made already; nothing without the monthly means it reads. Whether
+    /// anything was submitted.
     pub fn draw_rows(
         &mut self,
         gpu: &mut Gpu,
@@ -978,7 +1242,7 @@ impl Renderer {
         if p.slots.is_empty() || voxels != [cube.w, cube.h, p.slots.len() as u32] {
             return false;
         }
-        if p.slots.iter().any(|&t| t >= cube.t as i32) {
+        if p.slots.iter().any(|&t| t >= cube.t as i32) || !self.means_ready(cube, p) {
             return false;
         }
         gpu.ensure_target(slot, size);
@@ -990,14 +1254,14 @@ impl Renderer {
         let Some(target) = gpu.targets.get(&slot) else { return false };
         let d = &gpu.device;
         let mut enc = d.create_command_encoder(&Default::default());
-        self.upload_slots(d, p.slots);
+        self.upload_slots(d, p.slots, p.refs);
         let Some((_, slots)) = &self.slots else { return false };
         let view = cube.texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         let stats = cube.stats[0].create_view(&Default::default());
-        let key = brick_key(cube, p.slots, p.span);
+        let key = brick_key(cube, p);
         let bricks = self.bricks.as_ref().filter(|b| p.bricks && b.key == key && b.made == b.count[2]);
         let pr = &p.projection;
         let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
@@ -1019,7 +1283,7 @@ impl Renderer {
             dx: wide(pr.dx),
             dy: wide(pr.dy),
             d: wide(pr.d),
-            size: [voxels[0], voxels[1], voxels[2], 0],
+            size: [voxels[0], voxels[1], voxels[2], crate::NAN_BITS],
             rgb,
             range: [range[0], range[1], rgb_range[0], rgb_range[1]],
             bg: p.bg,
@@ -1030,10 +1294,11 @@ impl Renderer {
                 p.rays.clamp(1, 4),
             ],
             filter: [lo, hi, step(lo), step(hi)],
-            more: [top, u32::from(p.cut.is_some()), shown.map_or(0, |_| 1 + u32::from(p.dim)), 0],
+            more: [top, u32::from(p.cut.is_some()), shown.map_or(0, |_| 1 + u32::from(p.dim)), p.of as u32],
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
         let bricks_view = bricks.map_or(&self.no_bricks, |b| &b.view);
+        let means = self.means.as_ref().filter(|_| p.of == Quantity::FromMonth).map_or(&self.no_means, |m| &m.view);
         let tv = wgpu::BindingResource::TextureView;
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cube3d"),
@@ -1047,6 +1312,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 5, resource: tv(&cmap.view) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&gpu.linear_sampler) },
                 wgpu::BindGroupEntry { binding: 7, resource: tv(&p.classes.unwrap_or(&gpu.dummy_rgba).view) },
+                wgpu::BindGroupEntry { binding: 8, resource: tv(means) },
             ],
         });
         {

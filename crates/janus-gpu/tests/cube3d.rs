@@ -1,7 +1,8 @@
 //! The 3D cube without a window: the shader's picture against the CPU's walk from several angles, with and without
-//! bricks, cut at a date and filtered by value (the others hidden or dimmed), and its colours against the map's.
+//! bricks, cut at a date and filtered by value (the others hidden or dimmed), its anomalies and changes, and its
+//! colours against the map's.
 
-use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Renderer, Shape, Show, Voxels};
+use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Quantity, Renderer, Shape, Show, Voxels};
 use janus_gpu::{CLASS_LUT_SIZE, Gpu, GpuCube, LayerParams, Mode, colormaps};
 
 /// One test on the GPU at a time (as tests/gpu.rs).
@@ -112,7 +113,7 @@ fn the_shader_draws_what_the_cpu_walks() {
         let runs = [(0, t / 3), (t / 3, t)];
         let slots = if spectrum { slots(&runs, true) } else { slots(&[(0, t)], false) };
         let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
-        let voxels = Voxels { w, h, slots: &slots, layers: &refs };
+        let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], base: &|_, _| f32::NAN };
         let shape = Shape::new([w as u32, h as u32, slots.len() as u32], [240.0, 180.0], 0.7);
         let range = if categorical { [0.0, 3.0] } else { [0.0, 1.0] };
         let span = span_of(&layers);
@@ -134,7 +135,8 @@ fn the_shader_draws_what_the_cpu_walks() {
             }
             for show in [Show::Values, Show::Gaps] {
                 let classes_table = categorical.then_some(table.as_slice());
-                let paint = Paint { show, range, lut: &lut, classes: classes_table, rgb, bg: BG, cut, filter, dim };
+                let of = Quantity::Value;
+                let paint = Paint { show, of, range, lut: &lut, classes: classes_table, rgb, bg: BG, cut, filter, dim };
                 for (az, el) in ANGLES {
                     for rays in [1, 2] {
                         let camera = Camera::looking_from(az, el);
@@ -143,6 +145,8 @@ fn the_shader_draws_what_the_cpu_walks() {
                             projection,
                             slots: &slots,
                             show,
+                            of: Quantity::Value,
+                            refs: &[],
                             range,
                             cmap: colormaps::VIRIDIS,
                             classes: categorical.then_some(&classes),
@@ -209,6 +213,8 @@ fn the_top_has_the_map_colours() {
             projection,
             slots: &slots,
             show: Show::Values,
+            of: Quantity::Value,
+            refs: &[],
             range,
             cmap,
             classes: None,
@@ -262,6 +268,8 @@ fn bands_and_slabs_give_the_same_picture() {
             projection: Projection::new(&Camera::isometric(), &shape, image.map(|v| v as f32)),
             slots: &slots,
             show,
+            of: Quantity::Value,
+            refs: &[],
             range: [0.0, 1.0],
             cmap: colormaps::VIRIDIS,
             classes: None,
@@ -279,16 +287,199 @@ fn bands_and_slabs_give_the_same_picture() {
         let (_, _, want) = gpu.read_target(0).unwrap();
         let mut pieces = Renderer::new(&gpu);
         let mut slabs = 0;
-        while pieces.make_bricks(&gpu, &c, &slots, span, 1) > 0 {
+        while pieces.make_bricks(&gpu, &c, &picture, 1) > 0 {
             slabs += 1;
         }
         // (none on OpenGL)
         assert!(slabs == 0 || slabs == t.div_ceil(cube3d::BRICK[2] as usize), "{slabs}");
-        assert!(pieces.bricks_ready(&gpu, &c, &slots, span));
+        assert!(pieces.bricks_ready(&gpu, &c, &picture));
         for first in (0..image[1]).step_by(37) {
             assert!(pieces.draw_rows(&mut gpu, 1, image, &c, &picture, Some(first..first + 37)));
         }
         let (_, _, got) = gpu.read_target(1).unwrap();
         assert!(want == got, "{show:?}: {} of the pixels differ", differing(&want, &got));
     }
+}
+
+/// Four years of months: a season, a drought in the third year's summer, a step up from date 30, each pixel its own
+/// level, and the gaps of `value`.
+fn seasonal(t: usize, x: usize, y: usize) -> f32 {
+    if value(t, x, y).is_nan() {
+        return f32::NAN;
+    }
+    let season = (t % 12) as f32 / 12.0 * std::f32::consts::TAU;
+    let drought = if t / 12 == 2 && (4..8).contains(&(t % 12)) { -0.3 } else { 0.0 };
+    let step = if t >= 30 { 0.15 } else { 0.0 };
+    0.5 + 0.2 * season.sin() + drought + step + ((x * 7 + y * 13 + t * 3) % 11) as f32 / 200.0
+}
+
+/// What the quantity needs per slot: the month, or the date a year (12 dates) before.
+fn needs(of: Quantity, slots: &[i32]) -> Vec<i32> {
+    slots
+        .iter()
+        .map(|&t| match of {
+            Quantity::FromMonth if t >= 0 => t % 12,
+            Quantity::SinceSlot if t >= 12 && slots.contains(&(t - 12)) => t - 12,
+            _ => -1,
+        })
+        .collect()
+}
+
+/// The mean of a pixel's values of the dates of the slots that `take` takes, summed in the dates' order.
+fn mean_of(layers: &[Vec<f32>], slots: &[i32], p: usize, take: impl Fn(usize) -> bool) -> f32 {
+    let (mut sum, mut n) = (0.0f32, 0.0f32);
+    for (t, layer) in layers.iter().enumerate() {
+        if take(t) && slots.contains(&(t as i32)) && !layer[p].is_nan() {
+            sum += layer[p];
+            n += 1.0;
+        }
+    }
+    if n > 0.0 { sum / n } else { f32::NAN }
+}
+
+const QUANTITIES: [Quantity; 4] = [Quantity::FromMonth, Quantity::FromMean, Quantity::SinceSlot, Quantity::SinceBefore];
+
+#[test]
+fn anomalies_and_changes_are_the_same_on_both() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let mut renderer = Renderer::new(&gpu);
+    let lut = colormaps::all()[colormaps::BRBG].lut();
+    // few dates in many pixels, and many dates in few (their means on the sides)
+    for (w, h, t, image) in [(W, H, 48usize, [240u32, 180]), (W, H, 160, [80, 60]), (8 * W, 8 * H, 48, [80, 60])] {
+        let (c, layers) = cube(&gpu, [w, h, t], seasonal);
+        // a break in the axis: the value before is looked for across it
+        let slots = slots(&[(0, 20), (20, t)], false);
+        let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
+        let shape = Shape::new([w as u32, h as u32, slots.len() as u32], [240.0, 180.0], 0.7);
+        for of in QUANTITIES {
+            let needed = needs(of, &slots);
+            let base =
+                |p: usize, month: usize| mean_of(&layers, &slots, p, |t| of == Quantity::FromMean || t % 12 == month);
+            let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &needed, base: &base };
+            let range = [-0.3, 0.3];
+            let cut = Some(slots.len() as u32 * 3 / 4);
+            let filter = Some([-1.0, -0.1]);
+            for (cut, filter, dim) in
+                [(None, None, false), (cut, None, false), (None, filter, false), (cut, filter, true)]
+            {
+                // (the dense cases: plain and filtered are enough of them)
+                if t != 48 && cut.is_some() {
+                    continue;
+                }
+                let paint = Paint {
+                    show: Show::Values,
+                    of,
+                    range,
+                    lut: &lut,
+                    classes: None,
+                    rgb: None,
+                    bg: BG,
+                    cut,
+                    filter,
+                    dim,
+                };
+                for (az, el) in ANGLES {
+                    for rays in [1, 2] {
+                        let projection =
+                            Projection::new(&Camera::looking_from(az, el), &shape, image.map(|v| v as f32));
+                        let mut picture = Picture {
+                            projection,
+                            slots: &slots,
+                            show: Show::Values,
+                            of,
+                            refs: &needed,
+                            range,
+                            cmap: colormaps::BRBG,
+                            classes: None,
+                            rgb: None,
+                            bg: BG,
+                            cut,
+                            filter,
+                            dim,
+                            span: [-0.6, 0.6],
+                            rays,
+                            bricks: false,
+                        };
+                        renderer.draw(&mut gpu, 0, image, &c, &picture);
+                        let (_, _, plain) = gpu.read_target(0).unwrap();
+                        picture.bricks = true;
+                        renderer.draw(&mut gpu, 0, image, &c, &picture);
+                        let (_, _, skipped) = gpu.read_target(0).unwrap();
+                        let what = format!(
+                            "{w} x {h} x {t}, {of:?}, cut {cut:?}, filter {filter:?}, dim {dim}, {az}/{el}, {rays}"
+                        );
+                        assert!(
+                            plain == skipped,
+                            "bricks changed the picture: {what}, {}",
+                            differing(&plain, &skipped)
+                        );
+                        let cpu = cube3d::render(&voxels, &paint, &projection, rays);
+                        let share = differing(&plain, &cpu);
+                        assert!(share < 0.01, "GPU and CPU differ in {:.2} % of the pixels: {what}", share * 100.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The monthly means and the bricks made a few rows and a layer at a time give the picture made at once.
+#[test]
+fn means_in_bands_give_the_same_picture() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let (w, h, t) = (3 * W, 3 * H, 48);
+    let (c, _) = cube(&gpu, [w, h, t], seasonal);
+    let slots = slots(&[(0, t)], false);
+    let months = needs(Quantity::FromMonth, &slots);
+    let shape = Shape::new([w as u32, h as u32, t as u32], [240.0, 180.0], 0.7);
+    let image = [240u32, 180];
+    let picture = Picture {
+        projection: Projection::new(&Camera::isometric(), &shape, image.map(|v| v as f32)),
+        slots: &slots,
+        show: Show::Values,
+        of: Quantity::FromMonth,
+        refs: &months,
+        range: [-0.3, 0.3],
+        cmap: colormaps::BRBG,
+        classes: None,
+        rgb: None,
+        bg: BG,
+        cut: None,
+        filter: Some([-1.0, -0.1]),
+        dim: false,
+        span: [-0.6, 0.6],
+        rays: 2,
+        bricks: true,
+    };
+    let mut whole = Renderer::new(&gpu);
+    whole.draw(&mut gpu, 0, image, &c, &picture);
+    let (_, _, want) = gpu.read_target(0).unwrap();
+    let mut pieces = Renderer::new(&gpu);
+    // nothing to draw before the means, and no bricks of them
+    assert!(!pieces.means_ready(&c, &picture));
+    assert!(!pieces.draw_rows(&mut gpu, 1, image, &c, &picture, None));
+    assert_eq!(pieces.make_bricks(&gpu, &c, &picture, 1), 0);
+    let mut bands = 0;
+    while pieces.make_means(&gpu, &c, &slots, &months, 1) > 0 {
+        bands += 1;
+    }
+    assert_eq!(bands, h.div_ceil(8));
+    assert!(pieces.means_ready(&c, &picture));
+    while pieces.make_bricks(&gpu, &c, &picture, 1) > 0 {}
+    assert!(pieces.bytes() >= w * h * 12 * 4);
+    assert!(pieces.draw_rows(&mut gpu, 1, image, &c, &picture, None));
+    let (_, _, got) = gpu.read_target(1).unwrap();
+    assert!(want == got, "{} of the pixels differ", differing(&want, &got));
+    pieces.drop_means();
+    assert!(!pieces.means_ready(&c, &picture));
 }

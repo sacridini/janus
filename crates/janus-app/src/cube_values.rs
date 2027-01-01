@@ -1,12 +1,14 @@
 //! The 3D cube's filter of values (cube_view.rs): the map's value highlight, chosen here too, over a small
 //! histogram of every date's values. The values outside it are see-through in the block and dimmed on the map. The
-//! histogram is made from a sample of the overview, off the interface's thread.
+//! histogram is made from a sample of the overview, off the interface's thread. The anomalies' and changes' filters
+//! are the same control over a sample of their values (cube_quantity.rs).
 
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use egui::{Color32, CursorIcon, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use janus_cache::Overview;
+use janus_cube::multidim::format_g;
 use janus_gpu::{Mode, colormaps};
 
 use crate::app::State;
@@ -14,7 +16,7 @@ use crate::display::range_label;
 use crate::theme;
 
 /// The values sampled at most: the share shown is then within a few tenths of a point.
-const SAMPLE: usize = 1_000_000;
+pub const SAMPLE: usize = 1_000_000;
 /// How near a handle the pointer takes it, points.
 const GRAB: f32 = 7.0;
 
@@ -41,6 +43,11 @@ impl Values {
             sorted.extend(layer.iter().skip(start).step_by(step).copied().filter(|v| v.is_finite()));
         }
         sorted.sort_unstable_by(f32::total_cmp);
+        Values::from_sorted(sorted, span)
+    }
+
+    /// From a sorted sample of values that run over `span`.
+    pub fn from_sorted(sorted: Vec<f32>, span: [f32; 2]) -> Values {
         let at = |q: f64| sorted.get(((sorted.len().max(1) - 1) as f64 * q).round() as usize).copied();
         // the tails left out of the plot where they would squash the rest
         let (mut lo, mut hi) = (at(0.001).unwrap_or(span[0]), at(0.999).unwrap_or(span[1]));
@@ -96,9 +103,23 @@ impl Values {
         self.sorted.get(((self.sorted.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(0.0)
     }
 
+    /// The ends of the plot: the values', without the far tails.
+    pub fn domain(&self) -> [f32; 2] {
+        self.domain
+    }
+
     /// The range chosen, None where it takes every value.
     fn chosen(&self, [lo, hi]: [f32; 2]) -> Option<[f32; 2]> {
         (lo > self.span[0] || hi < self.span[1]).then_some([lo, hi.max(lo)])
+    }
+
+    /// The range of the 2 % at the low end, or the `high` one.
+    pub fn tail(&self, high: bool) -> Option<[f32; 2]> {
+        let range = match high {
+            false => [self.span[0], self.quantile(0.02)],
+            true => [self.quantile(0.98), self.span[1]],
+        };
+        self.chosen(range)
     }
 
     /// The value at `f` (0 to 1) of the plot: its ends stand for the values' own.
@@ -145,14 +166,12 @@ pub struct ValuesJob {
 }
 
 impl ValuesJob {
-    /// The values of `dates`, taken again when `key` changes (in a thread; the old ones stay until then).
-    pub fn get(
+    /// The values that `take` takes, taken again when `key` changes (in a thread; the old ones stay until then).
+    pub fn get<F: FnOnce() -> Values + Send + 'static>(
         &mut self,
         ctx: &egui::Context,
         key: u64,
-        overview: &Arc<Overview>,
-        dates: impl FnOnce() -> Vec<usize>,
-        span: [f32; 2],
+        take: impl FnOnce() -> F,
     ) -> Option<Arc<Values>> {
         if let Some(v) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.ready = Some(Arc::new(v));
@@ -161,12 +180,12 @@ impl ValuesJob {
         if self.key != key {
             self.key = key;
             let (tx, rx) = std::sync::mpsc::channel();
-            let (overview, dates, ctx) = (overview.clone(), dates(), ctx.clone());
+            let (take, ctx) = (take(), ctx.clone());
             let viewport = ctx.viewport_id();
             janus_gdal::thread::Builder::new()
                 .name("cube values".into())
                 .spawn(move || {
-                    let _ = tx.send(Values::of(&overview, &dates, span));
+                    let _ = tx.send(take());
                     ctx.request_repaint_of(viewport);
                 })
                 .expect("thread");
@@ -183,6 +202,24 @@ enum Grip {
     Both,
 }
 
+/// What the control says and offers for what it filters.
+pub struct FilterStyle {
+    /// what the numbers are: "Values", "Anomalies", "Changes"
+    pub what: &'static str,
+    /// differences: written with their sign
+    pub signed: bool,
+    /// buttons for the strongest 2 % at each end, by the sample
+    pub tails: Option<[&'static str; 2]>,
+    /// the colours of the bars
+    pub cmap: usize,
+}
+
+/// A number with its sign.
+pub fn signed(v: f64) -> String {
+    let text = format_g(v, 4);
+    if v > 0.0 { format!("+{text}") } else { text }
+}
+
 /// What the control was asked to do.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Asked {
@@ -196,6 +233,7 @@ pub enum Asked {
 impl State {
     /// "Values from ... to ...", the histogram with its two handles, the share shown and Clear, `width` wide.
     /// `range`: the colormap's, for the bars' colours; `hidden`: the values outside the range see-through.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn cube_values_ui(
         &mut self,
         ui: &mut Ui,
@@ -204,11 +242,12 @@ impl State {
         hidden: bool,
         range: [f32; 2],
         width: f32,
+        style: &FilterStyle,
     ) -> Asked {
         let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return Asked::Nothing };
         let mut asked = Asked::Nothing;
         let [lo, hi] = filter.unwrap_or(values.span);
-        let label = |v: f64| range_label(Mode::Value, v as f32, &info);
+        let label = |v: f64| if style.signed { signed(v) } else { range_label(Mode::Value, v as f32, &info) };
         let speed = f64::from(values.domain[1] - values.domain[0]) / 400.0;
         let (mut a, mut b) = (lo, hi);
         ui.horizontal_wrapped(|ui| {
@@ -218,7 +257,7 @@ impl State {
                 let drag = egui::DragValue::new(v).speed(speed).custom_formatter(|v, _| label(v)).custom_parser(parse);
                 ui.add(drag).on_hover_text("Drag, or click and type").changed()
             };
-            ui.label("Values from");
+            ui.label(format!("{} from", style.what));
             let lo_set = number(ui, &mut a);
             ui.label("to");
             let hi_set = number(ui, &mut b);
@@ -300,7 +339,7 @@ impl State {
         // (the tails heaped in the end bars do not set the height)
         let inner = bars.get(1..bars.len().saturating_sub(1)).unwrap_or(&[]);
         let most = inner.iter().map(|b| b.2).fold(0f32, f32::max).max(f32::MIN_POSITIVE);
-        let lut = colormaps::all()[self.display.cmap[Mode::Value as usize]].lut();
+        let lut = colormaps::all()[style.cmap].lut();
         let [d0, d1] = values.domain;
         let at = |v: f32| plot.left() + ((v - d0) / (d1 - d0)).clamp(0.0, 1.0) * plot.width();
         for &(a, b, density) in &bars {
@@ -331,17 +370,35 @@ impl State {
                 Stroke::new(1.0, Color32::BLACK),
             ));
         }
-        resp.on_hover_text(
-            "Every date's values (height: square root of the count). Drag a handle, or between them to move both;\n\
-             double click: every value. What is outside is dimmed on the map, and here dimmed or see-through.",
-        );
+        let of = match style.signed {
+            false => "Every date's values",
+            true => "The values shown, at every date of a sample of pixels",
+        };
+        resp.on_hover_text(format!(
+            "{of} (height: square root of the count). Drag a handle, or between them to move both;\n\
+             double click: every value. What is outside is dimmed or see-through here (the values and the\n\
+             anomaly from the mean: on the map too).",
+        ));
 
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            if let Some([low, high]) = style.tails {
+                let tip = |end: &str| format!("The 2 % of the sample that are {end}, and only those, if hidden");
+                let first = ui.small_button(low).on_hover_text(tip("the lowest"));
+                self.cube_view.seen_tail = first.rect;
+                if first.clicked() {
+                    asked = Asked::Range(values.tail(false));
+                }
+                if ui.small_button(high).on_hover_text(tip("the highest")).clicked() {
+                    asked = Asked::Range(values.tail(true));
+                }
+            }
             match filter {
                 Some(r) => {
                     let share = values.share(r) * 100.0;
-                    ui.colored_label(theme::accent(), format!("{share:.1} % of the values shown"));
+                    // (beside the two buttons there is less room)
+                    let shown = if style.tails.is_some() { "shown" } else { "of the values shown" };
+                    ui.colored_label(theme::accent(), format!("{share:.1} % {shown}"));
                     if ui.small_button("Clear").on_hover_text("Every value shown again").clicked() {
                         asked = Asked::Range(None);
                     }

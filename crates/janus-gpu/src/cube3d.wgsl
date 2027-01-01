@@ -1,7 +1,8 @@
 // The 3D cube (cube3d.rs): the series or the spectrum as an opaque block, x the columns, y the rows, z the slots
 // of the time (or wavelength) axis, bottom to top. One triangle covers the target; each fragment walks an
 // orthographic ray through the grid voxel by voxel (Amanatides and Woo) to the first voxel that is shown, reading
-// the map's own texture of the dates. Bricks with nothing to show are crossed in one step. The CPU's walk and
+// the map's own texture of the dates. A voxel shows its value, or the value less a reference (an anomaly, a
+// change: quantity_at). Bricks with nothing to show are crossed in one step. The CPU's walk and
 // colours (cube3d.rs) are the same operations in the same order.
 
 struct Params {
@@ -9,28 +10,31 @@ struct Params {
     dx: vec4<f32>,     // what a pixel to the right adds to it
     dy: vec4<f32>,     // what a pixel down adds to it
     d: vec4<f32>,      // the rays' direction (all parallel), no component 0
-    size: vec4<u32>,   // columns, rows, slots
+    size: vec4<u32>,   // columns, rows, slots; w the bits of a NaN
     rgb: vec4<i32>,    // the top face's composite: three dates; w 1: on
     range: vec4<f32>,  // x, y the colormap's range; z, w the composite's
     bg: vec4<f32>,
     flags: vec4<u32>,  // x 0 values, 1 gaps; y classes; z bricks; w rays a pixel along each side
     shown: vec4<f32>,  // x, y the values shown; z, w the same in the bricks' steps
-    // x the slots of the box as it is cut; y cut; z the filter: 0 none, 1 the others hidden, 2 dimmed
+    // x the slots of the box as it is cut; y cut; z the filter: 0 none, 1 the others hidden, 2 dimmed; w the
+    // quantity: 0 the value, 1 less its month's mean, 2 less the pixel's mean, 3 less a date's, 4 less the one before
     more: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var cube: texture_2d_array<f32>;
 @group(0) @binding(2) var stats0: texture_2d<f32>;
-// the date of each slot, bottom to top; -1: nothing there (a break of the spectrum, a date not read or out of
-// the season)
-@group(0) @binding(3) var<storage, read> slots: array<i32>;
+// per slot, bottom to top: x its date (-1: nothing there, a break of the spectrum, a date not read or out of the
+// season); y what the quantity needs: the calendar month (0 to 11), or the date compared with (-1: none)
+@group(0) @binding(3) var<storage, read> slots: array<vec2<i32>>;
 // per brick of 4 x 4 x 4 voxels: x, y its least and largest value in 255 steps of the cube's range (rounded
 // outwards); z has nodata, w has a value
 @group(0) @binding(4) var bricks: texture_3d<f32>;
 @group(0) @binding(5) var cmap: texture_2d<f32>;
 @group(0) @binding(6) var cmap_sampler: sampler;
 @group(0) @binding(7) var class_lut: texture_2d<f32>;
+// per pixel, the mean of each calendar month's values (a layer each): cube3d_means.wgsl
+@group(0) @binding(8) var means: texture_2d_array<f32>;
 
 const BRICK: vec3<i32> = vec3<i32>(4, 4, 4);
 // the light of a slab's top seen through the break above it
@@ -66,6 +70,46 @@ fn class_color(v: f32) -> vec4<f32> {
     return vec4<f32>(0.5, 0.5, 0.5, 1.0);
 }
 
+// What the voxel at pixel `p`, slot `z`, shows: its value, or the value less its reference. NaN: nothing (no value,
+// or no reference).
+fn quantity_at(p: vec2<i32>, z: i32) -> f32 {
+    let s = slots[z];
+    if (s.x < 0) {
+        return bitcast<f32>(u.size.w);
+    }
+    let v = value_at(p, s.x);
+    let what = u.more.w;
+    if (what == 0u || is_nan(v)) {
+        return v;
+    }
+    var r = bitcast<f32>(u.size.w);
+    if (what == 1u) {
+        r = textureLoad(means, p, s.y, 0).r;
+    } else if (what == 2u) {
+        r = textureLoad(stats0, p, 0).x;
+    } else if (what == 3u) {
+        if (s.y >= 0) {
+            r = value_at(p, s.y);
+        }
+    } else {
+        // the pixel's valid value before, past gaps
+        for (var k = 1; k <= min(z, 8); k++) {
+            let lay = slots[z - k].x;
+            if (lay >= 0) {
+                let before = value_at(p, lay);
+                if (!is_nan(before)) {
+                    r = before;
+                    break;
+                }
+            }
+        }
+    }
+    if (is_nan(r)) {
+        return r;
+    }
+    return v - r;
+}
+
 // Whether the (valid) value is in the filter's range.
 fn passes(v: f32) -> bool {
     return u.more.z == 0u || (v >= u.shown.x && v <= u.shown.y);
@@ -83,15 +127,15 @@ fn map_color(v: f32) -> vec3<f32> {
 
 // Whether the voxel is shown.
 fn solid(cell: vec3<i32>) -> bool {
-    let lay = slots[cell.z];
+    let lay = slots[cell.z].x;
     if (lay < 0) {
         return false;
     }
-    let v = value_at(cell.xy, lay);
     if (u.flags.x == 1u) {
         // a gap of a pixel that has a value at some date
-        return is_nan(v) && textureLoad(stats0, cell.xy, 0).w > 0.0;
+        return is_nan(value_at(cell.xy, lay)) && textureLoad(stats0, cell.xy, 0).w > 0.0;
     }
+    let v = quantity_at(cell.xy, cell.z);
     if (is_nan(v)) {
         return false;
     }
@@ -125,9 +169,13 @@ fn gap_light(depth: f32) -> f32 {
     return 1.0;
 }
 
-// The light of a value shown inside a filtered block, `depth` in.
+// The light of a value shown inside a filtered block, `depth` in; more of it for anomalies and changes, whose
+// colormap's ends are dark themselves.
 fn filtered_light(depth: f32) -> f32 {
-    return 0.45 + 0.40 * exp(-depth * 8.0);
+    if (u.more.w == 0u) {
+        return 0.45 + 0.40 * exp(-depth * 8.0);
+    }
+    return 0.75 + 0.25 * exp(-depth * 8.0);
 }
 
 // The colour of a shown voxel entered through a face across `axis`, `depth` inside the box, at the height `at`
@@ -160,7 +208,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
     if (depth > 1e-4) {
         var under = false;
         if (axis == 2 && cell.z + 1 < i32(u.more.x)) {
-            under = slots[cell.z + 1] < 0;
+            under = slots[cell.z + 1].x < 0;
         }
         if (under) {
             light = shade * SHADOW;
@@ -170,7 +218,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
             light = shade * CUT_SHADOW;
         }
     }
-    var v = value_at(cell.xy, slots[cell.z]);
+    var v = quantity_at(cell.xy, cell.z);
     if (u.flags.y == 1u) {
         return class_color(v).rgb * light;
     }
@@ -199,12 +247,11 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
             for (var k = 0; k < dates; k++) {
                 let z = first + k;
                 if (z < 0 || z >= i32(u.more.x)) { continue; }
-                let lay = slots[z];
-                if (lay < 0) { continue; }
+                if (slots[z].x < 0) { continue; }
                 for (var c = 0; c < cols; c++) {
                     let i = left + c;
                     if (i < 0 || i >= columns) { continue; }
-                    let x = value_at(select(vec2<i32>(i, cell.y), vec2<i32>(cell.x, i), axis == 0), lay);
+                    let x = quantity_at(select(vec2<i32>(i, cell.y), vec2<i32>(cell.x, i), axis == 0), z);
                     if (is_nan(x)) { continue; }
                     sum_all += x;
                     found_all += 1.0;

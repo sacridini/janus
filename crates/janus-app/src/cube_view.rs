@@ -3,11 +3,13 @@
 //! target of its own, and only when something changed; its edges, ticks and labels are egui's, from the same
 //! projection. Values: every valid voxel in the map's colours. Gaps: only the nodata of pixels that have a value
 //! at some date. Equal steps between dates, the newest on top; a spectrum's shortest wavelength on top, its RGB
-//! composite on that face, empty where it breaks.
+//! composite on that face, empty where it breaks. Anomaly: each value less the mean of its calendar month or of its
+//! pixel; Change: less the value a year or a date before (cube_quantity.rs); both in the map's diverging colours.
 //!
 //! The block is linked to the rest of Janus: the date (band) the map shows is marked on it (cube_date.rs), dragged
 //! there or picked with a click on a voxel; the block can be cut at it, its top then that image. The map's value
-//! highlight is the block's filter (cube_values.rs): what is outside it is see-through here and dimmed on the map.
+//! highlight is the block's filter (cube_values.rs): what is outside it is see-through here and dimmed on the map
+//! (the anomaly from the mean shares the map's anomaly one; the other anomalies and the changes keep their own).
 //!
 //! So that a slow GPU does not stutter, no submission is longer than a few ms (janus_gpu::cube_quality): the
 //! submissions are timed without waiting for them, one at a time; while the camera moves the picture is drawn
@@ -24,13 +26,15 @@ use egui::{Align2, Color32, PointerButton, Pos2, Rect, Response, Sense, Shape, S
 use janus_cube::CubeInfo;
 use janus_cube::multidim::format_g;
 use janus_gpu::cube_quality::{self, BUDGET_MS, Quality};
-use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Renderer, Show, Started, Timing, Voxels, WARM};
+use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Timing, WARM};
 use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
 use crate::analysis::{colour_scale, colour_scale_width, percent};
 use crate::app::State;
 use crate::cube_date::{self, Mark};
-use crate::cube_values::{Asked, Values, ValuesJob};
+use crate::cube_profile::{self, Profile};
+use crate::cube_quantity::{self, View};
+use crate::cube_values::{Asked, FilterStyle, SAMPLE, Values, ValuesJob, signed};
 use crate::display::{range_label, stretch_range};
 use crate::map::body_font;
 use crate::theme;
@@ -48,30 +52,67 @@ const FEW_DATES: usize = 12;
 /// With this many slots or fewer the values outside the filter start hidden; above, dimmed (the block whole): with
 /// many dates every pixel has some value inside, and hiding the others leaves a solid block that tells nothing.
 const FEW_SLOTS: usize = 60;
+/// An anomaly's or a change's colours saturate at this share of the sample at each end. With the 2 % of the map's
+/// stretches a scene-wide anomaly (a drought, a few hundredths) stays near the diverging colormap's pale middle on
+/// the block's sides.
+const COLOUR_TAIL: f64 = 0.05;
+
+/// A filter asked for on the command line, set once the values are there.
+#[derive(Clone, Copy)]
+enum Wanted {
+    Range([f32; 2]),
+    /// the 2 % at the low end, or the high one
+    Tail(bool),
+}
+
+/// The map's mode whose highlight is the filter of what is shown: the values' and the anomaly's from the mean.
+fn shared_mode(of: Quantity) -> Option<Mode> {
+    match of {
+        Quantity::Value => Some(Mode::Value),
+        Quantity::FromMean => Some(Mode::Anomaly),
+        _ => None,
+    }
+}
 
 pub struct CubeView {
-    pub show: Show,
+    pub view: View,
+    /// the anomaly from the pixel's mean (else from the same time of year), once the user chose; None: by the dates
+    pub from_mean: Option<bool>,
+    /// the change since the date before (else since a year before), once the user chose; None: by the dates
+    pub since_before: Option<bool>,
     /// the block's height, as a share of the shorter side of its ground
     pub height: f32,
     pub camera: Camera,
     /// the slices above the date shown hidden
     pub cut: bool,
-    /// the values outside the filter see-through (else dimmed), once the user chose; None: by the number of slots
-    pub hide: Option<bool>,
+    /// the values outside the filter see-through (else dimmed), once the user chose; None: by the number of slots.
+    /// This and the next two by Quantity
+    pub hide: [Option<bool>; 5],
+    /// each quantity's filter (the values' and the anomaly's from the mean as the map's highlight leaves them)
+    pub filters: [Option<[f32; 2]>; 5],
+    /// a sample of each quantity's values, for its filter's histogram and its range
+    values: [ValuesJob; 5],
+    /// the mode of the map's highlight when last looked at, and the quantity shown then
+    highlight_seen: Option<Mode>,
+    shown_of: Quantity,
+    wanted: Option<Wanted>,
+    /// what the GPU takes of the monthly means
+    means_quality: Quality,
     /// the pipelines, made in a thread of their own when the tab is first opened, and that thread's answer
     renderer: Option<Renderer>,
     renderer_rx: Option<Receiver<Renderer>>,
-    /// every date's values, for the filter's histogram
-    values: ValuesJob,
     /// the values' least and largest over every date (by the statistics they were taken from)
     span: Option<(u64, [f32; 2])>,
     /// the date's mark being dragged
     date_drag: Option<DateDrag>,
     /// the date before the last click on the block, and when: a double click gives it back
     clicked: Option<(f64, usize)>,
-    /// where the block and the filter's histogram were drawn last (the self-test's pointer)
+    /// where the block, the filter's histogram and its first tail button were drawn last (the self-test's pointer)
     pub seen_canvas: Rect,
     pub seen_values: Rect,
+    pub seen_tail: Rect,
+    /// the time profile beside the block
+    pub profile: Profile,
     /// what the GPU takes and what is drawn at once
     quality: Quality,
     /// the picture shown
@@ -124,6 +165,8 @@ struct Job {
 }
 
 enum Work {
+    /// a band of the monthly means of these voxels
+    Means(u64),
     /// a slab of bricks of these voxels
     Bricks(u64),
     /// the moving picture: its view and its rays
@@ -149,19 +192,28 @@ impl Default for CubeView {
     fn default() -> Self {
         let slowdown = std::env::var("JANUS_CUBE_SLOWDOWN").ok().and_then(|v| v.parse::<f64>().ok());
         CubeView {
-            show: Show::Values,
+            view: View::Values,
+            from_mean: None,
+            since_before: None,
             height: 0.7,
             camera: Camera::isometric(),
             cut: false,
-            hide: None,
+            hide: [None; 5],
+            filters: [None; 5],
+            values: Default::default(),
+            highlight_seen: None,
+            shown_of: Quantity::Value,
+            wanted: None,
+            means_quality: Quality::default(),
             renderer: None,
             renderer_rx: None,
-            values: ValuesJob::default(),
             span: None,
             date_drag: None,
             clicked: None,
             seen_canvas: Rect::NOTHING,
             seen_values: Rect::NOTHING,
+            seen_tail: Rect::NOTHING,
+            profile: Profile::default(),
             quality: Quality::default(),
             front: None,
             job: None,
@@ -180,21 +232,30 @@ impl Default for CubeView {
 }
 
 impl CubeView {
-    /// --analysis cube:...: values or gaps, az=DEG, el=DEG, zoom=Z, height=H, iso, top, south, east, cut, t=N
-    /// (the date, from 1), range=LO:HI (the values shown), hide, dim (the others), window (the panel in a window of
-    /// its own). Returns the date and the range asked for, the program's
-    /// to set.
+    /// --analysis cube:...: values, gaps, anomaly (month or mean: what it is from) or change (year or before: since
+    /// when), az=DEG, el=DEG, zoom=Z, height=H, iso, top, south, east, cut, t=N (the date, from 1), range=LO:HI (the
+    /// values shown), falls or low, rises or high (the 2 % at that end of an anomaly or a change), hide, dim (the
+    /// others), window (the panel in a window of its own). Returns the date and the range of values asked for, the
+    /// program's to set.
     pub fn apply(&mut self, spec: &str) -> (Option<usize>, Option<[f32; 2]>) {
         let (mut date, mut range) = (None, None);
         for part in spec.split(',').map(str::trim) {
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             let number = value.parse::<f32>().ok().filter(|v| v.is_finite());
             match (key, number) {
-                ("values", _) => self.show = Show::Values,
-                ("gaps", _) => self.show = Show::Gaps,
+                ("values", _) => self.view = View::Values,
+                ("gaps", _) => self.view = View::Gaps,
+                ("anomaly", _) => self.view = View::Anomaly,
+                ("change", _) => self.view = View::Change,
+                ("month", _) => self.from_mean = Some(false),
+                ("mean", _) => self.from_mean = Some(true),
+                ("year", _) => self.since_before = Some(false),
+                ("before", _) => self.since_before = Some(true),
+                ("falls" | "low", _) => self.wanted = Some(Wanted::Tail(false)),
+                ("rises" | "high", _) => self.wanted = Some(Wanted::Tail(true)),
                 ("cut", _) => self.cut = true,
-                ("hide", _) => self.hide = Some(true),
-                ("dim", _) => self.hide = Some(false),
+                ("hide", _) => self.hide = [Some(true); 5],
+                ("dim", _) => self.hide = [Some(false); 5],
                 ("window", _) => self.own_window = true,
                 ("t", Some(v)) => date = Some((v.max(1.0) as usize) - 1),
                 ("range", _) => {
@@ -212,6 +273,12 @@ impl CubeView {
                 _ => {}
             }
         }
+        // (an anomaly's or a change's range is the tab's own)
+        if matches!(self.view, View::Anomaly | View::Change)
+            && let Some(r) = range.take()
+        {
+            self.wanted = Some(Wanted::Range(r));
+        }
         (date, range)
     }
 }
@@ -225,6 +292,17 @@ struct Scene {
     axis: Vec<Option<usize>>,
     /// the same for the shader: -1 also for a date not read yet or out of the season
     slots: Vec<i32>,
+    /// the view that applies (an anomaly or a change of a spectrum or of classes: the values), how the block is
+    /// drawn, what a voxel shows and what that needs per slot (cube3d::Picture)
+    view: View,
+    show: Show,
+    of: Quantity,
+    refs: Vec<i32>,
+    /// why there is no anomaly or change
+    no_differences: Option<&'static str>,
+    /// an anomaly's or a change's sample, once taken (without it nothing is drawn)
+    sample: Option<Arc<Values>>,
+    ready: bool,
     ground: [f64; 2],
     north: bool,
     range: [f32; 2],
@@ -241,7 +319,8 @@ struct Scene {
     /// the values asked for (the map's highlight), and whether the others are dimmed (else see-through)
     filter: Option<[f32; 2]>,
     dim: bool,
-    /// the values' least and largest over every date (0 to 1 before the statistics)
+    /// the values' least and largest over every date (0 to 1 before the statistics); of an anomaly or a change, the
+    /// ends of its sample either side of 0
     span: [f32; 2],
 }
 
@@ -366,9 +445,37 @@ fn nearest_date(slots: &[i32], z: f32) -> Option<usize> {
 struct Case {
     name: &'static str,
     show: Show,
+    of: Quantity,
+    refs: Vec<i32>,
+    range: [f32; 2],
+    span: [f32; 2],
+    cmap: usize,
     cut: Option<u32>,
     filter: Option<[f32; 2]>,
     dim: bool,
+}
+
+impl Case {
+    fn picture<'a>(&'a self, scene: &'a Scene, projection: Projection, rays: u32, bricks: bool) -> Picture<'a> {
+        Picture {
+            projection,
+            slots: &scene.slots,
+            show: self.show,
+            of: self.of,
+            refs: &self.refs,
+            range: self.range,
+            cmap: self.cmap,
+            classes: scene.classes.as_ref().filter(|_| self.of == Quantity::Value),
+            rgb: scene.rgb.filter(|_| self.of == Quantity::Value && self.cut.is_none() && self.filter.is_none()),
+            bg: theme::map_background(),
+            cut: self.cut,
+            filter: self.filter,
+            dim: self.dim,
+            span: self.span,
+            rays,
+            bricks,
+        }
+    }
 }
 
 /// The box's 12 edges (corners: bit 0 east, bit 1 south, bit 2 top) and the two faces of each (0 west, 1 east, 2
@@ -410,6 +517,7 @@ impl State {
         self.cube_view.settled = false;
         if let Some(r) = &mut self.cube_view.renderer {
             r.drop_bricks();
+            r.drop_means();
         }
         for slot in CUBE_SLOTS {
             if let Some(gpu) = &mut self.gpu {
@@ -429,10 +537,10 @@ impl State {
         let Some(s) = &self.session else { return true };
         self.cube_view.settled
             && s.uploaded.iter().all(|&u| u)
-            && (self.cube_view.show == Show::Values || s.stats.is_some())
+            && (self.cube_view.view != View::Gaps || s.stats.is_some())
     }
 
-    fn cube_scene(&mut self) -> Option<Scene> {
+    fn cube_scene(&mut self, ctx: &egui::Context) -> Option<Scene> {
         let s = self.session.as_ref()?;
         s.cube.as_ref()?;
         let info = s.info.clone();
@@ -457,10 +565,68 @@ impl State {
         let mark = axis.iter().position(|&d| d == Some(date));
         let cut = mark.filter(|_| view.cut).map(|m| m as u32 + 1);
         let classes_on = self.classes.on();
-        let filter = match self.display.highlight {
-            Some((Mode::Value, lo, hi)) if view.show == Show::Values && !classes_on => Some([lo, hi]),
+        // what a voxel shows
+        let no_differences = if info.spectral {
+            Some("A spectrum has no dates to compare")
+        } else if classes_on {
+            Some("Classes are not numbers to subtract")
+        } else if t < 2 {
+            Some("Needs two dates")
+        } else {
+            None
+        };
+        let shown = match view.view {
+            View::Anomaly | View::Change if no_differences.is_some() => View::Values,
+            v => v,
+        };
+        let times: Vec<f64> = info.layers.iter().map(|l| l.time).collect();
+        // with a season to take out, the same time of year; else the pixel's mean and the date before
+        let several = info.time_is_date && cube_quantity::several_a_year(&times);
+        let from_mean = !info.time_is_date || view.from_mean.unwrap_or(!several);
+        let before = !info.time_is_date || view.since_before.unwrap_or(!several);
+        let of = match shown {
+            View::Anomaly if from_mean => Quantity::FromMean,
+            View::Anomaly => Quantity::FromMonth,
+            View::Change if before => Quantity::SinceBefore,
+            View::Change => Quantity::SinceSlot,
+            View::Values | View::Gaps => Quantity::Value,
+        };
+        let refs = match of {
+            Quantity::FromMonth => cube_quantity::months(&times, &slots),
+            Quantity::SinceSlot => cube_quantity::year_before(&times, &slots),
+            _ => Vec::new(),
+        };
+        let show = if shown == View::Gaps { Show::Gaps } else { Show::Values };
+        // the map's highlight, as it is now, is the filter of what shares it
+        let index = |m: Mode| match m {
+            Mode::Value => Some(Quantity::Value as usize),
+            Mode::Anomaly => Some(Quantity::FromMean as usize),
             _ => None,
         };
+        let highlight = self.display.highlight;
+        if highlight.is_none()
+            && let Some(k) = view.highlight_seen.and_then(index)
+        {
+            view.filters[k] = None;
+        }
+        if let Some((mode, lo, hi)) = highlight
+            && let Some(k) = index(mode)
+        {
+            view.filters[k] = Some([lo, hi]);
+        }
+        view.highlight_seen = highlight.map(|h| h.0);
+        // another view of the two that share it: its own filter the map's again
+        if view.shown_of != of {
+            view.shown_of = of;
+            if show == Show::Values
+                && let (Some(mode), Some([lo, hi])) = (shared_mode(of), view.filters[of as usize])
+                && highlight.is_none_or(|h| h.0 != mode)
+            {
+                self.display.highlight = Some((mode, lo, hi));
+                view.highlight_seen = Some(mode);
+                self.map.dirty = true;
+            }
+        }
         if let Some(stats) = &s.stats
             && view.span.is_none_or(|c| c.0 != s.stats_gen)
         {
@@ -469,28 +635,80 @@ impl State {
             });
             view.span = Some((s.stats_gen, if lo <= hi { [lo, hi] } else { [0.0, 1.0] }));
         }
-        let span = view.span.map_or([0.0, 1.0], |c| c.1);
+        let mut span = view.span.map_or([0.0, 1.0], |c| c.1);
+        let complete = s.uploaded.iter().all(|&u| u);
+        // an anomaly's or a change's values, sampled off the interface's thread
+        let sample = if of != Quantity::Value && complete && s.stats.is_some() {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (info.id, s.stats_gen, ov.layers_done(), &slots, &refs, of).hash(&mut h);
+            let most = (span[1] - span[0]).abs().max(1e-6);
+            view.values[of as usize].get(ctx, h.finish(), || {
+                let (overview, slots, refs) = (ov.clone(), slots.clone(), refs.clone());
+                move || {
+                    let layers: Vec<&[f32]> = (0..overview.t).map(|t| overview.layer(t).unwrap_or(&[])).collect();
+                    let size = [overview.w, overview.h];
+                    let sorted = cube_quantity::sample(size, &layers, &slots, &refs, of, SAMPLE);
+                    // (no difference of two values is past their whole span)
+                    Values::from_sorted(sorted, [-most, most])
+                }
+            })
+        } else {
+            None
+        };
         let mut key = std::collections::hash_map::DefaultHasher::new();
         (info.id, ov.layers_done(), self.display.stretch.key(), s.stats_gen).hash(&mut key);
         let key = key.finish();
         let classes = self.classes.lut.clone().filter(|_| self.classes.on());
         // the map's range when it is one for every date, else one taken from every date
-        let r = self.display.ranges[Mode::Value as usize];
+        let mode = if of == Quantity::Value { Mode::Value } else { Mode::Anomaly };
+        let r = self.display.ranges[mode as usize];
         // (cut at a date, the top is the map's image: in its colours even with a range a date)
-        let range = if r.is_set() && (!self.display.per_date_range || cut.is_some()) {
-            [r.lo, r.hi]
-        } else {
-            if view.range.is_none_or(|c| c.0 != key) {
-                let (lo, hi) = self.display.auto_range_of(Mode::Value, s).unwrap_or((0.0, 1.0));
-                view.range = Some((key, [lo, hi]));
+        let maps = r.is_set() && (!self.display.per_date_range || cut.is_some());
+        let range = if of == Quantity::Value {
+            if maps {
+                [r.lo, r.hi]
+            } else {
+                if view.range.is_none_or(|c| c.0 != key) {
+                    let (lo, hi) = self.display.auto_range_of(Mode::Value, s).unwrap_or((0.0, 1.0));
+                    view.range = Some((key, [lo, hi]));
+                }
+                view.range?.1
             }
-            view.range?.1
+        } else {
+            // either side of 0: the map's own range for its anomaly, else one by the sample
+            span = sample.as_ref().map_or([-1.0, 1.0], |v| {
+                let m = v.domain()[0].abs().max(v.domain()[1].abs()).max(1e-30);
+                [-m, m]
+            });
+            if of == Quantity::FromMean && maps {
+                [r.lo, r.hi]
+            } else {
+                sample.as_ref().map_or([-1.0, 1.0], |v| {
+                    let (a, b) = (v.quantile(COLOUR_TAIL), v.quantile(1.0 - COLOUR_TAIL));
+                    let m = a.abs().max(b.abs()).max(1e-30);
+                    [-m, m]
+                })
+            }
         };
+        if let (Some(values), Some(wanted)) = (&sample, view.wanted) {
+            view.filters[of as usize] = match wanted {
+                Wanted::Range(r) => Some(r),
+                Wanted::Tail(high) => values.tail(high),
+            };
+            view.wanted = None;
+            if let (Some(mode), Some([lo, hi])) = (shared_mode(of), view.filters[of as usize]) {
+                self.display.highlight = Some((mode, lo, hi));
+                view.highlight_seen = Some(mode);
+                self.map.dirty = true;
+            }
+        }
+        let filter = view.filters[of as usize].filter(|_| show == Show::Values && !classes_on);
         // a spectrum's top: the Display panel's composite (true colour unless chosen otherwise)
         let bands = self.display.rgb;
         let mut rgb = None;
         // (cut or filtered, the top is a band's values like the rest)
         if info.spectral
+            && of == Quantity::Value
             && classes.is_none()
             && cut.is_none()
             && filter.is_none()
@@ -520,17 +738,25 @@ impl State {
             };
             rgb = Some((bands, stretch));
         }
-        let complete = s.uploaded.iter().all(|&u| u);
         let axis_len = axis.len();
+        let dim = !view.hide[of as usize].unwrap_or(axis_len <= FEW_SLOTS);
+        let ready = of == Quantity::Value || sample.is_some();
         Some(Scene {
             voxels: [ov.w as u32, ov.h as u32, slots.len() as u32],
             info,
             axis,
             slots,
+            view: shown,
+            show,
+            of,
+            refs,
+            no_differences,
+            sample,
+            ready,
             ground,
             north,
             range,
-            cmap: self.display.cmap[Mode::Value as usize],
+            cmap: self.display.cmap[mode as usize],
             classes,
             rgb,
             complete,
@@ -538,9 +764,23 @@ impl State {
             mark,
             cut,
             filter,
-            dim: !view.hide.unwrap_or(axis_len <= FEW_SLOTS),
+            dim,
             span,
         })
+    }
+
+    /// The filter of what is shown set from the tab: the map's highlight too where they share it.
+    fn cube_set_filter(&mut self, of: Quantity, range: Option<[f32; 2]>) {
+        self.cube_view.filters[of as usize] = range;
+        if let Some(mode) = shared_mode(of) {
+            match range {
+                Some([lo, hi]) => self.display.highlight = Some((mode, lo, hi)),
+                None if self.display.highlight.is_some_and(|h| h.0 == mode) => self.display.highlight = None,
+                None => {}
+            }
+            self.cube_view.highlight_seen = self.display.highlight.map(|h| h.0);
+            self.map.dirty = true;
+        }
     }
 
     /// Every date's values, once the dates and the statistics are there.
@@ -549,14 +789,18 @@ impl State {
         s.stats.as_ref().filter(|_| scene.complete)?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (scene.info.id, s.stats_gen, s.s.overview.layers_done(), &scene.slots).hash(&mut h);
-        let dates = || scene.slots.iter().filter_map(|&t| usize::try_from(t).ok()).collect();
-        self.cube_view.values.get(ctx, h.finish(), &s.s.overview, dates, scene.span)
+        let (overview, span) = (&s.s.overview, scene.span);
+        self.cube_view.values[Quantity::Value as usize].get(ctx, h.finish(), || {
+            let overview = overview.clone();
+            let dates: Vec<usize> = scene.slots.iter().filter_map(|&t| usize::try_from(t).ok()).collect();
+            move || Values::of(&overview, &dates, span)
+        })
     }
 
     /// Analysis > Cube.
     pub(crate) fn cube_tab(&mut self, ui: &mut Ui) {
         let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return };
-        let scene = self.cube_scene();
+        let scene = self.cube_scene(ui.ctx());
         // a low panel with the width for both (the default one, also with a large font): the controls beside the
         // block, which keeps the whole height
         let scale = crate::fit::scale_of(ui.ctx());
@@ -591,27 +835,32 @@ impl State {
         }
     }
 
-    /// The filter of values (Values of continuous data).
+    /// The filter of what is shown (Values of continuous data, anomalies, changes).
     fn cube_filter(&mut self, ui: &mut Ui, scene: &Scene, width: f32) {
-        if self.cube_view.show != Show::Values || scene.classes.is_some() {
+        if scene.show != Show::Values || scene.classes.is_some() {
             return;
         }
-        let Some(values) = self.cube_values(ui.ctx(), scene) else {
+        let values = match scene.of {
+            Quantity::Value => self.cube_values(ui.ctx(), scene),
+            _ => scene.sample.clone(),
+        };
+        let Some(values) = values else {
             ui.weak("Counting the values...");
             return;
         };
-        let asked = self.cube_values_ui(ui, &values, scene.filter, !scene.dim, scene.range, width);
+        let (what, tails) = match scene.view {
+            View::Anomaly => ("Anomalies", Some(["Low", "High"])),
+            View::Change => ("Changes", Some(["Falls", "Rises"])),
+            View::Values | View::Gaps => ("Values", None),
+        };
+        let style = FilterStyle { what, tails, signed: scene.of != Quantity::Value, cmap: scene.cmap };
+        let asked = self.cube_values_ui(ui, &values, scene.filter, !scene.dim, scene.range, width, &style);
         if let Asked::Hide(hide) = asked {
-            self.cube_view.hide = Some(hide);
+            self.cube_view.hide[scene.of as usize] = Some(hide);
             ui.ctx().request_repaint();
         }
         if let Asked::Range(range) = asked {
-            match range {
-                Some([lo, hi]) => self.display.highlight = Some((Mode::Value, lo, hi)),
-                None if self.display.highlight.is_some_and(|h| h.0 == Mode::Value) => self.display.highlight = None,
-                None => {}
-            }
-            self.map.dirty = true;
+            self.cube_set_filter(scene.of, range);
             self.cube_view.moved = Some(Instant::now());
             ui.ctx().request_repaint();
         }
@@ -620,18 +869,62 @@ impl State {
     /// What is shown. `column`: beside the block, where the camera's controls come after the filter.
     fn cube_controls(&mut self, ui: &mut Ui, column: bool, scene: Option<&Scene>) {
         let spectral = scene.is_some_and(|s| s.info.spectral);
+        let shown = scene.map_or(self.cube_view.view, |s| s.view);
+        let no_differences = scene.and_then(|s| s.no_differences);
         let view = &mut self.cube_view;
         crate::figure::controls_wrapped(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.radio_value(&mut view.show, Show::Values, "Values").on_hover_text(
+            // (four views in the narrow column beside the block)
+            let spacing = (ui.spacing().item_spacing.x, ui.spacing().button_padding.x);
+            (ui.spacing_mut().item_spacing.x, ui.spacing_mut().button_padding.x) = (4.0, 4.0);
+            // (checked by what is drawn: a view that does not apply to these data gives the values)
+            let mut radio = |ui: &mut Ui, choice: View, name: &str, why: Option<&str>, tip: &str| {
+                let button = egui::Button::selectable(shown == choice, name);
+                let resp = ui.add_enabled(why.is_none(), button).on_hover_text(tip);
+                if resp.on_disabled_hover_text(why.unwrap_or_default()).clicked() {
+                    view.view = choice;
+                }
+            };
+            radio(
+                ui,
+                View::Values,
+                "Values",
+                None,
                 "Every valid value, in the map's colours and range; nodata is see-through.\n\
                  Classes: those hidden in the legend are see-through too.",
             );
-            ui.radio_value(&mut view.show, Show::Gaps, "Gaps").on_hover_text(
+            radio(
+                ui,
+                View::Gaps,
+                "Gaps",
+                None,
                 "Only the missing values (cloud, nodata) of the pixels that have a value at some date:\n\
                  where and when data are missing. Bright: missing on that face of the block;\n\
                  dim: a value there, a gap further inside.",
             );
+            radio(
+                ui,
+                View::Anomaly,
+                "Anomaly",
+                no_differences,
+                "What is out of the ordinary, and when: each value less the mean of the same calendar month\n\
+                 over every year (a drought is a layer), or less the pixel's mean over time.",
+            );
+            radio(
+                ui,
+                View::Change,
+                "Change",
+                no_differences,
+                "Where it fell or rose: each value less the one a year before (the season cancels out), or\n\
+                 less the pixel's value at the date before (gaps skipped, at most 8 slices back).",
+            );
+            (ui.spacing_mut().item_spacing.x, ui.spacing_mut().button_padding.x) = spacing;
+            if let Some(scene) = scene.filter(|s| matches!(s.view, View::Anomaly | View::Change)) {
+                if column {
+                    ui.end_row();
+                }
+                reference_choice(ui, view, scene);
+            }
             let what = if spectral { "band" } else { "date" };
             ui.checkbox(&mut view.cut, format!("Cut at the {what}")).on_hover_text(format!(
                 "The {what}s above the one the map shows hidden: the top of the block is its image.\n\
@@ -687,23 +980,27 @@ impl State {
 
     /// The line under the controls: what is missing, or that the dates are still read.
     fn cube_note(&mut self, ui: &mut Ui, scene: &Scene) {
-        if self.cube_view.show == Show::Gaps {
+        if scene.show == Show::Gaps {
             self.cube_gaps_text(ui, scene);
         } else if !scene.complete {
             ui.weak(format!("Reading the {}...", scene.info.steps_noun()));
         }
     }
 
-    /// The block and its colour scale, in the room left.
+    /// The block, its time profile and its colour scale, in the room left.
     fn cube_picture(&mut self, ui: &mut Ui, info: &CubeInfo, scene: Option<&Scene>) {
         let Some(scene) = scene else {
             ui.weak(format!("Reading the {}...", info.steps_noun()));
             return;
         };
-        let scale = self.cube_view.show == Show::Values && scene.classes.is_none();
+        let scale = scene.show == Show::Values && scene.classes.is_none() && scene.ready;
         let label = {
             let info = scene.info.clone();
-            move |v: f64| range_label(Mode::Value, v as f32, &info)
+            let of = scene.of;
+            move |v: f64| match of {
+                Quantity::Value => range_label(Mode::Value, v as f32, &info),
+                _ => signed(v),
+            }
         };
         let [lo, hi] = scene.range.map(f64::from);
         let scale_w =
@@ -712,13 +1009,45 @@ impl State {
         // in a narrow room the block goes without the scale: the filter's histogram is in the same colours
         let narrow = avail.x - scale_w < 300.0 * crate::fit::scale_of(ui.ctx());
         let (scale, scale_w) = if narrow { (false, 0.0) } else { (scale, scale_w) };
-        let size = vec2((avail.x - scale_w).max(64.0), avail.y.max(100.0));
+        // the time profile where the block keeps its room beside it (classes have no numbers to profile)
+        let profile_w = cube_profile::width(ui);
+        let room = avail.x - scale_w - profile_w - ui.spacing().item_spacing.x;
+        let profile = scene.classes.is_none() && room >= 300.0 * crate::fit::scale_of(ui.ctx());
+        let width = if profile { room } else { avail.x - scale_w };
+        let size = vec2(width.max(64.0), avail.y.max(100.0));
         ui.horizontal_top(|ui| {
             self.cube_canvas(ui, size, scene);
+            if profile {
+                self.cube_time_profile(ui, vec2(profile_w, size.y), scene);
+            }
             if scale {
                 colour_scale(ui, size.y, scene.cmap, lo, hi, &label);
             }
         });
+    }
+
+    /// The time profile (cube_profile.rs): a click or a drag on it is the program's date.
+    fn cube_time_profile(&mut self, ui: &mut Ui, size: egui::Vec2, scene: &Scene) {
+        let Some(s) = &self.session else { return };
+        let input = cube_profile::Input {
+            info: &scene.info,
+            overview: &s.s.overview,
+            complete: scene.complete,
+            slots: &scene.slots,
+            refs: &scene.refs,
+            of: scene.of,
+            axis: &scene.axis,
+            gaps: scene.show == Show::Gaps,
+            filter: scene.filter,
+            cmap: scene.cmap,
+            range: scene.range,
+            mark: scene.mark,
+        };
+        if let Some(z) = self.cube_view.profile.show(ui, size, &input)
+            && let Some(date) = nearest_date(&scene.slots, z)
+        {
+            self.cube_go_to(ui.ctx(), date);
+        }
     }
 
     /// The Gaps view's line: the share of missing values.
@@ -784,6 +1113,18 @@ impl State {
             );
             return;
         }
+        if !scene.ready {
+            // (an anomaly's or a change's range is its sample's: nothing is drawn before it)
+            self.cube_view.settled = false;
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Counting the values...",
+                body_font(ui.painter()),
+                ui.visuals().weak_text_color(),
+            );
+            return;
+        }
         self.cube_input(ui, &resp, rect, &shape, image, k, scene);
         let projection = Projection::new(&self.cube_view.camera, &shape, image);
 
@@ -794,12 +1135,13 @@ impl State {
             ui.ctx().request_repaint_after(MOVING);
         }
         let bg = theme::map_background();
-        let show = self.cube_view.show;
+        let show = scene.show;
         let key = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let c = &self.cube_view.camera;
             [c.azimuth, c.elevation, c.zoom, c.pan[0], c.pan[1], self.cube_view.height].map(f32::to_bits).hash(&mut h);
             (pixels, show, scene.cmap, &scene.slots, scene.complete, scene.info.id).hash(&mut h);
+            (scene.of, &scene.refs).hash(&mut h);
             scene.range.map(f32::to_bits).hash(&mut h);
             bg.map(f32::to_bits).hash(&mut h);
             scene.classes.as_ref().map(|c| Arc::as_ptr(c) as usize).hash(&mut h);
@@ -833,6 +1175,7 @@ impl State {
         }
         let mark = self.date_mark(&painter, scene, &projection, rect);
         draw_marks(&painter, scene, &projection, show, &at, mark.as_ref().map(Mark::label));
+        draw_caption(&painter, scene, rect, &at);
         let dragging = self.cube_view.date_drag.is_some();
         let on_mark = resp.hover_pos().filter(|p| mark.as_ref().is_some_and(|m| m.takes(*p))).is_some();
         if let Some(m) = &mark {
@@ -905,6 +1248,7 @@ impl State {
         let Some(ms) = view.job.as_ref().and_then(|j| j.timing.ms()) else { return };
         let Some(job) = view.job.take() else { return };
         match job.work {
+            Work::Means(voxels) => view.means_quality.slab_done(voxels, ms),
             Work::Bricks(voxels) => view.quality.slab_done(voxels, ms),
             Work::Picture(kind, rays) => view.quality.observe(kind, rays, ms),
             Work::Band(kind, rays, rows) => {
@@ -934,7 +1278,7 @@ impl State {
 
     /// The next submission toward the picture asked for (`key`), if the GPU has none: the moving picture while the
     /// camera moves (or first, when the still one takes long), then the bricks a slab at a time, then the still
-    /// picture a band at a time.
+    /// picture a band at a time. An anomaly from the same time of year first has its monthly means made, in bands.
     fn cube_submit(&mut self, ctx: &egui::Context, scene: &Scene, projection: Projection, key: u64, moving: bool) {
         let view = &self.cube_view;
         if view.job.is_some() {
@@ -945,7 +1289,7 @@ impl State {
             return;
         }
         let back = if view.front.is_some_and(|f| f.slot == CUBE_SLOTS[0]) { CUBE_SLOTS[1] } else { CUBE_SLOTS[0] };
-        let show = view.show;
+        let show = scene.show;
         let pixels = projection.image.map(|v| v as u32);
         // the bricks know which pixels can have gaps from the statistics: none before them, and again after
         let stats = self.session.as_ref().filter(|s| s.stats.is_some()).map(|s| s.stats_gen);
@@ -958,8 +1302,36 @@ impl State {
             renderer.drop_bricks();
             view.bricks_stats = stats;
         }
+        // the picture in full, as it stays
+        let still = Picture {
+            projection,
+            slots: &scene.slots,
+            show,
+            of: scene.of,
+            refs: &scene.refs,
+            range: scene.range,
+            cmap: scene.cmap,
+            classes: scene.classes.as_ref(),
+            rgb: scene.rgb,
+            bg: theme::map_background(),
+            cut: scene.cut,
+            filter: scene.filter,
+            dim: scene.dim,
+            span: scene.span,
+            rays: 2,
+            bricks: true,
+        };
+        if scene.complete && !renderer.means_ready(cube, &still) {
+            let (start, voxels) = (Started::new(gpu), view.means_quality.slab_voxels());
+            let voxels = renderer.make_means(gpu, cube, &scene.slots, &scene.refs, voxels);
+            if voxels > 0 {
+                let timing = timing(gpu, start, view.slowdown, ctx);
+                view.job = Some(Job { timing, work: Work::Means(voxels) });
+            }
+            return;
+        }
         let wanted = scene.complete && stats.is_some();
-        let ready = wanted && renderer.bricks_ready(gpu, cube, &scene.slots, scene.span);
+        let ready = wanted && renderer.bricks_ready(gpu, cube, &still);
         let gaps = show == Show::Gaps;
         let whole = f64::from(pixels[0]) * f64::from(pixels[1]);
         // (dimmed, the walk is the plain one)
@@ -977,7 +1349,7 @@ impl State {
             (size, 1, if scale < 1.0 { wgpu::FilterMode::Linear } else { wgpu::FilterMode::Nearest })
         } else if wanted && !ready {
             let (start, voxels) = (Started::new(gpu), view.quality.slab_voxels());
-            let voxels = renderer.make_bricks(gpu, cube, &scene.slots, scene.span, voxels);
+            let voxels = renderer.make_bricks(gpu, cube, &still, voxels);
             if voxels > 0 {
                 let timing = timing(gpu, start, view.slowdown, ctx);
                 view.job = Some(Job { timing, work: Work::Bricks(voxels) });
@@ -988,19 +1360,9 @@ impl State {
         };
         let picture = Picture {
             projection: Projection::new(&projection.camera, &projection.shape, size.map(|v| v as f32)),
-            slots: &scene.slots,
-            show,
-            range: scene.range,
-            cmap: scene.cmap,
-            classes: scene.classes.as_ref(),
-            rgb: scene.rgb,
-            bg: theme::map_background(),
-            cut: scene.cut,
-            filter: scene.filter,
-            dim: scene.dim,
-            span: scene.span,
             rays,
             bricks: ready,
+            ..still
         };
         let band = (!preview).then(|| {
             if view.refine.as_ref().is_none_or(|r| r.key != key) {
@@ -1158,7 +1520,6 @@ impl State {
         let s = self.session.as_ref()?;
         let (info, ov) = (&scene.info, &s.s.overview);
         let layers: Vec<&[f32]> = (0..info.t()).map(|t| ov.layer(t).unwrap_or(&[])).collect();
-        let voxels = Voxels { w: ov.w, h: ov.h, slots: &scene.slots, layers: &layers };
         // the map's class table: a hidden class is see-through
         let table = self.classes.on().then(|| {
             let mut table = [128u8, 128, 128, 255].repeat(CLASS_LUT_SIZE as usize);
@@ -1169,7 +1530,8 @@ impl State {
         });
         let lut = colormaps::all()[scene.cmap].lut();
         let paint = Paint {
-            show: self.cube_view.show,
+            show: scene.show,
+            of: scene.of,
             range: scene.range,
             lut: &lut,
             classes: table.as_deref(),
@@ -1179,7 +1541,55 @@ impl State {
             filter: scene.filter,
             dim: scene.dim,
         };
-        cube3d::walk(&voxels, &paint, projection.origin(at), projection.d)
+        cube_quantity::with_voxels([ov.w, ov.h], &layers, &scene.slots, &scene.refs, scene.of, |voxels| {
+            cube3d::walk(voxels, &paint, projection.origin(at), projection.d)
+        })
+    }
+
+    /// An anomaly's or a change's lines of the tooltip: the value, what it is compared with and the difference.
+    fn cube_describe_difference(&self, scene: &Scene, hit: &cube3d::Hit) -> Vec<String> {
+        let info = &scene.info;
+        let Some(ov) = self.session.as_ref().map(|s| &s.s.overview) else { return Vec::new() };
+        let layers: Vec<&[f32]> = (0..info.t()).map(|t| ov.layer(t).unwrap_or(&[])).collect();
+        let (size, slots, refs) = ([ov.w, ov.h], &scene.slots, &scene.refs);
+        let (reference, date) = cube_quantity::with_voxels(size, &layers, slots, refs, scene.of, |voxels| {
+            voxels.reference(scene.of, hit.x, hit.y, hit.z)
+        });
+        let value = layers[hit.date].get(hit.y * ov.w + hit.x).copied().unwrap_or(f32::NAN);
+        let number = |v: f32| format_g(f64::from(v), 6);
+        let mut lines = vec![format!("value {}", number(value))];
+        let date = date.map_or("", |d| info.layers[d].label.as_str());
+        lines.push(match scene.of {
+            Quantity::FromMonth => {
+                const MONTHS: [&str; 12] = [
+                    "January",
+                    "February",
+                    "March",
+                    "April",
+                    "May",
+                    "June",
+                    "July",
+                    "August",
+                    "September",
+                    "October",
+                    "November",
+                    "December",
+                ];
+                let month = scene.refs.get(hit.z).and_then(|&m| usize::try_from(m).ok()).unwrap_or(0);
+                let years = || {
+                    let of_month = scene.slots.iter().zip(&scene.refs).filter(|&(&t, &m)| t >= 0 && m == month as i32);
+                    of_month.filter_map(|(&t, _)| info.layers[t as usize].label.get(..4))
+                };
+                let (first, last) = (years().min().unwrap_or(""), years().max().unwrap_or(""));
+                format!("mean of {}, {first} to {last}: {}", MONTHS[month], number(reference))
+            }
+            Quantity::FromMean => format!("the pixel's mean: {}", number(reference)),
+            Quantity::SinceSlot => format!("a year before, {date}: {}", number(reference)),
+            _ => format!("the date before, {date}: {}", number(reference)),
+        });
+        let what = if scene.view == View::Change { "change" } else { "anomaly" };
+        lines.push(format!("{what} {}", signed(f64::from(hit.value))));
+        lines
     }
 
     /// The image's column and row of a voxel (the middle of its overview pixel).
@@ -1206,6 +1616,10 @@ impl State {
             if info.spectral {
                 lines.push(format!("{:.1} nm", info.layers[hit.date].time));
             }
+            if scene.of != Quantity::Value {
+                lines.extend(self.cube_describe_difference(scene, hit));
+                return lines;
+            }
             lines.push(if hit.value.is_nan() {
                 "no data".to_string()
             } else if self.classes.on() {
@@ -1217,26 +1631,78 @@ impl State {
         lines
     }
 
-    /// What `--measure-cube` times: the values, the top 5 % of them alone and with the
-    /// others dimmed, the block cut at its middle, the gaps.
-    fn measure_cube_cases(&self, scene: &Scene) -> Option<[Case; 5]> {
-        let overview = &self.session.as_ref()?.s.overview;
+    /// What `--measure-cube` times: the values, the top 5 % of them alone and with the others dimmed, the block cut
+    /// at its middle, the gaps, then the anomaly and the change the tab would show (where there are any), each whole
+    /// and with the 2 % at its low end alone.
+    fn measure_cube_cases(&self, scene: &Scene) -> Option<Vec<Case>> {
+        let s = self.session.as_ref()?;
+        let overview = &s.s.overview;
         let dates: Vec<usize> = scene.slots.iter().filter_map(|&t| usize::try_from(t).ok()).collect();
         let top = Values::of(overview, &dates, scene.span).quantile(0.95);
-        let case = |name, show, cut, filter| Case { name, show, cut, filter, dim: false };
-        Some([
+        let case = |name, show, cut, filter| Case {
+            name,
+            show,
+            of: Quantity::Value,
+            refs: Vec::new(),
+            range: scene.range,
+            span: scene.span,
+            cmap: scene.cmap,
+            cut,
+            filter,
+            dim: false,
+        };
+        let mut cases = vec![
             case("Values", Show::Values, None, None),
             case("Top 5 %", Show::Values, None, Some([top, scene.span[1]])),
             Case { dim: true, ..case("Dimmed", Show::Values, None, Some([top, scene.span[1]])) },
             case("Cut", Show::Values, Some(scene.voxels[2].div_ceil(2)), None),
             case("Gaps", Show::Gaps, None, None),
-        ])
+        ];
+        if scene.no_differences.is_some() {
+            return Some(cases);
+        }
+        let times: Vec<f64> = scene.info.layers.iter().map(|l| l.time).collect();
+        let several = scene.info.time_is_date && cube_quantity::several_a_year(&times);
+        let anomaly = if several {
+            (Quantity::FromMonth, cube_quantity::months(&times, &scene.slots), "Anomaly", "Low 2 %")
+        } else {
+            (Quantity::FromMean, Vec::new(), "Anomaly", "Low 2 %")
+        };
+        let change = if several {
+            (Quantity::SinceSlot, cube_quantity::year_before(&times, &scene.slots), "Change", "Falls 2 %")
+        } else {
+            (Quantity::SinceBefore, Vec::new(), "Change", "Falls 2 %")
+        };
+        let layers: Vec<&[f32]> = (0..overview.t).map(|t| overview.layer(t).unwrap_or(&[])).collect();
+        let most = scene.span[1] - scene.span[0];
+        for (of, refs, whole, low) in [anomaly, change] {
+            let sorted = cube_quantity::sample([overview.w, overview.h], &layers, &scene.slots, &refs, of, SAMPLE);
+            let values = Values::from_sorted(sorted, [-most, most]);
+            let reach = values.domain()[0].abs().max(values.domain()[1].abs());
+            let m = values.quantile(COLOUR_TAIL).abs().max(values.quantile(1.0 - COLOUR_TAIL).abs());
+            println!("{whole}: {of:?}, colours -{m} to +{m}, {low} up to {}", values.quantile(0.02));
+            for (name, filter) in [(whole, None), (low, values.tail(false))] {
+                cases.push(Case {
+                    name,
+                    show: Show::Values,
+                    of,
+                    refs: refs.clone(),
+                    range: [-m, m],
+                    span: [-reach, reach],
+                    cmap: self.display.cmap[Mode::Anomaly as usize],
+                    cut: None,
+                    filter,
+                    dim: false,
+                });
+            }
+        }
+        Some(cases)
     }
 
     /// For the self-test: a point on a side face of the block as it was drawn last, over a voxel of another date
     /// than `t`, and that date.
-    pub(crate) fn cube_test_face(&mut self, t: usize) -> Option<(Pos2, usize)> {
-        let (scene, projection, rect, k) = self.cube_test_view()?;
+    pub(crate) fn cube_test_face(&mut self, ctx: &egui::Context, t: usize) -> Option<(Pos2, usize)> {
+        let (scene, projection, rect, k) = self.cube_test_view(ctx)?;
         for (fx, fy) in [(0.42, 0.72), (0.58, 0.72), (0.42, 0.65), (0.58, 0.65), (0.45, 0.6), (0.55, 0.78)] {
             let p = rect.min + vec2(rect.width() * fx, rect.height() * fy);
             let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
@@ -1251,20 +1717,26 @@ impl State {
     }
 
     /// For the self-test: the filter the block is drawn with.
-    pub(crate) fn cube_test_filter(&mut self) -> Option<[f32; 2]> {
-        self.cube_scene()?.filter
+    pub(crate) fn cube_test_filter(&mut self, ctx: &egui::Context) -> Option<[f32; 2]> {
+        self.cube_scene(ctx)?.filter
+    }
+
+    /// For the self-test: what a voxel shows, once the block of it is drawn whole.
+    pub(crate) fn cube_test_quantity(&mut self, ctx: &egui::Context) -> Option<Quantity> {
+        let scene = self.cube_scene(ctx)?;
+        (scene.ready && self.cube_view.settled).then_some(scene.of)
     }
 
     /// For the self-test: the date's label (where it is dragged from), the points a slot takes, and the slots.
     pub(crate) fn cube_test_grip(&mut self, ctx: &egui::Context) -> Option<(Pos2, f32, usize)> {
-        let (scene, projection, rect, _) = self.cube_test_view()?;
+        let (scene, projection, rect, _) = self.cube_test_view(ctx)?;
         let painter = ctx.layer_painter(egui::LayerId::background());
         let mark = self.date_mark(&painter, &scene, &projection, rect)?;
         Some((mark.label().center(), mark.per_slot, scene.slots.len()))
     }
 
-    fn cube_test_view(&mut self) -> Option<(Scene, Projection, Rect, egui::Vec2)> {
-        let scene = self.cube_scene()?;
+    fn cube_test_view(&mut self, ctx: &egui::Context) -> Option<(Scene, Projection, Rect, egui::Vec2)> {
+        let scene = self.cube_scene(ctx)?;
         let front = self.cube_view.front?;
         let rect = self.cube_view.seen_canvas;
         let k = vec2(front.projection.image[0] / rect.width(), front.projection.image[1] / rect.height());
@@ -1284,7 +1756,7 @@ impl State {
             eprintln!("--measure-cube: the cube {why}");
             return Some(1);
         }
-        let scene = self.cube_scene()?;
+        let scene = self.cube_scene(ctx)?;
         // (the statistics: the values' range the bricks need)
         self.session.as_ref()?.stats.as_ref()?;
         let cases = self.measure_cube_cases(&scene)?;
@@ -1296,22 +1768,7 @@ impl State {
         let mut renderer = Renderer::new(gpu);
         let draw = |renderer: &mut Renderer, gpu: &mut janus_gpu::Gpu, camera: Camera, case: &Case, rays, bricks| {
             let start = Instant::now();
-            let picture = Picture {
-                projection: Projection::new(&camera, &shape, image),
-                slots: &scene.slots,
-                show: case.show,
-                range: scene.range,
-                cmap: scene.cmap,
-                classes: scene.classes.as_ref(),
-                rgb: scene.rgb.filter(|_| case.cut.is_none() && case.filter.is_none()),
-                bg: theme::map_background(),
-                cut: case.cut,
-                filter: case.filter,
-                dim: case.dim,
-                span: scene.span,
-                rays,
-                bricks,
-            };
+            let picture = case.picture(&scene, Projection::new(&camera, &shape, image), rays, bricks);
             renderer.draw(gpu, CUBE_SLOTS[0], size, cube, &picture);
             let done = gpu.device().poll(wgpu::PollType::wait_indefinitely()).is_ok();
             if done { start.elapsed().as_secs_f64() * 1000.0 } else { f64::NAN }
@@ -1332,6 +1789,8 @@ impl State {
             println!("no bricks on this device");
         }
         for case in &cases {
+            // (the monthly means and the bricks of the case made before it is timed)
+            draw(&mut renderer, gpu, Camera::isometric(), case, 1, true);
             for (quality, rays) in [("still", 2), ("moving", 1)] {
                 for bricks in [true, false] {
                     let mut ms: Vec<f64> = (0..120)
@@ -1356,7 +1815,7 @@ impl State {
         // (the last pictures were without bricks: they are still held)
         let target = size[0] as usize * size[1] as usize * 8;
         println!(
-            "GPU memory added: {:.1} MB (bricks and slots {:.2} MB, the target with its depth {:.1} MB)",
+            "GPU memory added: {:.1} MB (bricks, monthly means and slots {:.2} MB, the target with its depth {:.1} MB)",
             (renderer.bytes() + target) as f64 / 1048576.0,
             renderer.bytes() as f64 / 1048576.0,
             target as f64 / 1048576.0
@@ -1399,10 +1858,30 @@ impl State {
             let name = case.name;
             let kind = cube_quality::view(case.show == Show::Gaps, case.filter.is_some() && !case.dim, true);
             renderer.drop_bricks();
+            let first = case.picture(scene, Projection::new(&Camera::isometric(), &shape, [1.0; 2]), 1, true);
+            if case.of == Quantity::FromMonth {
+                renderer.drop_means();
+                let mut means = Quality::default();
+                let (mut bands, mut band_ms, mut band_all) = (0, 0.0f64, 0.0);
+                loop {
+                    let start = Instant::now();
+                    let voxels = renderer.make_means(gpu, cube, &scene.slots, &case.refs, means.slab_voxels());
+                    if voxels == 0 {
+                        break;
+                    }
+                    let ms = wait(gpu, start);
+                    means.slab_done(voxels, ms);
+                    bands += 1;
+                    band_ms = band_ms.max(ms);
+                    band_all += ms;
+                }
+                println!("{name} monthly means: {bands} bands, {band_all:.1} ms, longest {band_ms:.1} ms");
+                longest = longest.max(band_ms);
+            }
             let (mut slabs, mut slab_ms, mut slab_all) = (0, 0.0f64, 0.0);
             loop {
                 let start = Instant::now();
-                let voxels = renderer.make_bricks(gpu, cube, &scene.slots, scene.span, quality.slab_voxels());
+                let voxels = renderer.make_bricks(gpu, cube, &first, quality.slab_voxels());
                 if voxels == 0 {
                     break;
                 }
@@ -1413,21 +1892,8 @@ impl State {
                 slab_all += ms;
             }
             println!("{name} bricks: {slabs} slabs, {slab_all:.1} ms, longest {slab_ms:.1} ms");
-            let picture = |camera: Camera, size: [u32; 2], rays| Picture {
-                projection: Projection::new(&camera, &shape, size.map(|v| v as f32)),
-                slots: &scene.slots,
-                show: case.show,
-                range: scene.range,
-                cmap: scene.cmap,
-                classes: scene.classes.as_ref(),
-                rgb: scene.rgb.filter(|_| case.cut.is_none() && case.filter.is_none()),
-                bg: theme::map_background(),
-                cut: case.cut,
-                filter: case.filter,
-                dim: case.dim,
-                span: scene.span,
-                rays,
-                bricks: true,
+            let picture = |camera: Camera, size: [u32; 2], rays| {
+                case.picture(scene, Projection::new(&camera, &shape, size.map(|v| v as f32)), rays, true)
             };
             let pixels = f64::from(size[0]) * f64::from(size[1]);
             let mut ms: Vec<f64> = (0..120)
@@ -1478,6 +1944,80 @@ impl State {
         println!("longest single submission: {longest:.1} ms");
         Some(())
     }
+}
+
+/// The choice of what an anomaly is from, or since when a change is.
+fn reference_choice(ui: &mut Ui, view: &mut CubeView, scene: &Scene) {
+    let anomaly = scene.view == View::Anomaly;
+    let (label, names) = if anomaly {
+        ("from", ["the same time of year", "the pixel's mean"])
+    } else {
+        ("since", ["a year before", "the date before"])
+    };
+    // the second of the two: the mean, the date before
+    let second = matches!(scene.of, Quantity::FromMean | Quantity::SinceBefore);
+    let mut picked = second;
+    ui.label(label);
+    egui::ComboBox::from_id_salt(("cube reference", anomaly)).selected_text(names[usize::from(second)]).show_ui(
+        ui,
+        |ui| {
+            let dated = scene.info.time_is_date;
+            ui.add_enabled_ui(dated, |ui| ui.selectable_value(&mut picked, false, names[0]))
+                .response
+                .on_disabled_hover_text("Needs dates");
+            ui.selectable_value(&mut picked, true, names[1]);
+        },
+    );
+    if picked != second {
+        let choice = if anomaly { &mut view.from_mean } else { &mut view.since_before };
+        *choice = Some(picked);
+    }
+}
+
+/// What an anomaly's or a change's numbers are, at the top left of the block's room (the date's grip moves along the
+/// right). In a small room it is said on more lines or in fewer words, and where nothing stays off the block, not at
+/// all: the choice beside the block says it too.
+fn draw_caption(painter: &egui::Painter, scene: &Scene, rect: Rect, at: &dyn Fn([f32; 3]) -> Pos2) {
+    let info = &scene.info;
+    let name = if info.multidim {
+        Some(&info.md_variable)
+    } else {
+        (info.bands_per_date > 1).then(|| info.band_names.get((info.sel.band - 1).max(0) as usize)).flatten()
+    };
+    let name = name.map(String::as_str).filter(|n| !n.is_empty() && n.len() <= 24).unwrap_or("value");
+    let (less, short) = match scene.of {
+        Quantity::Value => return,
+        Quantity::FromMonth => ("its month's mean", "month's mean"),
+        Quantity::FromMean => ("the pixel's mean", "mean"),
+        Quantity::SinceSlot => ("a year before", "year before"),
+        Quantity::SinceBefore => ("the date before", "date before"),
+    };
+    let (long, short) = (format!("{name} minus {less}"), format!("minus {short}"));
+    let font = body_font(painter);
+    let text = |words: &str, color: Color32, width: f32| {
+        painter.layout_job(egui::text::LayoutJob::simple(words.to_string(), font.clone(), color, width))
+    };
+    let corner = rect.min + vec2(4.0, 2.0);
+    let [w, h, n] = scene.voxels.map(|v| v as f32);
+    let point = |c: usize| {
+        at([if c & 1 == 1 { w } else { 0.0 }, if c & 2 == 2 { h } else { 0.0 }, if c & 4 == 4 { n } else { 0.0 }])
+    };
+    // (the dates' labels begin at the leftmost upper corner, and go down)
+    let labels = [4, 5, 6, 7].map(point).into_iter().min_by(|a, b| a.x.total_cmp(&b.x));
+    let floor = labels.map_or(rect.max.y, |p| p.y - 0.5 * font.size);
+    let clear = |(words, share): (&str, f32)| {
+        let room = Rect::from_min_size(corner, text(words, Color32::WHITE, rect.width() * share).size());
+        room.max.y <= floor
+            && !EDGES.iter().any(|&(a, b, _)| {
+                let (a, b) = (point(a), point(b));
+                (0..=32).any(|k| room.contains(a + (b - a) * (k as f32 / 32.0)))
+            })
+    };
+    let ways = [(long.as_str(), 0.6), (long.as_str(), 0.4), (short.as_str(), 0.6), (short.as_str(), 0.3)];
+    let Some((words, share)) = ways.into_iter().find(|&way| clear(way)) else { return };
+    let width = rect.width() * share;
+    painter.galley(corner + vec2(1.0, 1.0), text(words, Color32::from_black_alpha(220), width), Color32::BLACK);
+    painter.galley(corner, text(words, Color32::from_gray(235), width), Color32::WHITE);
 }
 
 /// The edges (those behind only in Gaps, faint), the vertical axis' ticks and labels on the leftmost edge, the
@@ -1602,6 +2142,13 @@ mod tests {
         let mut view = CubeView::default();
         assert_eq!(view.apply("cube,cut,t=3,range=0.5:1e9"), (Some(2), Some([0.5, 1e9])));
         assert!(view.cut);
+        // a change's range is the tab's own, whatever the order
+        assert_eq!(view.apply("cube,range=-1:-0.2,change,before,hide"), (None, None));
+        assert_eq!((view.view, view.since_before, view.hide[4]), (View::Change, Some(true), Some(true)));
+        assert!(matches!(view.wanted, Some(Wanted::Range([a, b])) if a == -1.0 && b == -0.2));
+        view.apply("anomaly,month,low");
+        assert_eq!((view.view, view.from_mean), (View::Anomaly, Some(false)));
+        assert!(matches!(view.wanted, Some(Wanted::Tail(false))));
     }
 
     #[test]

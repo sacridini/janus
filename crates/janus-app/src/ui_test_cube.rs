@@ -2,17 +2,21 @@
 //! a file). 447 opens it and the tab. 448: a click on a face of the block goes to that voxel's date (a double click
 //! only resets the view), the date's grip dragged steps through the dates (the camera still), the filter set on the
 //! tab's histogram is the map's highlight (its middle dragged moves both ends; the gaps take no notice of it), the
-//! wheel zooms at the pointer and scrolls nothing. 449 puts things back, and the test ends (299).
+//! wheel zooms at the pointer and scrolls nothing. Then the anomaly from the mean, its filter the map's highlight, the
+//! anomaly from the same time of year, the change since the date before and its "Falls" button (a filter of its own),
+//! and the values again with theirs; a click on the time profile beside the block goes to its date.
+//! 449 puts things back, and the test ends (299).
 
 use std::sync::Mutex;
 use std::time::Instant;
 
 use egui::{Event, PointerButton, Pos2, pos2, vec2};
 use janus_gpu::Mode;
-use janus_gpu::cube3d::{Camera, Show};
+use janus_gpu::cube3d::{Camera, Quantity};
 
 use super::UiTest;
 use crate::app::State;
+use crate::cube_quantity::View;
 
 /// A point a share `f` of the way along the filter's histogram.
 fn along(r: egui::Rect, f: f32) -> Pos2 {
@@ -73,7 +77,7 @@ impl State {
                 match step {
                     // a click on a face of the block, at another date
                     0 => {
-                        let (p, date) = self.cube_test_face(t)?;
+                        let (p, date) = self.cube_test_face(ctx, t)?;
                         go(vec![Event::PointerMoved(p), press(p, true)], self);
                         *at = (1, 2, date, [p.x, p.y]);
                     }
@@ -95,7 +99,7 @@ impl State {
                         if st.since.is_some_and(|s| s.elapsed().as_secs_f64() < 1.0) {
                             return None;
                         }
-                        let (p, _) = self.cube_test_face(t)?;
+                        let (p, _) = self.cube_test_face(ctx, t)?;
                         self.cube_view.camera.zoom = 1.05;
                         *at = (21, 4, t, [p.x, p.y]);
                     }
@@ -200,18 +204,18 @@ impl State {
                         }
                         println!("    the filter's middle dragged: {lo} to {hi}");
                         // the Gaps view takes no notice of it
-                        self.cube_view.show = Show::Gaps;
+                        self.cube_view.view = View::Gaps;
                         *at = (34, 4, 0, [point.x, point.y]);
                     }
                     34 => {
-                        if self.cube_test_filter().is_some() || self.display.highlight.is_none() {
+                        if self.cube_test_filter(ctx).is_some() || self.display.highlight.is_none() {
                             return fail("the gaps are filtered, or the map's highlight is gone");
                         }
-                        self.cube_view.show = Show::Values;
+                        self.cube_view.view = View::Values;
                         *at = (35, 4, 0, [point.x, point.y]);
                     }
                     35 => {
-                        if self.cube_test_filter().is_none() {
+                        if self.cube_test_filter(ctx).is_none() {
                             return fail("the values are not filtered again after the gaps");
                         }
                         println!("    the gaps ignore the filter");
@@ -243,7 +247,7 @@ impl State {
                         go(vec![Event::PointerMoved(p), wheel], self);
                         *at = (10, 30, 0, [self.cube_view.seen_values.top(), 0.0]);
                     }
-                    _ => {
+                    10 => {
                         if self.cube_view.camera.zoom <= 1.1 {
                             return fail(&format!("the wheel: zoom {}", self.cube_view.camera.zoom));
                         }
@@ -251,13 +255,144 @@ impl State {
                             return fail("the panel scrolled under the wheel on the block");
                         }
                         println!("    the wheel: zoom {:.2}, the panel still", self.cube_view.camera.zoom);
+                        self.cube_view.camera = Camera::isometric();
+                        self.cube_view.view = View::Anomaly;
+                        self.cube_view.from_mean = Some(true);
+                        *at = (40, 4, 0, [point.x, point.y]);
+                    }
+                    // (each view waited for until its block is drawn whole)
+                    40 => {
+                        let of = self.cube_test_quantity(ctx)?;
+                        if of != Quantity::FromMean {
+                            return fail(&format!("the anomaly from the mean shows {of:?}"));
+                        }
+                        // (the reference's row and the tail buttons push the histogram down: the column scrolled)
+                        let r = self.cube_view.seen_values;
+                        let wheel = Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, (self.cube_view.seen_canvas.bottom() - r.bottom() - 4.0).min(0.0)),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                        };
+                        go(vec![Event::PointerMoved(pos2(r.center().x, r.top() + 4.0)), wheel], self);
+                        *at = (39, 40, 0, [point.x, point.y]);
+                    }
+                    39 => {
+                        let r = self.cube_view.seen_values;
+                        let p = pos2(r.left() + 6.0, r.center().y);
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        *at = (41, 2, 0, [r.left() + 0.4 * r.width(), r.center().y]);
+                    }
+                    41 => {
+                        go(vec![Event::PointerMoved(point)], self);
+                        *at = (42, 3, 0, [point.x, point.y]);
+                    }
+                    42 => {
+                        go(vec![press(point, false)], self);
+                        *at = (43, 4, 0, [point.x, point.y]);
+                    }
+                    43 => {
+                        let Some((Mode::Anomaly, lo, hi)) = self.display.highlight else {
+                            return fail("the anomaly's filter is not the map's anomaly highlight");
+                        };
+                        if self.cube_view.filters[Quantity::Value as usize].is_none() {
+                            return fail("the values' filter was lost to the anomaly's");
+                        }
+                        println!("    the anomaly from the mean: {lo} to {hi}, the map's highlight");
+                        self.cube_view.from_mean = Some(false);
+                        *at = (44, 4, 0, [lo, hi]);
+                    }
+                    44 => {
+                        let of = self.cube_test_quantity(ctx)?;
+                        if of != Quantity::FromMonth || self.cube_test_filter(ctx).is_some() {
+                            return fail(&format!("the anomaly from the same time of year shows {of:?}, or filtered"));
+                        }
+                        println!("    the anomaly from the same time of year drawn, unfiltered");
+                        self.cube_view.view = View::Change;
+                        self.cube_view.since_before = Some(true);
+                        *at = (45, 4, 0, [point.x, point.y]);
+                    }
+                    45 => {
+                        let of = self.cube_test_quantity(ctx)?;
+                        if of != Quantity::SinceBefore {
+                            return fail(&format!("the change since the date before shows {of:?}"));
+                        }
+                        // (the buttons under the histogram may be below the column's visible part)
+                        let canvas = self.cube_view.seen_canvas;
+                        let wheel = Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, (canvas.bottom() - self.cube_view.seen_tail.bottom() - 4.0).min(0.0)),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                        };
+                        let over = pos2(self.cube_view.seen_values.center().x, canvas.center().y);
+                        go(vec![Event::PointerMoved(over), wheel], self);
+                        *at = (38, 40, 0, [point.x, point.y]);
+                    }
+                    38 => {
+                        let p = self.cube_view.seen_tail.center();
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        *at = (46, 2, 0, [p.x, p.y]);
+                    }
+                    46 => {
+                        go(vec![press(point, false)], self);
+                        *at = (47, 4, 0, [point.x, point.y]);
+                    }
+                    47 => {
+                        let Some([_, most]) = self.cube_test_filter(ctx) else {
+                            return fail("\"Falls\" set no filter of the change");
+                        };
+                        if !matches!(self.display.highlight, Some((Mode::Anomaly, ..))) {
+                            return fail("the change's filter took the map's highlight");
+                        }
+                        println!("    the change since the date before: falls, up to {most}");
+                        self.cube_view.view = View::Values;
+                        *at = (48, 4, 0, [point.x, point.y]);
+                    }
+                    48 => {
+                        let of = self.cube_test_quantity(ctx)?;
+                        let filtered = self.cube_test_filter(ctx).is_some();
+                        if of != Quantity::Value
+                            || !filtered
+                            || !matches!(self.display.highlight, Some((Mode::Value, ..)))
+                        {
+                            return fail("back to the values: their filter is not the map's highlight again");
+                        }
+                        println!("    the values again, with their own filter");
+                        // a click on the time profile, at the other end of the series
+                        let Some(r) = self.cube_view.profile.seen else {
+                            return fail("no time profile beside the block");
+                        };
+                        if r.height() < 20.0 {
+                            return fail("the time profile has no height");
+                        }
+                        let (other, y) = if t > 0 { (0, r.bottom() - 1.0) } else { (usize::MAX, r.top() + 1.0) };
+                        let p = pos2(r.center().x, y);
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        let last = self.session.as_ref().map_or(0, |s| s.info.t() - 1);
+                        *at = (49, 2, other.min(last), [p.x, p.y]);
+                    }
+                    49 => {
+                        go(vec![press(point, false)], self);
+                        *at = (50, 4, expected, [point.x, point.y]);
+                    }
+                    _ => {
+                        if t != expected {
+                            return fail(&format!("a click on the time profile: date {t}, expected {expected}"));
+                        }
+                        println!("    a click on the time profile: date {}", t + 1);
                         drop(at);
-                        next(st, "a click, a drag of the grip, the filter, the gaps and the wheel on the cube");
+                        next(
+                            st,
+                            "a click, the grip, the filter, the gaps, the wheel, anomalies, changes and the time profile",
+                        );
                     }
                 }
             }
             _ => {
                 self.display.highlight = None;
+                (self.cube_view.view, self.cube_view.filters) = (View::Values, [None; 5]);
+                (self.cube_view.from_mean, self.cube_view.since_before) = (None, None);
                 self.cube_view.camera = Camera::isometric();
                 self.analysis.show = false;
                 self.roi_edit.test_pointer = false;
