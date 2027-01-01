@@ -14,6 +14,9 @@ struct Params {
     range: vec4<f32>,  // x, y the colormap's range; z, w the composite's
     bg: vec4<f32>,
     flags: vec4<u32>,  // x 0 values, 1 gaps; y classes; z bricks; w rays a pixel along each side
+    shown: vec4<f32>,  // x, y the values shown; z, w the same in the bricks' steps
+    // x the slots of the box as it is cut; y cut; z the filter: 0 none, 1 the others hidden, 2 dimmed
+    more: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -22,7 +25,8 @@ struct Params {
 // the date of each slot, bottom to top; -1: nothing there (a break of the spectrum, a date not read or out of
 // the season)
 @group(0) @binding(3) var<storage, read> slots: array<i32>;
-// per brick of 4 x 4 x 4 voxels: z has nodata, w has a value
+// per brick of 4 x 4 x 4 voxels: x, y its least and largest value in 255 steps of the cube's range (rounded
+// outwards); z has nodata, w has a value
 @group(0) @binding(4) var bricks: texture_3d<f32>;
 @group(0) @binding(5) var cmap: texture_2d<f32>;
 @group(0) @binding(6) var cmap_sampler: sampler;
@@ -31,6 +35,8 @@ struct Params {
 const BRICK: vec3<i32> = vec3<i32>(4, 4, 4);
 // the light of a slab's top seen through the break above it
 const SHADOW: f32 = 0.35;
+// the light of what is seen through the holes of the date the block is cut at
+const CUT_SHADOW: f32 = 0.45;
 // with this many slots or fewer a darker line parts them on the side faces (once a slot is 4 pixels or more)
 const LINE_SLOTS: u32 = 12u;
 const LINE_LIGHT: f32 = 0.55;
@@ -60,6 +66,21 @@ fn class_color(v: f32) -> vec4<f32> {
     return vec4<f32>(0.5, 0.5, 0.5, 1.0);
 }
 
+// Whether the (valid) value is in the filter's range.
+fn passes(v: f32) -> bool {
+    return u.more.z == 0u || (v >= u.shown.x && v <= u.shown.y);
+}
+
+// A colour dimmed to a dark grey, as the map draws a value outside the highlight (display.wgsl, `dimmed`).
+fn dimmed(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(0.06 + 0.3 * dot(c, vec3<f32>(0.299, 0.587, 0.114)));
+}
+
+fn map_color(v: f32) -> vec3<f32> {
+    let t = norm(v, u.range.x, u.range.y);
+    return textureSampleLevel(cmap, cmap_sampler, vec2<f32>(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5), 0.0).rgb;
+}
+
 // Whether the voxel is shown.
 fn solid(cell: vec3<i32>) -> bool {
     let lay = slots[cell.z];
@@ -77,7 +98,7 @@ fn solid(cell: vec3<i32>) -> bool {
     if (u.flags.y == 1u) {
         return class_color(v).a != 0.0;
     }
-    return true;
+    return u.more.z != 1u || passes(v);
 }
 
 fn norm(v: f32, lo: f32, hi: f32) -> f32 {
@@ -104,6 +125,11 @@ fn gap_light(depth: f32) -> f32 {
     return 1.0;
 }
 
+// The light of a value shown inside a filtered block, `depth` in.
+fn filtered_light(depth: f32) -> f32 {
+    return 0.45 + 0.40 * exp(-depth * 8.0);
+}
+
 // The colour of a shown voxel entered through a face across `axis`, `depth` inside the box, at the height `at`
 // (slots from the bottom).
 fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
@@ -121,7 +147,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
         wide = max(abs(side.x - side.z * across.x / across.z), abs(side.y - side.z * across.y / across.z));
         if (u.size.z <= LINE_SLOTS && tall < 0.25) {
             let line = floor(at + 0.5);
-            if (line >= 1.0 && line <= f32(u.size.z) - 1.0 && abs(at - line) < 0.5 * tall) {
+            if (line >= 1.0 && line <= f32(u.more.x) - 1.0 && abs(at - line) < 0.5 * tall) {
                 shade *= LINE_LIGHT;
             }
         }
@@ -129,17 +155,28 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
     if (u.flags.x == 1u) {
         return WARM * shade * gap_light(depth);
     }
-    // the top of the slab under a break (an empty slot), seen through it: in its shadow
+    // the top of the slab under a break (an empty slot), or what the holes of the date cut at show: in shadow
     var light = shade;
-    if (axis == 2 && depth > 1e-4 && cell.z + 1 < i32(u.size.z)) {
-        if (slots[cell.z + 1] < 0) {
+    if (depth > 1e-4) {
+        var under = false;
+        if (axis == 2 && cell.z + 1 < i32(u.more.x)) {
+            under = slots[cell.z + 1] < 0;
+        }
+        if (under) {
             light = shade * SHADOW;
+        } else if (u.more.z == 1u) {
+            light = shade * filtered_light(depth);
+        } else if (axis == 2 && u.more.y == 1u) {
+            light = shade * CUT_SHADOW;
         }
     }
     var v = value_at(cell.xy, slots[cell.z]);
     if (u.flags.y == 1u) {
         return class_color(v).rgb * light;
     }
+    // where the others are dimmed: how much of what the pixel covers is in the range, and the mean of all of it
+    var share = select(0.0, 1.0, passes(v));
+    var all = v;
     if (axis != 2) {
         // where several dates fall within a pixel (and, once still, several columns): their mean around the hit,
         // so that dense series neither shimmer nor streak. The rays of a pixel share it between them.
@@ -157,9 +194,11 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
             let left = column - cols / 2;
             var sum = 0.0;
             var found = 0.0;
+            var sum_all = 0.0;
+            var found_all = 0.0;
             for (var k = 0; k < dates; k++) {
                 let z = first + k;
-                if (z < 0 || z >= i32(u.size.z)) { continue; }
+                if (z < 0 || z >= i32(u.more.x)) { continue; }
                 let lay = slots[z];
                 if (lay < 0) { continue; }
                 for (var c = 0; c < cols; c++) {
@@ -167,6 +206,9 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
                     if (i < 0 || i >= columns) { continue; }
                     let x = value_at(select(vec2<i32>(i, cell.y), vec2<i32>(cell.x, i), axis == 0), lay);
                     if (is_nan(x)) { continue; }
+                    sum_all += x;
+                    found_all += 1.0;
+                    if (!passes(x)) { continue; }
                     sum += x;
                     found += 1.0;
                 }
@@ -174,11 +216,18 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
             if (found > 0.0) {
                 v = sum / found;
             }
+            if (found_all > 0.0) {
+                share = found / found_all;
+                all = sum_all / found_all;
+            }
         }
     }
-    let t = norm(v, u.range.x, u.range.y);
-    let c = textureSampleLevel(cmap, cmap_sampler, vec2<f32>(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5), 0.0);
-    return c.rgb * light;
+    var colour = map_color(v);
+    if (u.more.z == 2u && share < 1.0) {
+        // (by the square root of the share: a few inside are still seen, and look far from all inside)
+        colour = mix(dimmed(map_color(all)), colour, sqrt(share));
+    }
+    return colour * light;
 }
 
 // Whether the voxel walk would have crossed the boundary `plane` of axis `b` before it crosses, at `te`, one of
@@ -227,7 +276,7 @@ fn one_axis(a: i32) -> vec3<bool> {
 fn trace(o: vec3<f32>) -> vec4<f32> {
     let d = u.d.xyz;
     let inv = vec3<f32>(1.0) / d;
-    let dims = vec3<i32>(u.size.xyz);
+    let dims = vec3<i32>(vec3<u32>(u.size.xy, u.more.x));
     let forward = d > vec3<f32>(0.0);
     let tn = (select(vec3<f32>(dims), vec3<f32>(0.0), forward) - o) * inv;
     let tf = (select(vec3<f32>(0.0), vec3<f32>(dims), forward) - o) * inv;
@@ -264,7 +313,16 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
             let brick = cell / BRICK;
             if (any(brick != checked)) {
                 let info = textureLoad(bricks, brick, 0);
-                let has = select(info.w, info.z, u.flags.x == 1u);
+                var has = select(info.w, info.z, u.flags.x == 1u);
+                // none of its values in the filter's range (the ends of the steps are open: a value past the
+                // range the bricks were made with is kept there)
+                if (u.more.z == 1u) {
+                    let least = info.x * 255.0;
+                    let most = info.y * 255.0;
+                    if ((least > 0.5 && least > u.shown.w) || (most < 254.5 && most < u.shown.z)) {
+                        has = 0.0;
+                    }
+                }
                 if (has == 0.0) {
                     // across the brick in one step, into the cell the voxel walk would reach
                     let lo = brick * BRICK;

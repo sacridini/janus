@@ -1,0 +1,271 @@
+//! `--selftest-ui` stages 447-449: Analysis > Cube's selection, driven by synthetic pointer events on series B (a date
+//! a file). 447 opens it and the tab. 448: a click on a face of the block goes to that voxel's date (a double click
+//! only resets the view), the date's grip dragged steps through the dates (the camera still), the filter set on the
+//! tab's histogram is the map's highlight (its middle dragged moves both ends; the gaps take no notice of it), the
+//! wheel zooms at the pointer and scrolls nothing. 449 puts things back, and the test ends (299).
+
+use std::sync::Mutex;
+use std::time::Instant;
+
+use egui::{Event, PointerButton, Pos2, pos2, vec2};
+use janus_gpu::Mode;
+use janus_gpu::cube3d::{Camera, Show};
+
+use super::UiTest;
+use crate::app::State;
+
+/// A point a share `f` of the way along the filter's histogram.
+fn along(r: egui::Rect, f: f32) -> Pos2 {
+    pos2(r.left() + f * r.width(), r.center().y)
+}
+
+/// The step of stage 448, the frames to wait, and what is expected.
+static AT: Mutex<(usize, usize, usize, [f32; 2])> = Mutex::new((0, 0, 0, [0.0; 2]));
+
+fn press(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+impl State {
+    pub(super) fn test_cube(
+        &mut self,
+        st: &mut UiTest,
+        input: &dyn Fn(usize) -> Option<String>,
+        t0: Instant,
+        ctx: &egui::Context,
+    ) -> Option<i32> {
+        let stage = st.stage;
+        let fail = |what: &str| {
+            println!("FAIL (stage {stage}): {what}");
+            Some(1)
+        };
+        let next = |st: &mut UiTest, done: &str| {
+            println!("[{:5.1} s] {done}", t0.elapsed().as_secs_f64());
+            st.stage += 1;
+            st.since = Some(Instant::now());
+        };
+        ctx.request_repaint();
+        match stage {
+            447 => {
+                self.open_inputs(vec![input(0)?], false, ctx);
+                (self.analysis.show, self.analysis.tab, self.analysis.focus) = (true, crate::cube_view::TAB, true);
+                self.cube_view.camera = Camera::isometric();
+                self.cube_view.cut = false;
+                self.zeit.show_tasks = false;
+                self.roi_edit.test_pointer = true;
+                next(st, "the cube on B");
+            }
+            448 => {
+                let mut at = AT.lock().unwrap();
+                let (step, wait, expected, point) = *at;
+                if wait > 0 {
+                    at.1 -= 1;
+                    return None;
+                }
+                if self.opening.is_some() || !self.cube_settled() {
+                    return None;
+                }
+                let go = |events: Vec<Event>, this: &mut State| {
+                    this.roi_edit.events.extend(events);
+                };
+                let point = pos2(point[0], point[1]);
+                let t = self.display.t;
+                match step {
+                    // a click on a face of the block, at another date
+                    0 => {
+                        let (p, date) = self.cube_test_face(t)?;
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        *at = (1, 2, date, [p.x, p.y]);
+                    }
+                    1 => {
+                        go(vec![press(point, false)], self);
+                        *at = (2, 3, expected, [point.x, point.y]);
+                    }
+                    2 => {
+                        if t != expected {
+                            return fail(&format!("a click on the block: date {t}, expected {expected}"));
+                        }
+                        println!("    a click on the block: date {}", t + 1);
+                        st.since = Some(Instant::now());
+                        *at = (20, 0, expected, [point.x, point.y]);
+                    }
+                    // a double click on another date's voxel: the view put back, the date as it was
+                    20 => {
+                        // (egui counts clicks by time: the one before long past, whatever the frames take)
+                        if st.since.is_some_and(|s| s.elapsed().as_secs_f64() < 1.0) {
+                            return None;
+                        }
+                        let (p, _) = self.cube_test_face(t)?;
+                        self.cube_view.camera.zoom = 1.05;
+                        *at = (21, 4, t, [p.x, p.y]);
+                    }
+                    21 => {
+                        go(vec![Event::PointerMoved(point), press(point, true), press(point, false)], self);
+                        *at = (22, 0, expected, [point.x, point.y]);
+                    }
+                    22 => {
+                        go(vec![press(point, true), press(point, false)], self);
+                        *at = (23, 4, expected, [point.x, point.y]);
+                    }
+                    23 => {
+                        if t != expected {
+                            return fail(&format!("a double click left the date {t}, it was {expected}"));
+                        }
+                        if self.cube_view.camera != Camera::isometric() {
+                            return fail("a double click did not reset the view");
+                        }
+                        println!("    a double click: the view reset, the date kept ({})", t + 1);
+                        *at = (3, 40, expected, [point.x, point.y]);
+                    }
+                    // the grip, dragged by a slot and a half or more
+                    3 => {
+                        let Some((p, per_slot, slots)) = self.cube_test_grip(ctx) else {
+                            return fail("no mark of the date on the block");
+                        };
+                        let by: i64 = if t > 0 { -1 } else { 1 };
+                        // (more than egui takes for a click)
+                        let by = by * ((10.0 / per_slot).ceil() as i64).min(slots as i64 - 1).max(1);
+                        let expected = (t as i64 + by).clamp(0, slots as i64 - 1) as usize;
+                        let to = p - vec2(0.0, by as f32 * per_slot);
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        *at = (4, 2, expected, [to.x, to.y]);
+                    }
+                    4 => {
+                        go(vec![Event::PointerMoved(point)], self);
+                        *at = (5, 3, expected, [point.x, point.y]);
+                    }
+                    5 => {
+                        go(vec![press(point, false)], self);
+                        *at = (6, 3, expected, [point.x, point.y]);
+                    }
+                    6 => {
+                        if t != expected {
+                            return fail(&format!("the grip dragged: date {t}, expected {expected}"));
+                        }
+                        if self.cube_view.camera != Camera::isometric() {
+                            return fail("the grip dragged turned the block");
+                        }
+                        println!("    the grip dragged: date {}", t + 1);
+                        // the filter: from the histogram's left end to its middle
+                        let r = self.cube_view.seen_values;
+                        let p = pos2(r.left() + 6.0, r.center().y);
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        *at = (7, 2, 0, [r.center().x, r.center().y]);
+                    }
+                    7 => {
+                        go(vec![Event::PointerMoved(point)], self);
+                        *at = (8, 3, 0, [point.x, point.y]);
+                    }
+                    8 => {
+                        go(vec![press(point, false)], self);
+                        *at = (9, 3, 0, [point.x, point.y]);
+                    }
+                    9 => {
+                        let Some((Mode::Value, lo, hi)) = self.display.highlight else {
+                            return fail("the filter set in the cube is not the map's highlight");
+                        };
+                        if self.display.mode != Mode::Value || hi <= lo {
+                            return fail("the map does not show the filter's range");
+                        }
+                        println!("    the filter: {lo} to {hi}, the map's highlight");
+                        st.since = Some(Instant::now());
+                        *at = (30, 0, 0, [lo, hi]);
+                    }
+                    // the filter's middle dragged to the left: both ends follow
+                    30 => {
+                        if st.since.is_some_and(|s| s.elapsed().as_secs_f64() < 1.0) {
+                            return None;
+                        }
+                        let p = along(self.cube_view.seen_values, 0.75);
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        *at = (31, 2, 0, [point.x, point.y]);
+                    }
+                    31 => {
+                        go(vec![Event::PointerMoved(along(self.cube_view.seen_values, 0.55))], self);
+                        *at = (32, 3, 0, [point.x, point.y]);
+                    }
+                    32 => {
+                        go(vec![press(along(self.cube_view.seen_values, 0.55), false)], self);
+                        *at = (33, 3, 0, [point.x, point.y]);
+                    }
+                    33 => {
+                        let Some((Mode::Value, lo, hi)) = self.display.highlight else {
+                            return fail("the filter's middle dragged: no highlight");
+                        };
+                        if !(lo < point.x && hi < point.y) {
+                            return fail(&format!(
+                                "the filter's middle dragged left: {lo} to {hi}, from {} to {}",
+                                point.x, point.y
+                            ));
+                        }
+                        println!("    the filter's middle dragged: {lo} to {hi}");
+                        // the Gaps view takes no notice of it
+                        self.cube_view.show = Show::Gaps;
+                        *at = (34, 4, 0, [point.x, point.y]);
+                    }
+                    34 => {
+                        if self.cube_test_filter().is_some() || self.display.highlight.is_none() {
+                            return fail("the gaps are filtered, or the map's highlight is gone");
+                        }
+                        self.cube_view.show = Show::Values;
+                        *at = (35, 4, 0, [point.x, point.y]);
+                    }
+                    35 => {
+                        if self.cube_test_filter().is_none() {
+                            return fail("the values are not filtered again after the gaps");
+                        }
+                        println!("    the gaps ignore the filter");
+                        let p = self.cube_view.seen_canvas.center();
+                        let wheel = Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, -40.0),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                        };
+                        let top = self.cube_view.seen_values.top();
+                        go(vec![Event::PointerMoved(p), wheel.clone()], self);
+                        *at = (36, 30, 0, [top, self.cube_view.camera.zoom]);
+                    }
+                    36 => {
+                        if self.cube_view.camera.zoom >= point.y {
+                            return fail(&format!("the wheel back: zoom {}", self.cube_view.camera.zoom));
+                        }
+                        if (self.cube_view.seen_values.top() - point.x).abs() > 0.5 {
+                            return fail("the panel scrolled under the wheel on the block");
+                        }
+                        let p = self.cube_view.seen_canvas.center();
+                        let wheel = Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, 120.0),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                        };
+                        go(vec![Event::PointerMoved(p), wheel], self);
+                        *at = (10, 30, 0, [self.cube_view.seen_values.top(), 0.0]);
+                    }
+                    _ => {
+                        if self.cube_view.camera.zoom <= 1.1 {
+                            return fail(&format!("the wheel: zoom {}", self.cube_view.camera.zoom));
+                        }
+                        if (self.cube_view.seen_values.top() - point.x).abs() > 0.5 {
+                            return fail("the panel scrolled under the wheel on the block");
+                        }
+                        println!("    the wheel: zoom {:.2}, the panel still", self.cube_view.camera.zoom);
+                        drop(at);
+                        next(st, "a click, a drag of the grip, the filter, the gaps and the wheel on the cube");
+                    }
+                }
+            }
+            _ => {
+                self.display.highlight = None;
+                self.cube_view.camera = Camera::isometric();
+                self.analysis.show = false;
+                self.roi_edit.test_pointer = false;
+                self.map.dirty = true;
+                println!("[{:5.1} s] the cube's selection", t0.elapsed().as_secs_f64());
+                st.stage = 299;
+            }
+        }
+        None
+    }
+}

@@ -270,6 +270,39 @@ pub struct Paint<'a> {
     /// a spectrum's top face: three dates and their stretch
     pub rgb: Option<([usize; 3], [f32; 2])>,
     pub bg: [f32; 4],
+    /// only the slots under this many are there (None: all): the block cut at a date, which is its top face then
+    pub cut: Option<u32>,
+    /// in Values, the values from the first to the second are the ones asked for (not for classes)
+    pub filter: Option<[f32; 2]>,
+    /// the others then drawn dimmed, as the map draws them, the block staying whole; else they are see-through
+    pub dim: bool,
+}
+
+impl Paint<'_> {
+    /// The slots of the box as it is cut.
+    fn top(&self, slots: usize) -> usize {
+        self.cut.map_or(slots, |c| (c as usize).clamp(1.min(slots), slots))
+    }
+
+    /// The filter that applies.
+    fn range_shown(&self) -> Option<[f32; 2]> {
+        self.filter.filter(|_| self.show == Show::Values && self.classes.is_none())
+    }
+
+    /// Whether the (valid) value is in the filter's range.
+    fn passes(&self, v: f32) -> bool {
+        self.range_shown().is_none_or(|[lo, hi]| v >= lo && v <= hi)
+    }
+
+    /// Whether the values outside the filter are see-through.
+    fn hides(&self) -> bool {
+        !self.dim && self.range_shown().is_some()
+    }
+
+    /// Whether they are drawn dimmed.
+    fn dims(&self) -> bool {
+        self.dim && self.range_shown().is_some()
+    }
 }
 
 /// The voxel a ray meets.
@@ -304,7 +337,10 @@ fn class_color(table: &[u8], v: f32) -> [f32; 4] {
 
 /// The first voxel shown along the ray from `o` (in voxels, Projection::origin).
 pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> {
-    let dims = [v.w as i32, v.h as i32, v.slots.len() as i32];
+    let dims = [v.w as i32, v.h as i32, paint.top(v.slots.len()) as i32];
+    if dims[2] == 0 {
+        return None;
+    }
     let inv = d.map(|x| 1.0 / x);
     let tn: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { 0.0 } else { dims[a] as f32 }) - o[a]) * inv[a]);
     let tf: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { dims[a] as f32 } else { 0.0 }) - o[a]) * inv[a]);
@@ -342,7 +378,11 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
             let value = v.at(date, x, y);
             let solid = match paint.show {
                 Show::Gaps => value.is_nan() && v.ever_valid(x, y),
-                Show::Values => !value.is_nan() && paint.classes.is_none_or(|t| class_color(t, value)[3] != 0.0),
+                Show::Values => {
+                    !value.is_nan()
+                        && paint.classes.is_none_or(|t| class_color(t, value)[3] != 0.0)
+                        && (!paint.hides() || paint.passes(value))
+                }
             };
             if solid {
                 let into = (0..3)
@@ -374,6 +414,11 @@ fn norm(v: f32, range: [f32; 2]) -> f32 {
     ((v - range[0]) / (hi - range[0])).clamp(0.0, 1.0)
 }
 
+/// A colour dimmed to a dark grey, as the map's shader draws a value outside the highlight (display.wgsl).
+fn dimmed(c: [f32; 3]) -> [f32; 3] {
+    [0.06 + 0.3 * (c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114); 3]
+}
+
 /// A colour of the colormap's 256, bilinear as the GPU samples it.
 fn lut_color(lut: &[[u8; 4]; 256], t: f32) -> [f32; 3] {
     let f = t.clamp(0.0, 1.0) * 255.0;
@@ -384,6 +429,14 @@ fn lut_color(lut: &[[u8; 4]; 256], t: f32) -> [f32; 3] {
 
 /// The light of a slab's top seen through the break above it.
 const SHADOW: f32 = 0.35;
+/// The light of what is seen through the holes of the date the block is cut at: an older date, not that one.
+const CUT_SHADOW: f32 = 0.45;
+
+/// The light of a value shown inside a filtered block, `depth` in: dimmer than on a face, and dimmer with depth,
+/// else the values scattered through a deep box make it one flat block.
+fn filtered_light(depth: f32) -> f32 {
+    0.45 + 0.40 * (-depth * 8.0).exp()
+}
 
 /// A gap's light: full on a face of the box; inside it, seen through voxels with values, dim and dimmer with
 /// depth. Without it a few gaps scattered in a deep box make it one flat block.
@@ -396,6 +449,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     if let (Some(rgb), Some((_, range))) = (hit.rgb, paint.rgb) {
         return rgb.map(|x| norm(x, range));
     }
+    let top = paint.top(v.slots.len());
     let mut shade = match hit.axis {
         2 if p.d[2] < 0.0 => 1.0,
         2 => 0.70,
@@ -412,7 +466,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
         wide = along(p.dx, m).max(along(p.dy, m));
         if v.slots.len() <= LINE_SLOTS && tall < 0.25 {
             let line = (hit.at + 0.5).floor();
-            if line >= 1.0 && line <= v.slots.len() as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+            if line >= 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
                 shade *= LINE_LIGHT;
             }
         }
@@ -423,8 +477,16 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     }
     // the top of the slab under a break (an empty slot), seen through it: in its shadow, so the break reads as a
     // gap and not as a bright line (nodata's holes are left lit: a rotated footprint is seen inside the box too)
-    let under = hit.axis == 2 && hit.depth > 1e-4 && v.slots.get(hit.z + 1).is_some_and(|&t| t < 0);
-    let shade = if under { shade * SHADOW } else { shade };
+    let inside = hit.axis == 2 && hit.depth > 1e-4;
+    let shade = if inside && hit.z + 1 < top && v.slots[hit.z + 1] < 0 {
+        shade * SHADOW
+    } else if paint.hides() && hit.depth > 1e-4 {
+        shade * filtered_light(hit.depth)
+    } else if inside && paint.cut.is_some() {
+        shade * CUT_SHADOW
+    } else {
+        shade
+    };
     let mut value = hit.value;
     if let Some(table) = paint.classes {
         let c = class_color(table, value);
@@ -435,17 +497,25 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     let n = rays.max(1) as f32;
     let count = (tall / n + 0.5).min(MAX_AVERAGE / n) as i32;
     let cols = if rays > 1 { (wide / n + 0.5).clamp(1.0, MAX_COLUMNS) as i32 } else { 1 };
+    // where the others are dimmed: how much of what the pixel covers is in the range, and the mean of all of it
+    let mut share = if paint.passes(value) { 1.0 } else { 0.0 };
+    let mut all = value;
     if hit.axis != 2 && (count >= 2 || cols >= 2) {
         let count = count.max(1);
         let first = hit.z as i32 - count / 2;
         let (column, columns) = if hit.axis == 0 { (hit.y, v.h) } else { (hit.x, v.w) };
         let left = column as i32 - cols / 2;
-        let (mut sum, mut k) = (0.0f32, 0.0f32);
-        for z in (first..first + count).filter(|&z| z >= 0 && (z as usize) < v.slots.len()) {
+        let (mut sum, mut k, mut sum_all, mut k_all) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for z in (first..first + count).filter(|&z| z >= 0 && (z as usize) < top) {
             let Ok(t) = usize::try_from(v.slots[z as usize]) else { continue };
             for i in (left..left + cols).filter(|&i| i >= 0 && (i as usize) < columns) {
                 let x = if hit.axis == 0 { v.at(t, hit.x, i as usize) } else { v.at(t, i as usize, hit.y) };
                 if x.is_nan() {
+                    continue;
+                }
+                sum_all += x;
+                k_all += 1.0;
+                if !paint.passes(x) {
                     continue;
                 }
                 sum += x;
@@ -455,8 +525,20 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
         if k > 0.0 {
             value = sum / k;
         }
+        if k_all > 0.0 {
+            share = k / k_all;
+            all = sum_all / k_all;
+        }
     }
-    lut_color(paint.lut, norm(value, paint.range)).map(|c| c * shade)
+    let mut colour = lut_color(paint.lut, norm(value, paint.range));
+    if paint.dims() && share < 1.0 {
+        let grey = dimmed(lut_color(paint.lut, norm(all, paint.range)));
+        // (by the square root of the share, as the histogram's heights: a few inside are still seen in a long series,
+        // and look far from all inside)
+        let lit = share.sqrt();
+        colour = std::array::from_fn(|k| grey[k] + (colour[k] - grey[k]) * lit);
+    }
+    colour.map(|c| c * shade)
 }
 
 /// The cube drawn on the CPU as the shader draws it (RGBA, rows from the top), `rays` rays along each side of a
@@ -507,6 +589,10 @@ struct Params {
     range: [f32; 4],
     bg: [f32; 4],
     flags: [u32; 4],
+    /// the values shown (lo, hi), and the same in the bricks' steps
+    filter: [f32; 4],
+    /// the slots of the box as it is cut, whether it is; the filter: 0 none, 1 the others hidden, 2 dimmed
+    more: [u32; 4],
 }
 
 /// One picture of the cube.
@@ -520,6 +606,14 @@ pub struct Picture<'a> {
     pub classes: Option<&'a GpuTexture>,
     pub rgb: Option<([usize; 3], [f32; 2])>,
     pub bg: [f32; 4],
+    /// only the slots under this many are there (None: all)
+    pub cut: Option<u32>,
+    /// in Values, the values from the first to the second are the ones asked for (not for classes)
+    pub filter: Option<[f32; 2]>,
+    /// the others then drawn dimmed, the block staying whole; else they are see-through
+    pub dim: bool,
+    /// the values' range over every date, by which the bricks keep theirs (a value outside it is never skipped)
+    pub span: [f32; 2],
     /// rays along each side of a pixel (1 while the camera moves, 2 when still)
     pub rays: u32,
     /// skip bricks with nothing to show (once every date is on the GPU: they are made then, and again when the
@@ -528,7 +622,7 @@ pub struct Picture<'a> {
 }
 
 struct Bricks {
-    /// the texture of the dates and the slots they are made from
+    /// the texture of the dates, the slots and the values' range they are made from
     key: (u64, u64),
     view: wgpu::TextureView,
     /// bricks along x, y and the slots; the layers of them made so far
@@ -538,10 +632,16 @@ struct Bricks {
 }
 
 /// The bricks' key: what they are made from.
-fn brick_key(cube: &GpuCube, slots: &[i32]) -> (u64, u64) {
+fn brick_key(cube: &GpuCube, slots: &[i32], span: [f32; 2]) -> (u64, u64) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     slots.hash(&mut h);
+    span.map(f32::to_bits).hash(&mut h);
     (cube.id, h.finish())
+}
+
+/// A colormap's or the bricks' range with a width.
+fn widened(r: [f32; 2]) -> [f32; 2] {
+    [r[0], if r[1] > r[0] { r[1] } else { r[0] + (r[0].abs() * 1e-6).max(1e-6) }]
 }
 
 /// The bricks along each axis, and whether this device has them.
@@ -651,7 +751,12 @@ fn brick_texture(d: &wgpu::Device, size: [u32; 3]) -> wgpu::Texture {
 
 impl Renderer {
     pub fn new(gpu: &Gpu) -> Renderer {
-        let d = &gpu.device;
+        Renderer::for_device(&gpu.device)
+    }
+
+    /// The same from the device alone, for a thread of its own: compiling the shaders takes most of a second on
+    /// some backends.
+    pub fn for_device(d: &wgpu::Device) -> Renderer {
         let frag = wgpu::ShaderStages::FRAGMENT;
         let compute = wgpu::ShaderStages::COMPUTE;
         let read = wgpu::BufferBindingType::Storage { read_only: true };
@@ -768,8 +873,8 @@ impl Renderer {
     }
 
     /// Whether a picture with bricks can be drawn without making any first (also where there are none to be had).
-    pub fn bricks_ready(&self, gpu: &Gpu, cube: &GpuCube, slots: &[i32]) -> bool {
-        let key = brick_key(cube, slots);
+    pub fn bricks_ready(&self, gpu: &Gpu, cube: &GpuCube, slots: &[i32], span: [f32; 2]) -> bool {
+        let key = brick_key(cube, slots, span);
         !brick_count(gpu, cube, slots).1 || self.bricks.as_ref().is_some_and(|b| b.key == key && b.made == b.count[2])
     }
 
@@ -784,15 +889,16 @@ impl Renderer {
         }
     }
 
-    /// Makes the next slab of the bricks of this texture and these slots, of about `voxels` voxels (a layer of
-    /// bricks at least), in a submission of its own. Returns the voxels it reads (0: nothing left to make).
-    pub fn make_bricks(&mut self, gpu: &Gpu, cube: &GpuCube, slots: &[i32], voxels: u64) -> u64 {
+    /// Makes the next slab of the bricks of this texture, these slots and this range of values, of about `voxels`
+    /// voxels (a layer of bricks at least), in a submission of its own. Returns the voxels it reads (0: nothing
+    /// left to make).
+    pub fn make_bricks(&mut self, gpu: &Gpu, cube: &GpuCube, slots: &[i32], span: [f32; 2], voxels: u64) -> u64 {
         let (count, has) = brick_count(gpu, cube, slots);
         if !has || slots.iter().any(|&t| t >= cube.t as i32) {
             return 0;
         }
         let d = &gpu.device;
-        let key = brick_key(cube, slots);
+        let key = brick_key(cube, slots, span);
         if self.bricks.as_ref().is_none_or(|b| b.key != key) {
             let view = brick_texture(d, count).create_view(&Default::default());
             let bytes = count.iter().map(|&n| n as usize).product::<usize>() * 4;
@@ -805,9 +911,10 @@ impl Renderer {
         }
         let layer = u64::from(cube.w) * u64::from(cube.h) * u64::from(BRICK[2]);
         let layers = (voxels / layer.max(1)).clamp(1, u64::from(count[2] - bricks.made)) as u32;
+        let [lo, hi] = widened(span);
         let slab = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cube slab"),
-            contents: bytemuck::cast_slice(&[bricks.made, layers, 0, 0]),
+            contents: bytemuck::cast_slice(&[bricks.made, layers, 0, 0, lo.to_bits(), hi.to_bits(), 0, 0]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let dates = cube.texture.create_view(&wgpu::TextureViewDescriptor {
@@ -851,7 +958,7 @@ impl Renderer {
     /// for and does not have.
     pub fn draw(&mut self, gpu: &mut Gpu, slot: i32, size: [u32; 2], cube: &GpuCube, p: &Picture) {
         if p.bricks {
-            while self.make_bricks(gpu, cube, p.slots, SLAB) > 0 {}
+            while self.make_bricks(gpu, cube, p.slots, p.span, SLAB) > 0 {}
         }
         self.draw_rows(gpu, slot, size, cube, p, None);
     }
@@ -890,12 +997,17 @@ impl Renderer {
             ..Default::default()
         });
         let stats = cube.stats[0].create_view(&Default::default());
-        let key = brick_key(cube, p.slots);
+        let key = brick_key(cube, p.slots, p.span);
         let bricks = self.bricks.as_ref().filter(|b| p.bricks && b.key == key && b.made == b.count[2]);
         let pr = &p.projection;
         let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
         let fix = |r: [f32; 2]| [r[0], if r[1] > r[0] { r[1] } else { r[0] + 1e-6 }];
         let range = fix(p.range);
+        let shown = p.filter.filter(|_| p.show == Show::Values && p.classes.is_none());
+        let [lo, hi] = shown.unwrap_or([0.0; 2]);
+        let span = widened(p.span);
+        let step = |v: f32| (v - span[0]) / (span[1] - span[0]) * 255.0;
+        let top = p.cut.map_or(voxels[2], |c| c.clamp(1, voxels[2]));
         let (rgb, rgb_range) = match p.rgb {
             Some((t, r)) if t.iter().all(|&t| t < cube.t as usize) => {
                 ([t[0] as i32, t[1] as i32, t[2] as i32, 1], fix(r))
@@ -917,6 +1029,8 @@ impl Renderer {
                 u32::from(bricks.is_some()),
                 p.rays.clamp(1, 4),
             ],
+            filter: [lo, hi, step(lo), step(hi)],
+            more: [top, u32::from(p.cut.is_some()), shown.map_or(0, |_| 1 + u32::from(p.dim)), 0],
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
         let bricks_view = bricks.map_or(&self.no_bricks, |b| &b.view);

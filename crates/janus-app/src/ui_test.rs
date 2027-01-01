@@ -30,6 +30,8 @@ mod coords_check;
 mod coreg_test;
 #[path = "ui_test_crash.rs"]
 mod crash_notice;
+#[path = "ui_test_cube.rs"]
+mod cube_check;
 #[path = "ui_test_envi.rs"]
 mod envi;
 #[path = "ui_test_eof.rs"]
@@ -1122,6 +1124,7 @@ impl State {
             430..=433 => return self.test_title_bar(st, t0, ctx),
             434..=439 => return self.test_window_limits(st, t0, ctx),
             440..=446 => return self.test_paste(st, t0, ctx),
+            447..=449 => return self.test_cube(st, &input, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),

@@ -2,7 +2,7 @@
 //! latitude pasted as WKT becomes the ROI on the pixels it was made from, the same as GeoJSON gives the same ROI and
 //! one undo takes it back; points become pins at their pixels (one off the image left out), taken back together by one
 //! undo; a line becomes the transect; Add as layer makes a vector layer whose features read back; a text that is no
-//! geometry gives a notice and no window. Everything is put back. Then 299, the end.
+//! geometry gives a notice and no window. Everything is put back. Then 447.
 
 use std::time::Instant;
 
@@ -322,7 +322,7 @@ impl State {
                         "[{:5.1} s] a layer with the polygon and its fields; other text only noticed",
                         t0.elapsed().as_secs_f64()
                     );
-                    st.stage = 299;
+                    st.stage = 447; // Analysis > Cube's selection (447-449, ui_test_cube.rs), then 299
                     st.since = Some(Instant::now());
                 }
             },

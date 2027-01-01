@@ -13,8 +13,8 @@ const QUICK_MS: f64 = BUDGET_MS / 4.0;
 /// The share of each side of the panel the moving picture is drawn at, smallest first.
 pub const SCALES: [f32; 5] = [0.25, 0.375, 0.5, 0.75, 1.0];
 
-/// The kinds of picture with a cost of their own: Values or Gaps, with or without bricks.
-pub const VIEWS: usize = 4;
+/// The kinds of picture with a cost of their own: Values, Gaps or filtered values, with or without bricks.
+pub const VIEWS: usize = 6;
 
 /// A band of the still picture is at least this share of its height: the time every submission takes whatever its
 /// size must not drive the bands down to single rows.
@@ -25,8 +25,9 @@ const FIRST_SLAB: f64 = 8e6;
 const SLABS: [f64; 2] = [1e6, 64e6];
 
 /// The index of a view among the costs.
-pub fn view(gaps: bool, bricks: bool) -> usize {
-    usize::from(gaps) * 2 + usize::from(bricks)
+pub fn view(gaps: bool, filtered: bool, bricks: bool) -> usize {
+    let what = if gaps { 1 } else { 2 * usize::from(filtered) };
+    what * 2 + usize::from(bricks)
 }
 
 /// The estimates and what was decided from them.

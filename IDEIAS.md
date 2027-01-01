@@ -1367,8 +1367,8 @@ harmonizada, *Copy Python*, *Use in Time series analysis*). Tools → *Analysis-
 | 62 | 1.20.0 | **Calibrar os parâmetros nas amostras**: busca por hipercubo latino nos pontos rotulados, omissão × comissão e datas, frente de Pareto, parâmetros que importam, pontos de calibração separados dos da acurácia | concluída |
 | 63 | 1.21.0 | **EOF temporal e correlação com defasagem**: os modos das anomalias como mapas, componentes, North, varimax; o r de cada pixel com uma série motora (chuva do CHIRPS), a melhor defasagem, o p com o n efetivo e o FDR; a aba Analysis → Modes | concluída |
 | 64 | — | **Cubo 3D, protótipo**: bloco opaco lido da textura que já está na GPU, câmera, eixos, as vistas Valores e Falhas; aprovado pelo usuário | concluída |
-| 65 | — | **Cubo, seleção**: plano de corte ligado à data ou banda, histograma e filtro de valores, destaque no mapa | em andamento |
-| 66 | — | **Cubo, vistas rápidas**: Anomalia pela média e Mudança | planejada |
+| 65 | — | **Cubo, seleção**: plano de corte ligado à data ou banda, histograma e filtro de valores, destaque no mapa | concluída |
+| 66 | — | **Cubo, vistas rápidas**: Anomalia pela média e Mudança | em andamento |
 | 67 | — | **Cubo, lugar**: recorte, ROI, pinos, Cortina; resolução total em área pequena | planejada |
 | 68 | — | **Cubo, adaptação**: placas, bandas de uma data, classes e radar | planejada |
 | 69 | — | **Cubo, vistas de tempo e resumo da série**: Anomalia por mês, Primeira vez, Anos lado a lado | planejada |
@@ -3393,6 +3393,8 @@ Um cartão ao lado do cubo: observações válidas por pixel, maior intervalo se
 **Fase 64, medido** (França, 677 × 680 × 575 datas, 1920 × 1080, RTX 3060, mediana em DX12 / Vulkan): Valores 4,3 / 1,4–1,8 ms girando e 15,8 / 5,1 ms parado; Falhas 4,8 / 2,7–3,4 ms e 19,7 / 10–12,5 ms; 32 MB a mais na GPU. O FXC (compilador do DX12) recusa indexar vetores por variável dentro do laço; trocar pelo DXC não mudou os tempos, então a diferença para o Vulkan não vem do compilador. No Windows fica o DX12: o Vulkan abre a janela 75 a 220 ms mais tarde. O Janus tem de rodar bem em notebooks com gráfico integrado e em MacBooks ARM: a qualidade se adapta ao tempo por quadro medido, e os tempos desta placa não bastam.
 
 **Fase 64b, velocidade e aparência:** nunca mais de uma submissão na GPU; girando, a resolução cai até 1/4 por lado se o quadro passar de 12 ms; parado, a imagem é refinada em faixas, e os bloquinhos (agora 4 × 4 × 4) são feitos em fatias. DX12: Valores 16,6 → 9,8 ms parado e 4,2 → 3,0 girando; Falhas 20,8 → 14,5 e 4,9 → 3,9; no Vulkan, igual ou até 20% mais lento em Valores. Com uma placa 40 vezes mais lenta, simulada (`JANUS_CUBE_SLOWDOWN`), a imagem parada fica pronta em 2 a 5 s, sem travar a janela. Falta medir em gráfico integrado e em Mac.
+
+**Fase 65, seleção:** a data (ou banda) do mapa aparece contornada no bloco, com uma etiqueta que se arrasta; clicar num voxel vai para a data dele, e "Cut at the date" corta o bloco ali. O filtro de valores é o destaque do mapa, com um histograma de todas as datas. Com muitas datas, esconder o que fica fora deixa um bloco maciço que não informa nada: acima de 60 posições o padrão é manter o bloco e pôr o resto no cinza do mapa ("Hide the others" troca), e as laterais mostram a proporção de valores dentro da faixa. DX12 / Vulkan: resto em cinza 10,5 / 6,2 ms parado (igual a Valores); cortado no meio 5,9 / 4,0; só os 5% mais altos, com o resto escondido, 27 / 17 ms, o caso mais caro. Os shaders compilam numa thread própria: abrir a aba não trava mais.
 
 **Riscos:** o bloco pode ficar bonito e pouco útil (por isso a parada na 64); vistas demais confundem (cada uma só entra se responder à pergunta nos dados reais); cubo muito filtrado exige mais da GPU; o número de datas segue o limite de camadas da placa.
 

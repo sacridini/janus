@@ -1560,8 +1560,12 @@ impl State {
                 let label = |v: f32| range_label(mode, v, &info);
                 let r = &mut d.ranges[d.mode as usize];
                 let mut hl = d.highlight.filter(|h| h.0 == mode).map(|h| (h.1, h.2));
+                let was = hl;
                 dirty |= crate::histogram::histogram_ui(ui, &d.hist, r, cmap, discrete, &label, &mut hl);
-                d.highlight = hl.map(|(a, b)| (mode, a, b));
+                // (left alone otherwise: the values' highlight is also the 3D cube's filter, set in another mode)
+                if hl != was {
+                    d.highlight = hl.map(|(a, b)| (mode, a, b));
+                }
                 if let Some((a, b)) = hl {
                     // its share of the pixels, from the histogram's bars inside it
                     let share: f64 = d
@@ -1571,7 +1575,9 @@ impl State {
                         .zip(&d.hist.ys)
                         .filter(|(x, _)| **x >= f64::from(a) && **x <= f64::from(b))
                         .map(|(_, y)| y)
-                        .sum();
+                        .sum::<f64>()
+                        // (no bar inside it: the empty sum is -0.0)
+                        + 0.0;
                     let what = if discrete {
                         let (t0, t1) = ((a + 0.5).round(), (b - 0.5).round());
                         if t0 >= t1 { label(t0) } else { format!("{} .. {}", label(t0), label(t1)) }

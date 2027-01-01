@@ -1,5 +1,5 @@
 //! The 3D cube without a window: the shader's picture against the CPU's walk from several angles, with and without
-//! bricks, and its colours against the map's.
+//! bricks, cut at a date and filtered by value (the others hidden or dimmed), and its colours against the map's.
 
 use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Renderer, Shape, Show, Voxels};
 use janus_gpu::{CLASS_LUT_SIZE, Gpu, GpuCube, LayerParams, Mode, colormaps};
@@ -40,6 +40,17 @@ fn value(t: usize, x: usize, y: usize) -> f32 {
 fn class(t: usize, x: usize, y: usize) -> f32 {
     let v = value(t, x, y);
     if v.is_nan() { v } else { ((x / 6 + y / 5 + t / 4) % 4) as f32 }
+}
+
+/// A slope over space and time, with the same nodata: bricks whose values a filter leaves out.
+fn slope(t: usize, x: usize, y: usize) -> f32 {
+    if value(t, x, y).is_nan() { f32::NAN } else { (x + y + t) as f32 / (W + H + 12) as f32 }
+}
+
+/// The least and largest value of the layers.
+fn span_of(layers: &[Vec<f32>]) -> [f32; 2] {
+    let all = layers.iter().flatten().copied().filter(|v| !v.is_nan());
+    all.fold([f32::MAX, f32::MIN], |[lo, hi], v| [lo.min(v), hi.max(v)])
 }
 
 fn cube(gpu: &Gpu, [w, h, t]: [usize; 3], of: fn(usize, usize, usize) -> f32) -> (GpuCube, Vec<Vec<f32>>) {
@@ -85,52 +96,83 @@ fn the_shader_draws_what_the_cpu_walks() {
     }
     let classes = gpu.create_class_lut(&table);
 
-    // (voxels, categorical, spectrum, image): 12 dates have lines between their slices; the last two, many dates
-    // and then many columns in few pixels (their means on the sides)
-    for ([w, h, t], categorical, spectrum, image) in [
-        ([W, H, 12], false, false, [240, 180]),
-        ([W, H, 12], true, false, [240, 180]),
-        ([W, H, 12], false, true, [240, 180]),
-        ([W, H, 160], false, false, [80, 60]),
-        ([8 * W, 8 * H, 40], false, false, [80, 60]),
-    ] {
-        let (c, layers) = cube(&gpu, [w, h, t], if categorical { class } else { value });
+    // (voxels, values, categorical, spectrum, image): 12 dates have lines between their slices; then many dates
+    // and many columns in few pixels (their means on the sides), and values that run with space and time
+    type Case = ([usize; 3], fn(usize, usize, usize) -> f32, bool, bool, [u32; 2]);
+    let cases: [Case; 6] = [
+        ([W, H, 12], value, false, false, [240, 180]),
+        ([W, H, 12], class, true, false, [240, 180]),
+        ([W, H, 12], value, false, true, [240, 180]),
+        ([W, H, 160], value, false, false, [80, 60]),
+        ([8 * W, 8 * H, 40], value, false, false, [80, 60]),
+        ([W, H, 12], slope, false, false, [160, 120]),
+    ];
+    for (k, ([w, h, t], of, categorical, spectrum, image)) in cases.into_iter().enumerate() {
+        let (c, layers) = cube(&gpu, [w, h, t], of);
         let runs = [(0, t / 3), (t / 3, t)];
         let slots = if spectrum { slots(&runs, true) } else { slots(&[(0, t)], false) };
         let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
         let voxels = Voxels { w, h, slots: &slots, layers: &refs };
         let shape = Shape::new([w as u32, h as u32, slots.len() as u32], [240.0, 180.0], 0.7);
         let range = if categorical { [0.0, 3.0] } else { [0.0, 1.0] };
+        let span = span_of(&layers);
         let rgb = spectrum.then_some(([t - 1, t / 2, 0], [0.0, 0.8]));
-        for show in [Show::Values, Show::Gaps] {
-            let paint = Paint { show, range, lut: &lut, classes: categorical.then_some(table.as_slice()), rgb, bg: BG };
-            for (az, el) in ANGLES {
-                for rays in [1, 2] {
-                    let projection = Projection::new(&Camera::looking_from(az, el), &shape, image.map(|v| v as f32));
-                    let mut picture = Picture {
-                        projection,
-                        slots: &slots,
-                        show,
-                        range,
-                        cmap: colormaps::VIRIDIS,
-                        classes: categorical.then_some(&classes),
-                        rgb,
-                        bg: BG,
-                        rays,
-                        bricks: false,
-                    };
-                    renderer.draw(&mut gpu, 0, image, &c, &picture);
-                    let (_, _, plain) = gpu.read_target(0).unwrap();
-                    picture.bricks = true;
-                    renderer.draw(&mut gpu, 0, image, &c, &picture);
-                    let (_, _, skipped) = gpu.read_target(0).unwrap();
-                    let what = format!(
-                        "{w} x {h} x {t}, classes {categorical}, spectrum {spectrum}, {show:?}, {az}/{el}, {rays}"
-                    );
-                    assert!(plain == skipped, "bricks changed the picture: {what}, {}", differing(&plain, &skipped));
-                    let cpu = cube3d::render(&voxels, &paint, &projection, rays);
-                    let share = differing(&plain, &cpu);
-                    assert!(share < 0.01, "GPU and CPU differ in {:.2} % of the pixels: {what}", share * 100.0);
+        // as it is; cut at a date; only some values, the others hidden or dimmed; both
+        let cut = Some(slots.len() as u32 * 2 / 3);
+        let filter = Some([0.55, 0.8]);
+        for (cut, filter, dim) in [
+            (None, None, false),
+            (cut, None, false),
+            (None, filter, false),
+            (cut, filter, false),
+            (None, filter, true),
+            (cut, filter, true),
+        ] {
+            // (the dense cases: filtered and cut together is enough of them)
+            if (k == 3 || k == 4) && (cut.is_some() != filter.is_some()) {
+                continue;
+            }
+            for show in [Show::Values, Show::Gaps] {
+                let classes_table = categorical.then_some(table.as_slice());
+                let paint = Paint { show, range, lut: &lut, classes: classes_table, rgb, bg: BG, cut, filter, dim };
+                for (az, el) in ANGLES {
+                    for rays in [1, 2] {
+                        let camera = Camera::looking_from(az, el);
+                        let projection = Projection::new(&camera, &shape, image.map(|v| v as f32));
+                        let mut picture = Picture {
+                            projection,
+                            slots: &slots,
+                            show,
+                            range,
+                            cmap: colormaps::VIRIDIS,
+                            classes: categorical.then_some(&classes),
+                            rgb,
+                            bg: BG,
+                            cut,
+                            filter,
+                            dim,
+                            span,
+                            rays,
+                            bricks: false,
+                        };
+                        renderer.draw(&mut gpu, 0, image, &c, &picture);
+                        let (_, _, plain) = gpu.read_target(0).unwrap();
+                        picture.bricks = true;
+                        renderer.draw(&mut gpu, 0, image, &c, &picture);
+                        let (_, _, skipped) = gpu.read_target(0).unwrap();
+                        let what = format!(
+                            "{w} x {h} x {t}, classes {categorical}, spectrum {spectrum}, cut {cut:?}, filter \
+                             {filter:?}, dim {dim}, {show:?}, {az}/{el}, {rays}"
+                        );
+                        assert!(
+                            plain == skipped,
+                            "bricks changed the picture: {what}, {}",
+                            differing(&plain, &skipped)
+                        );
+                        let cpu = cube3d::render(&voxels, &paint, &projection, rays);
+                        let share = differing(&plain, &cpu);
+                        assert!(share < 0.01, "GPU and CPU differ in {:.2} % of the pixels: {what}", share * 100.0);
+                    }
                 }
             }
         }
@@ -151,8 +193,12 @@ fn the_top_has_the_map_colours() {
     let slots = slots(&[(0, t)], false);
     for cmap in [colormaps::VIRIDIS, colormaps::BRBG] {
         let range = [0.1, 0.9];
+        // the newest date, and cut at an older one: its image is the top
+        let shown = if cmap == colormaps::VIRIDIS { t - 1 } else { 2 };
+        let cut = (shown != t - 1).then_some(shown as u32 + 1);
+        let top = cut.unwrap_or(t as u32);
         let mut f = gpu.begin_map(1, [W as u32, H as u32], [0.0; 4]);
-        let p = LayerParams::new(Mode::Value, [t as i32 - 1, 0, 0], range);
+        let p = LayerParams::new(Mode::Value, [shown as i32, 0, 0], range);
         gpu.draw_cube(&mut f, &c, [0.0, 0.0, W as f32, H as f32], &p, cmap, 1.0);
         gpu.end_map(f);
         let (_, _, map) = gpu.read_target(1).unwrap();
@@ -168,6 +214,10 @@ fn the_top_has_the_map_colours() {
             classes: None,
             rgb: None,
             bg: BG,
+            cut,
+            filter: None,
+            dim: false,
+            span: [0.0, 1.0],
             rays: 1,
             bricks: true,
         };
@@ -179,7 +229,7 @@ fn the_top_has_the_map_colours() {
                 if want[3] == 0 {
                     continue; // nodata at the top: older dates seen through
                 }
-                let at = projection.project([x as f32 + 0.5, y as f32 + 0.5, t as f32]);
+                let at = projection.project([x as f32 + 0.5, y as f32 + 0.5, top as f32]);
                 let got = &cube_px[(at[1] as usize * image[0] as usize + at[0] as usize) * 4..][..3];
                 assert!((0..3).all(|k| got[k].abs_diff(want[k]) <= 2), "({x}, {y}): {got:?} vs {want:?}");
             }
@@ -197,11 +247,17 @@ fn bands_and_slabs_give_the_same_picture() {
     let mut gpu = Gpu::new(&device, &queue);
     gpu.set_backend(backend);
     let t = 40;
-    let (c, _) = cube(&gpu, [W, H, t], value);
+    let (c, layers) = cube(&gpu, [W, H, t], value);
     let slots = slots(&[(0, t)], false);
     let shape = Shape::new([W as u32, H as u32, t as u32], [240.0, 180.0], 0.7);
     let image = [240u32, 180];
-    for show in [Show::Values, Show::Gaps] {
+    let span = span_of(&layers);
+    for (show, cut, filter, dim) in [
+        (Show::Values, None, None, false),
+        (Show::Gaps, None, None, false),
+        (Show::Values, Some(25), Some([0.55, 0.8]), false),
+        (Show::Values, Some(25), Some([0.55, 0.8]), true),
+    ] {
         let picture = Picture {
             projection: Projection::new(&Camera::isometric(), &shape, image.map(|v| v as f32)),
             slots: &slots,
@@ -211,6 +267,10 @@ fn bands_and_slabs_give_the_same_picture() {
             classes: None,
             rgb: None,
             bg: BG,
+            cut,
+            filter,
+            dim,
+            span,
             rays: 2,
             bricks: true,
         };
@@ -219,12 +279,12 @@ fn bands_and_slabs_give_the_same_picture() {
         let (_, _, want) = gpu.read_target(0).unwrap();
         let mut pieces = Renderer::new(&gpu);
         let mut slabs = 0;
-        while pieces.make_bricks(&gpu, &c, &slots, 1) > 0 {
+        while pieces.make_bricks(&gpu, &c, &slots, span, 1) > 0 {
             slabs += 1;
         }
         // (none on OpenGL)
         assert!(slabs == 0 || slabs == t.div_ceil(cube3d::BRICK[2] as usize), "{slabs}");
-        assert!(pieces.bricks_ready(&gpu, &c, &slots));
+        assert!(pieces.bricks_ready(&gpu, &c, &slots, span));
         for first in (0..image[1]).step_by(37) {
             assert!(pieces.draw_rows(&mut gpu, 1, image, &c, &picture, Some(first..first + 37)));
         }

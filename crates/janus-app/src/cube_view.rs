@@ -5,6 +5,10 @@
 //! at some date. Equal steps between dates, the newest on top; a spectrum's shortest wavelength on top, its RGB
 //! composite on that face, empty where it breaks.
 //!
+//! The block is linked to the rest of Janus: the date (band) the map shows is marked on it (cube_date.rs), dragged
+//! there or picked with a click on a voxel; the block can be cut at it, its top then that image. The map's value
+//! highlight is the block's filter (cube_values.rs): what is outside it is see-through here and dimmed on the map.
+//!
 //! So that a slow GPU does not stutter, no submission is longer than a few ms (janus_gpu::cube_quality): the
 //! submissions are timed without waiting for them, one at a time; while the camera moves the picture is drawn
 //! smaller as needed; once still it is refined in bands at full size; the bricks are made in slabs. Nothing is drawn
@@ -13,6 +17,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -24,6 +29,8 @@ use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
 use crate::analysis::{colour_scale, colour_scale_width, percent};
 use crate::app::State;
+use crate::cube_date::{self, Mark};
+use crate::cube_values::{Asked, Values, ValuesJob};
 use crate::display::{range_label, stretch_range};
 use crate::map::body_font;
 use crate::theme;
@@ -38,14 +45,33 @@ const LINE: Color32 = Color32::from_gray(215);
 const LONG: Color32 = Color32::from_rgb(255, 153, 51);
 /// With this many dates or fewer each one is labelled, where the labels fit.
 const FEW_DATES: usize = 12;
+/// With this many slots or fewer the values outside the filter start hidden; above, dimmed (the block whole): with
+/// many dates every pixel has some value inside, and hiding the others leaves a solid block that tells nothing.
+const FEW_SLOTS: usize = 60;
 
 pub struct CubeView {
     pub show: Show,
     /// the block's height, as a share of the shorter side of its ground
     pub height: f32,
     pub camera: Camera,
-    /// the pipelines, made when the tab is first opened
+    /// the slices above the date shown hidden
+    pub cut: bool,
+    /// the values outside the filter see-through (else dimmed), once the user chose; None: by the number of slots
+    pub hide: Option<bool>,
+    /// the pipelines, made in a thread of their own when the tab is first opened, and that thread's answer
     renderer: Option<Renderer>,
+    renderer_rx: Option<Receiver<Renderer>>,
+    /// every date's values, for the filter's histogram
+    values: ValuesJob,
+    /// the values' least and largest over every date (by the statistics they were taken from)
+    span: Option<(u64, [f32; 2])>,
+    /// the date's mark being dragged
+    date_drag: Option<DateDrag>,
+    /// the date before the last click on the block, and when: a double click gives it back
+    clicked: Option<(f64, usize)>,
+    /// where the block and the filter's histogram were drawn last (the self-test's pointer)
+    pub seen_canvas: Rect,
+    pub seen_values: Rect,
     /// what the GPU takes and what is drawn at once
     quality: Quality,
     /// the picture shown
@@ -70,6 +96,13 @@ pub struct CubeView {
     rgb_range: Option<(u64, [f32; 2])>,
     /// the share of missing values and of pixels without any (by the statistics they were taken from)
     gaps: Option<(u64, f64, f64)>,
+}
+
+/// The date's mark dragged: the slot (its middle) and the pointer's height when it was taken.
+#[derive(Clone, Copy)]
+struct DateDrag {
+    z: f32,
+    y: f32,
 }
 
 /// A picture in one of CUBE_SLOTS.
@@ -119,7 +152,16 @@ impl Default for CubeView {
             show: Show::Values,
             height: 0.7,
             camera: Camera::isometric(),
+            cut: false,
+            hide: None,
             renderer: None,
+            renderer_rx: None,
+            values: ValuesJob::default(),
+            span: None,
+            date_drag: None,
+            clicked: None,
+            seen_canvas: Rect::NOTHING,
+            seen_values: Rect::NOTHING,
             quality: Quality::default(),
             front: None,
             job: None,
@@ -138,14 +180,27 @@ impl Default for CubeView {
 }
 
 impl CubeView {
-    /// --analysis cube:...: values or gaps, az=DEG, el=DEG, zoom=Z, height=H, iso, top, south, east.
-    pub fn apply(&mut self, spec: &str) {
+    /// --analysis cube:...: values or gaps, az=DEG, el=DEG, zoom=Z, height=H, iso, top, south, east, cut, t=N
+    /// (the date, from 1), range=LO:HI (the values shown), hide, dim (the others), window (the panel in a window of
+    /// its own). Returns the date and the range asked for, the program's
+    /// to set.
+    pub fn apply(&mut self, spec: &str) -> (Option<usize>, Option<[f32; 2]>) {
+        let (mut date, mut range) = (None, None);
         for part in spec.split(',').map(str::trim) {
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             let number = value.parse::<f32>().ok().filter(|v| v.is_finite());
             match (key, number) {
                 ("values", _) => self.show = Show::Values,
                 ("gaps", _) => self.show = Show::Gaps,
+                ("cut", _) => self.cut = true,
+                ("hide", _) => self.hide = Some(true),
+                ("dim", _) => self.hide = Some(false),
+                ("window", _) => self.own_window = true,
+                ("t", Some(v)) => date = Some((v.max(1.0) as usize) - 1),
+                ("range", _) => {
+                    range =
+                        value.split_once(':').and_then(|(a, b)| Some([a.parse::<f32>().ok()?, b.parse::<f32>().ok()?]));
+                }
                 ("iso", _) => self.camera = Camera::isometric(),
                 ("top", _) => self.camera = Camera::top(),
                 ("south", _) => self.camera = Camera::south(),
@@ -157,6 +212,7 @@ impl CubeView {
                 _ => {}
             }
         }
+        (date, range)
     }
 }
 
@@ -177,6 +233,16 @@ struct Scene {
     rgb: Option<([usize; 3], [f32; 2])>,
     /// every date on the GPU
     complete: bool,
+    /// the date the map shows, and its slot
+    date: usize,
+    mark: Option<usize>,
+    /// the slots of the block cut there
+    cut: Option<u32>,
+    /// the values asked for (the map's highlight), and whether the others are dimmed (else see-through)
+    filter: Option<[f32; 2]>,
+    dim: bool,
+    /// the values' least and largest over every date (0 to 1 before the statistics)
+    span: [f32; 2],
 }
 
 fn geographic(wkt: &str) -> bool {
@@ -289,6 +355,22 @@ fn ticks(info: &CubeInfo, axis: &[Option<usize>], least: f64) -> Vec<(f64, Strin
     })
 }
 
+/// The date of the slot at height `z` (slots from the bottom), or of the nearest slot that has one.
+fn nearest_date(slots: &[i32], z: f32) -> Option<usize> {
+    let far = |k: usize| (k as f32 + 0.5 - z).abs();
+    let slot = (0..slots.len()).filter(|&k| slots[k] >= 0).min_by(|&a, &b| far(a).total_cmp(&far(b)))?;
+    usize::try_from(slots[slot]).ok()
+}
+
+/// A way of drawing that `--measure-cube` times.
+struct Case {
+    name: &'static str,
+    show: Show,
+    cut: Option<u32>,
+    filter: Option<[f32; 2]>,
+    dim: bool,
+}
+
 /// The box's 12 edges (corners: bit 0 east, bit 1 south, bit 2 top) and the two faces of each (0 west, 1 east, 2
 /// north, 3 south, 4 bottom, 5 top).
 const EDGES: [(usize, usize, [usize; 2]); 12] = [
@@ -371,13 +453,31 @@ impl State {
             view.ground = Some((info.id, size, north));
         }
         let (_, ground, north) = view.ground?;
+        let date = self.display.t.min(t - 1);
+        let mark = axis.iter().position(|&d| d == Some(date));
+        let cut = mark.filter(|_| view.cut).map(|m| m as u32 + 1);
+        let classes_on = self.classes.on();
+        let filter = match self.display.highlight {
+            Some((Mode::Value, lo, hi)) if view.show == Show::Values && !classes_on => Some([lo, hi]),
+            _ => None,
+        };
+        if let Some(stats) = &s.stats
+            && view.span.is_none_or(|c| c.0 != s.stats_gen)
+        {
+            let (lo, hi) = stats.s1.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                (if p[0].is_finite() { lo.min(p[0]) } else { lo }, if p[1].is_finite() { hi.max(p[1]) } else { hi })
+            });
+            view.span = Some((s.stats_gen, if lo <= hi { [lo, hi] } else { [0.0, 1.0] }));
+        }
+        let span = view.span.map_or([0.0, 1.0], |c| c.1);
         let mut key = std::collections::hash_map::DefaultHasher::new();
         (info.id, ov.layers_done(), self.display.stretch.key(), s.stats_gen).hash(&mut key);
         let key = key.finish();
         let classes = self.classes.lut.clone().filter(|_| self.classes.on());
         // the map's range when it is one for every date, else one taken from every date
         let r = self.display.ranges[Mode::Value as usize];
-        let range = if r.is_set() && !self.display.per_date_range {
+        // (cut at a date, the top is the map's image: in its colours even with a range a date)
+        let range = if r.is_set() && (!self.display.per_date_range || cut.is_some()) {
             [r.lo, r.hi]
         } else {
             if view.range.is_none_or(|c| c.0 != key) {
@@ -389,7 +489,13 @@ impl State {
         // a spectrum's top: the Display panel's composite (true colour unless chosen otherwise)
         let bands = self.display.rgb;
         let mut rgb = None;
-        if info.spectral && classes.is_none() && bands.iter().all(|&b| b < t && s.uploaded[b]) {
+        // (cut or filtered, the top is a band's values like the rest)
+        if info.spectral
+            && classes.is_none()
+            && cut.is_none()
+            && filter.is_none()
+            && bands.iter().all(|&b| b < t && s.uploaded[b])
+        {
             let set = self.display.ranges[Mode::Rgb as usize];
             let stretch = if set.is_set() {
                 [set.lo, set.hi]
@@ -415,6 +521,7 @@ impl State {
             rgb = Some((bands, stretch));
         }
         let complete = s.uploaded.iter().all(|&u| u);
+        let axis_len = axis.len();
         Some(Scene {
             voxels: [ov.w as u32, ov.h as u32, slots.len() as u32],
             info,
@@ -427,53 +534,121 @@ impl State {
             classes,
             rgb,
             complete,
+            date,
+            mark,
+            cut,
+            filter,
+            dim: !view.hide.unwrap_or(axis_len <= FEW_SLOTS),
+            span,
         })
+    }
+
+    /// Every date's values, once the dates and the statistics are there.
+    fn cube_values(&mut self, ctx: &egui::Context, scene: &Scene) -> Option<Arc<Values>> {
+        let s = self.session.as_ref()?;
+        s.stats.as_ref().filter(|_| scene.complete)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (scene.info.id, s.stats_gen, s.s.overview.layers_done(), &scene.slots).hash(&mut h);
+        let dates = || scene.slots.iter().filter_map(|&t| usize::try_from(t).ok()).collect();
+        self.cube_view.values.get(ctx, h.finish(), &s.s.overview, dates, scene.span)
     }
 
     /// Analysis > Cube.
     pub(crate) fn cube_tab(&mut self, ui: &mut Ui) {
         let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return };
         let scene = self.cube_scene();
-        // a wide, low panel (the default one): the controls beside the block, which keeps the whole height
+        // a low panel with the width for both (the default one, also with a large font): the controls beside the
+        // block, which keeps the whole height
         let scale = crate::fit::scale_of(ui.ctx());
         let room = ui.available_size();
-        if room.x >= 600.0 * scale && room.y < 330.0 * scale {
+        if room.x >= 240.0 * scale + 300.0 && room.y < 330.0 * scale {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    let w = 200.0 * scale;
+                    // (with a large font, no more than leaves the block its room: the numbers wrap)
+                    let w = (240.0 * scale).min((room.x * 0.4).max(240.0));
                     ui.set_width(w);
                     ui.set_max_width(w);
-                    self.cube_controls(ui, true);
-                    if let Some(scene) = &scene {
-                        self.cube_note(ui, scene);
-                    }
+                    // (a low panel or a large font: scrolled rather than cut)
+                    egui::ScrollArea::vertical().id_salt("cube controls").show(ui, |ui| {
+                        self.cube_controls(ui, true, scene.as_ref());
+                        if let Some(scene) = &scene {
+                            self.cube_filter(ui, scene, ui.available_width());
+                            self.cube_note(ui, scene);
+                        }
+                        self.cube_camera_controls(ui, true);
+                    });
                 });
                 self.cube_picture(ui, &info, scene.as_ref());
             });
         } else {
-            self.cube_controls(ui, false);
+            self.cube_controls(ui, false, scene.as_ref());
             if let Some(scene) = &scene {
+                let w = ui.available_width().min(380.0 * scale);
+                self.cube_filter(ui, scene, w);
                 self.cube_note(ui, scene);
             }
             self.cube_picture(ui, &info, scene.as_ref());
         }
     }
 
-    /// `column`: beside the block, where a separator between the wrapped controls would only be a stray line.
-    fn cube_controls(&mut self, ui: &mut Ui, column: bool) {
+    /// The filter of values (Values of continuous data).
+    fn cube_filter(&mut self, ui: &mut Ui, scene: &Scene, width: f32) {
+        if self.cube_view.show != Show::Values || scene.classes.is_some() {
+            return;
+        }
+        let Some(values) = self.cube_values(ui.ctx(), scene) else {
+            ui.weak("Counting the values...");
+            return;
+        };
+        let asked = self.cube_values_ui(ui, &values, scene.filter, !scene.dim, scene.range, width);
+        if let Asked::Hide(hide) = asked {
+            self.cube_view.hide = Some(hide);
+            ui.ctx().request_repaint();
+        }
+        if let Asked::Range(range) = asked {
+            match range {
+                Some([lo, hi]) => self.display.highlight = Some((Mode::Value, lo, hi)),
+                None if self.display.highlight.is_some_and(|h| h.0 == Mode::Value) => self.display.highlight = None,
+                None => {}
+            }
+            self.map.dirty = true;
+            self.cube_view.moved = Some(Instant::now());
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// What is shown. `column`: beside the block, where the camera's controls come after the filter.
+    fn cube_controls(&mut self, ui: &mut Ui, column: bool, scene: Option<&Scene>) {
+        let spectral = scene.is_some_and(|s| s.info.spectral);
         let view = &mut self.cube_view;
         crate::figure::controls_wrapped(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.radio_value(&mut view.show, Show::Values, "Values")
-                .on_hover_text("Every valid value, in the map's colours and range; nodata is see-through");
+            ui.radio_value(&mut view.show, Show::Values, "Values").on_hover_text(
+                "Every valid value, in the map's colours and range; nodata is see-through.\n\
+                 Classes: those hidden in the legend are see-through too.",
+            );
             ui.radio_value(&mut view.show, Show::Gaps, "Gaps").on_hover_text(
                 "Only the missing values (cloud, nodata) of the pixels that have a value at some date:\n\
                  where and when data are missing. Bright: missing on that face of the block;\n\
                  dim: a value there, a gap further inside.",
             );
-            if !column {
-                ui.separator();
-            }
+            let what = if spectral { "band" } else { "date" };
+            ui.checkbox(&mut view.cut, format!("Cut at the {what}")).on_hover_text(format!(
+                "The {what}s above the one the map shows hidden: the top of the block is its image.\n\
+                 Dim on top: an older {what}, seen through its gaps.",
+                what = what
+            ));
+        });
+        if !column {
+            self.cube_camera_controls(ui, false);
+        }
+    }
+
+    /// The block's height and the camera.
+    fn cube_camera_controls(&mut self, ui: &mut Ui, column: bool) {
+        let view = &mut self.cube_view;
+        crate::figure::controls_wrapped(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             crate::fit::wrap_before(ui, crate::fit::slider_width(ui, "2.00", "Height"));
             ui.add(egui::Slider::new(&mut view.height, 0.2..=2.0).fixed_decimals(2).text("Height"))
                 .on_hover_text("The block's height, as a share of the shorter side of the image on the ground");
@@ -503,6 +678,7 @@ impl State {
             ui.weak("(?)").on_hover_text(
                 "Left drag: turn. Middle drag or Shift + drag: move. Wheel: zoom at the pointer.\n\
                  Double click: back to the isometric view. Hover: the pixel, date and value.\n\
+                 Click: go to that voxel's date. Drag the date's grip or outline: change the date.\n\
                  Equal steps between dates, the newest on top (a spectrum: the shortest wavelength\n\
                  on top); an orange mark on the edge where an interval is much longer than usual.",
             );
@@ -533,6 +709,9 @@ impl State {
         let scale_w =
             if scale { colour_scale_width(ui, &label(hi), &label(lo)) + ui.spacing().item_spacing.x } else { 0.0 };
         let avail = ui.available_size();
+        // in a narrow room the block goes without the scale: the filter's histogram is in the same colours
+        let narrow = avail.x - scale_w < 300.0 * crate::fit::scale_of(ui.ctx());
+        let (scale, scale_w) = if narrow { (false, 0.0) } else { (scale, scale_w) };
         let size = vec2((avail.x - scale_w).max(64.0), avail.y.max(100.0));
         ui.horizontal_top(|ui| {
             self.cube_canvas(ui, size, scene);
@@ -584,6 +763,7 @@ impl State {
     /// the voxel under the pointer.
     fn cube_canvas(&mut self, ui: &mut Ui, size: egui::Vec2, scene: &Scene) {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        self.cube_view.seen_canvas = rect;
         let ppp = ui.ctx().pixels_per_point();
         let most = self.render_state.device.limits().max_texture_dimension_2d.min(4096) as f32;
         let pixels = [
@@ -593,10 +773,23 @@ impl State {
         let image = pixels.map(|v| v as f32);
         let k = vec2(image[0] / rect.width().max(1.0), image[1] / rect.height().max(1.0));
         let shape = cube3d::Shape::new(scene.voxels, scene.ground, self.cube_view.height);
-        self.cube_input(ui, &resp, rect, &shape, image, k);
+        self.cube_prepare(ui.ctx());
+        if self.cube_view.renderer.is_none() {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Preparing the cube...",
+                body_font(ui.painter()),
+                ui.visuals().weak_text_color(),
+            );
+            return;
+        }
+        self.cube_input(ui, &resp, rect, &shape, image, k, scene);
         let projection = Projection::new(&self.cube_view.camera, &shape, image);
 
-        let moving = resp.dragged() || self.cube_view.moved.is_some_and(|m| m.elapsed() < MOVING);
+        // (the date dragged changes the block only when it is cut there)
+        let dragged = resp.dragged() && (self.cube_view.date_drag.is_none() || scene.cut.is_some());
+        let moving = dragged || self.cube_view.moved.is_some_and(|m| m.elapsed() < MOVING);
         if moving {
             ui.ctx().request_repaint_after(MOVING);
         }
@@ -611,6 +804,8 @@ impl State {
             bg.map(f32::to_bits).hash(&mut h);
             scene.classes.as_ref().map(|c| Arc::as_ptr(c) as usize).hash(&mut h);
             scene.rgb.map(|(b, r)| (b, r.map(f32::to_bits))).hash(&mut h);
+            let filter = scene.filter.map(|r| (r.map(f32::to_bits), scene.dim));
+            (scene.cut, filter, scene.span.map(f32::to_bits)).hash(&mut h);
             if let Some(s) = &self.session {
                 (s.stats_gen, s.stats.is_some(), s.cube.as_ref().is_some_and(|c| c.is_half())).hash(&mut h);
             }
@@ -633,15 +828,40 @@ impl State {
             pos2(rect.min.x + p[0] / k.x, rect.min.y + p[1] / k.y)
         };
         // (not over another series' picture)
-        if projection.shape.voxels == scene.voxels {
-            draw_marks(&painter, scene, &projection, show, &at);
+        if projection.shape.voxels != scene.voxels {
+            return;
+        }
+        let mark = self.date_mark(&painter, scene, &projection, rect);
+        draw_marks(&painter, scene, &projection, show, &at, mark.as_ref().map(Mark::label));
+        let dragging = self.cube_view.date_drag.is_some();
+        let on_mark = resp.hover_pos().filter(|p| mark.as_ref().is_some_and(|m| m.takes(*p))).is_some();
+        if let Some(m) = &mark {
+            m.draw(&painter, dragging || (on_mark && !resp.dragged()));
+        }
+        if dragging || (on_mark && !resp.dragged()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        } else if resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         if let Some(p) = resp.hover_pos()
             && !resp.dragged()
-            && projection.shape.voxels == scene.voxels
         {
+            if on_mark {
+                let what = if scene.info.spectral { "band" } else { "date" };
+                resp.on_hover_text_at_pointer(format!("Drag up or down: the {what} the whole program shows"));
+                return;
+            }
             let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
-            if let Some(lines) = self.cube_hover(scene, &projection, pixel) {
+            if let Some(hit) = self.cube_pick(scene, &projection, pixel) {
+                let lines = self.cube_describe(scene, &hit);
+                // the pixel's curve in the Time series chart, as the map's pointer shows it
+                let (col, row) = self.cube_pixel(scene, &hit);
+                self.series.pointer_on_map = true;
+                if !self.opts.scripted() {
+                    self.set_hover(Some((col, row)));
+                }
                 resp.on_hover_ui_at_pointer(|ui| {
                     for l in &lines {
                         ui.label(l);
@@ -649,6 +869,34 @@ impl State {
                 });
             }
         }
+    }
+
+    /// The mark of the date shown, over the picture of `projection` in `rect`.
+    fn date_mark(&self, painter: &egui::Painter, scene: &Scene, projection: &Projection, rect: Rect) -> Option<Mark> {
+        let slot = scene.mark?;
+        Some(cube_date::mark(painter, &scene.info, scene.date, slot, scene.cut.is_some(), projection, rect))
+    }
+
+    /// The pipelines, made in a thread of their own: compiling them takes most of a second on some backends.
+    fn cube_prepare(&mut self, ctx: &egui::Context) {
+        let view = &mut self.cube_view;
+        if let Some(r) = view.renderer_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            view.renderer = Some(r);
+            view.renderer_rx = None;
+        }
+        if view.renderer.is_some() || view.renderer_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (device, ctx, viewport) = (self.render_state.device.clone(), ctx.clone(), ctx.viewport_id());
+        janus_gdal::thread::Builder::new()
+            .name("cube pipelines".into())
+            .spawn(move || {
+                let _ = tx.send(Renderer::for_device(&device));
+                ctx.request_repaint_of(viewport);
+            })
+            .expect("thread");
+        view.renderer_rx = Some(rx);
     }
 
     /// What the GPU has finished since the last frame, taken into the estimates.
@@ -705,18 +953,20 @@ impl State {
             return;
         };
         let view = &mut self.cube_view;
-        let renderer = view.renderer.get_or_insert_with(|| Renderer::new(gpu));
+        let Some(renderer) = view.renderer.as_mut() else { return };
         if stats != view.bricks_stats {
             renderer.drop_bricks();
             view.bricks_stats = stats;
         }
         let wanted = scene.complete && stats.is_some();
-        let ready = wanted && renderer.bricks_ready(gpu, cube, &scene.slots);
+        let ready = wanted && renderer.bricks_ready(gpu, cube, &scene.slots, scene.span);
         let gaps = show == Show::Gaps;
         let whole = f64::from(pixels[0]) * f64::from(pixels[1]);
-        let last = view.quality.predict(cube_quality::view(gaps, wanted), whole * 4.0);
+        // (dimmed, the walk is the plain one)
+        let filtered = scene.filter.is_some() && !scene.dim;
+        let last = view.quality.predict(cube_quality::view(gaps, filtered, wanted), whole * 4.0);
         let preview = !shown && (moving || last.is_none_or(|ms| ms > BUDGET_MS));
-        let kind = cube_quality::view(gaps, ready);
+        let kind = cube_quality::view(gaps, filtered, ready);
         if preview {
             // (drawn over whatever a still picture had done there)
             view.refine = None;
@@ -727,7 +977,7 @@ impl State {
             (size, 1, if scale < 1.0 { wgpu::FilterMode::Linear } else { wgpu::FilterMode::Nearest })
         } else if wanted && !ready {
             let (start, voxels) = (Started::new(gpu), view.quality.slab_voxels());
-            let voxels = renderer.make_bricks(gpu, cube, &scene.slots, voxels);
+            let voxels = renderer.make_bricks(gpu, cube, &scene.slots, scene.span, voxels);
             if voxels > 0 {
                 let timing = timing(gpu, start, view.slowdown, ctx);
                 view.job = Some(Job { timing, work: Work::Bricks(voxels) });
@@ -745,6 +995,10 @@ impl State {
             classes: scene.classes.as_ref(),
             rgb: scene.rgb,
             bg: theme::map_background(),
+            cut: scene.cut,
+            filter: scene.filter,
+            dim: scene.dim,
+            span: scene.span,
             rays,
             bricks: ready,
         };
@@ -801,7 +1055,19 @@ impl State {
         view.job = Some(Job { timing: timing(gpu, start, view.slowdown, ctx), work });
     }
 
-    /// Left drag turns, middle or Shift + left drag moves, the wheel zooms at the pointer, a double click resets.
+    /// A date of the block taken for the program's.
+    fn cube_go_to(&mut self, ctx: &egui::Context, date: usize) {
+        if date != self.display.t {
+            self.set_date(date);
+            self.map.dirty = true;
+            self.cube_view.moved = Some(Instant::now());
+            ctx.request_repaint();
+        }
+    }
+
+    /// Left drag turns (on the date's mark: changes the date), middle or Shift + left drag moves, the wheel zooms at
+    /// the pointer, a click goes to the voxel's date, a double click resets the view.
+    #[allow(clippy::too_many_arguments)]
     fn cube_input(
         &mut self,
         ui: &Ui,
@@ -810,12 +1076,58 @@ impl State {
         shape: &cube3d::Shape,
         image: [f32; 2],
         k: egui::Vec2,
+        scene: &Scene,
     ) {
+        let projection = Projection::new(&self.cube_view.camera, shape, image);
+        let shift = ui.input(|i| i.modifiers.shift);
+        let painter = ui.painter_at(rect);
+        let mark = self.date_mark(&painter, scene, &projection, rect);
+        if resp.drag_started_by(PointerButton::Primary)
+            && !shift
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            && let (Some(m), Some(slot)) = (&mark, scene.mark)
+            && m.per_slot > 0.0
+            && m.takes(p)
+        {
+            self.cube_view.date_drag = Some(DateDrag { z: slot as f32 + 0.5, y: p.y });
+        }
+        if let Some(drag) = self.cube_view.date_drag {
+            if let (Some(p), Some(m)) = (resp.interact_pointer_pos(), &mark)
+                && resp.dragged()
+                && m.per_slot > 0.0
+            {
+                let z = drag.z + (drag.y - p.y) / m.per_slot;
+                if let Some(date) = nearest_date(&scene.slots, z) {
+                    self.cube_go_to(ui.ctx(), date);
+                }
+            }
+            if !resp.dragged() {
+                self.cube_view.date_drag = None;
+            }
+        }
+        let now = ui.input(|i| i.time);
+        if resp.double_clicked() {
+            // (the first click of the two changed the date: given back)
+            if let Some((when, date)) = self.cube_view.clicked.take()
+                && now - when < 0.6
+            {
+                self.cube_go_to(ui.ctx(), date);
+            }
+        } else if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            self.cube_view.clicked = Some((now, self.display.t));
+            if !mark.as_ref().is_some_and(|m| m.takes(p)) {
+                let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
+                if let Some(hit) = self.cube_pick(scene, &projection, pixel) {
+                    self.cube_go_to(ui.ctx(), hit.date);
+                }
+            }
+        }
         let view = &mut self.cube_view;
         let before = view.camera;
         let d = resp.drag_delta();
-        if d != egui::Vec2::ZERO {
-            let shift = ui.input(|i| i.modifiers.shift);
+        if d != egui::Vec2::ZERO && view.date_drag.is_none() {
             if resp.dragged_by(PointerButton::Middle) || (shift && resp.dragged_by(PointerButton::Primary)) {
                 view.camera = Projection::new(&view.camera, shape, image).panned([d.x * k.x, d.y * k.y]);
             } else if resp.dragged_by(PointerButton::Primary) {
@@ -842,7 +1154,7 @@ impl State {
     }
 
     /// The voxel under image pixel `at`, by the CPU's walk over the overview with the shader's rules.
-    fn cube_hover(&self, scene: &Scene, projection: &Projection, at: [f32; 2]) -> Option<Vec<String>> {
+    fn cube_pick(&self, scene: &Scene, projection: &Projection, at: [f32; 2]) -> Option<cube3d::Hit> {
         let s = self.session.as_ref()?;
         let (info, ov) = (&scene.info, &s.s.overview);
         let layers: Vec<&[f32]> = (0..info.t()).map(|t| ov.layer(t).unwrap_or(&[])).collect();
@@ -863,11 +1175,27 @@ impl State {
             classes: table.as_deref(),
             rgb: scene.rgb,
             bg: [0.0; 4],
+            cut: scene.cut,
+            filter: scene.filter,
+            dim: scene.dim,
         };
-        let hit = cube3d::walk(&voxels, &paint, projection.origin(at), projection.d)?;
-        let col = ((hit.x as f64 + 0.5) * info.width as f64 / ov.w as f64) as usize;
-        let row = ((hit.y as f64 + 0.5) * info.height as f64 / ov.h as f64) as usize;
-        let approx = if ov.w < info.width || ov.h < info.height { "  (overview)" } else { "" };
+        cube3d::walk(&voxels, &paint, projection.origin(at), projection.d)
+    }
+
+    /// The image's column and row of a voxel (the middle of its overview pixel).
+    fn cube_pixel(&self, scene: &Scene, hit: &cube3d::Hit) -> (usize, usize) {
+        let [w, h, _] = scene.voxels;
+        let col = ((hit.x as f64 + 0.5) * scene.info.width as f64 / f64::from(w)) as usize;
+        let row = ((hit.y as f64 + 0.5) * scene.info.height as f64 / f64::from(h)) as usize;
+        (col, row)
+    }
+
+    /// The voxel's pixel, date and value, as the tooltip says them.
+    fn cube_describe(&self, scene: &Scene, hit: &cube3d::Hit) -> Vec<String> {
+        let info = &scene.info;
+        let (col, row) = self.cube_pixel(scene, hit);
+        let [w, h, _] = scene.voxels.map(|v| v as usize);
+        let approx = if w < info.width || h < info.height { "  (overview)" } else { "" };
         let mut lines = vec![format!("col {col}  row {row}{approx}")];
         if let (Some(rgb), Some((bands, _))) = (hit.rgb, scene.rgb) {
             for (v, b) in rgb.iter().zip(bands) {
@@ -886,7 +1214,61 @@ impl State {
                 format!("value {}", format_g(f64::from(hit.value), 6))
             });
         }
-        Some(lines)
+        lines
+    }
+
+    /// What `--measure-cube` times: the values, the top 5 % of them alone and with the
+    /// others dimmed, the block cut at its middle, the gaps.
+    fn measure_cube_cases(&self, scene: &Scene) -> Option<[Case; 5]> {
+        let overview = &self.session.as_ref()?.s.overview;
+        let dates: Vec<usize> = scene.slots.iter().filter_map(|&t| usize::try_from(t).ok()).collect();
+        let top = Values::of(overview, &dates, scene.span).quantile(0.95);
+        let case = |name, show, cut, filter| Case { name, show, cut, filter, dim: false };
+        Some([
+            case("Values", Show::Values, None, None),
+            case("Top 5 %", Show::Values, None, Some([top, scene.span[1]])),
+            Case { dim: true, ..case("Dimmed", Show::Values, None, Some([top, scene.span[1]])) },
+            case("Cut", Show::Values, Some(scene.voxels[2].div_ceil(2)), None),
+            case("Gaps", Show::Gaps, None, None),
+        ])
+    }
+
+    /// For the self-test: a point on a side face of the block as it was drawn last, over a voxel of another date
+    /// than `t`, and that date.
+    pub(crate) fn cube_test_face(&mut self, t: usize) -> Option<(Pos2, usize)> {
+        let (scene, projection, rect, k) = self.cube_test_view()?;
+        for (fx, fy) in [(0.42, 0.72), (0.58, 0.72), (0.42, 0.65), (0.58, 0.65), (0.45, 0.6), (0.55, 0.78)] {
+            let p = rect.min + vec2(rect.width() * fx, rect.height() * fy);
+            let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
+            if let Some(hit) = self.cube_pick(&scene, &projection, pixel)
+                && hit.date != t
+                && hit.axis != 2
+            {
+                return Some((p, hit.date));
+            }
+        }
+        None
+    }
+
+    /// For the self-test: the filter the block is drawn with.
+    pub(crate) fn cube_test_filter(&mut self) -> Option<[f32; 2]> {
+        self.cube_scene()?.filter
+    }
+
+    /// For the self-test: the date's label (where it is dragged from), the points a slot takes, and the slots.
+    pub(crate) fn cube_test_grip(&mut self, ctx: &egui::Context) -> Option<(Pos2, f32, usize)> {
+        let (scene, projection, rect, _) = self.cube_test_view()?;
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let mark = self.date_mark(&painter, &scene, &projection, rect)?;
+        Some((mark.label().center(), mark.per_slot, scene.slots.len()))
+    }
+
+    fn cube_test_view(&mut self) -> Option<(Scene, Projection, Rect, egui::Vec2)> {
+        let scene = self.cube_scene()?;
+        let front = self.cube_view.front?;
+        let rect = self.cube_view.seen_canvas;
+        let k = vec2(front.projection.image[0] / rect.width(), front.projection.image[1] / rect.height());
+        Some((scene, front.projection, rect, k))
     }
 
     /// `--measure-cube`: with the series loaded, the block drawn at 1920 x 1080 from 120 angles, each view, still
@@ -903,23 +1285,30 @@ impl State {
             return Some(1);
         }
         let scene = self.cube_scene()?;
+        // (the statistics: the values' range the bricks need)
+        self.session.as_ref()?.stats.as_ref()?;
+        let cases = self.measure_cube_cases(&scene)?;
         let gpu = self.gpu.as_mut()?;
         let cube = self.session.as_ref()?.cube.as_ref()?;
         let size = [1920u32, 1080];
         let image = size.map(|v| v as f32);
         let shape = cube3d::Shape::new(scene.voxels, scene.ground, self.cube_view.height);
         let mut renderer = Renderer::new(gpu);
-        let draw = |renderer: &mut Renderer, gpu: &mut janus_gpu::Gpu, camera: Camera, show, rays, bricks| {
+        let draw = |renderer: &mut Renderer, gpu: &mut janus_gpu::Gpu, camera: Camera, case: &Case, rays, bricks| {
             let start = Instant::now();
             let picture = Picture {
                 projection: Projection::new(&camera, &shape, image),
                 slots: &scene.slots,
-                show,
+                show: case.show,
                 range: scene.range,
                 cmap: scene.cmap,
                 classes: scene.classes.as_ref(),
-                rgb: scene.rgb,
+                rgb: scene.rgb.filter(|_| case.cut.is_none() && case.filter.is_none()),
                 bg: theme::map_background(),
+                cut: case.cut,
+                filter: case.filter,
+                dim: case.dim,
+                span: scene.span,
                 rays,
                 bricks,
             };
@@ -932,28 +1321,29 @@ impl State {
         println!("adapter: {} ({:?}, {:?})", adapter.name, adapter.backend, adapter.device_type);
         println!("cube {w} x {h} x {n} slots ({} dates), drawn at {} x {}", scene.info.t(), size[0], size[1]);
         // the pipelines' and the target's first use
-        draw(&mut renderer, gpu, Camera::isometric(), Show::Values, 1, true);
+        let plain = &cases[0];
+        draw(&mut renderer, gpu, Camera::isometric(), plain, 1, true);
         renderer.drop_bricks();
-        let first = draw(&mut renderer, gpu, Camera::isometric(), Show::Values, 1, true);
-        let again = draw(&mut renderer, gpu, Camera::isometric(), Show::Values, 1, true);
+        let first = draw(&mut renderer, gpu, Camera::isometric(), plain, 1, true);
+        let again = draw(&mut renderer, gpu, Camera::isometric(), plain, 1, true);
         if renderer.has_bricks() {
             println!("bricks made in about {:.1} ms", (first - again).max(0.0));
         } else {
             println!("no bricks on this device");
         }
-        for show in [Show::Values, Show::Gaps] {
+        for case in &cases {
             for (quality, rays) in [("still", 2), ("moving", 1)] {
                 for bricks in [true, false] {
                     let mut ms: Vec<f64> = (0..120)
                         .map(|a| {
                             let camera = Camera::looking_from(a as f32 * 3.0, [15.0, 35.0, 60.0][a % 3]);
-                            draw(&mut renderer, gpu, camera, show, rays, bricks)
+                            draw(&mut renderer, gpu, camera, case, rays, bricks)
                         })
                         .collect();
                     ms.sort_by(f64::total_cmp);
                     println!(
-                        "{:<6} {quality:<6} bricks {:<3}  median {:7.2} ms  p95 {:7.2} ms",
-                        format!("{show:?}"),
+                        "{:<8} {quality:<6} bricks {:<3}  median {:7.2} ms  p95 {:7.2} ms",
+                        case.name,
                         if bricks { "yes" } else { "no" },
                         ms[ms.len() / 2],
                         ms[ms.len() * 95 / 100]
@@ -961,7 +1351,7 @@ impl State {
                 }
             }
         }
-        self.measure_cube_pieces(&scene)?;
+        self.measure_cube_pieces(&scene, &cases)?;
         let gpu = self.gpu.as_mut()?;
         // (the last pictures were without bricks: they are still held)
         let target = size[0] as usize * size[1] as usize * 8;
@@ -987,7 +1377,7 @@ fn timing(gpu: &janus_gpu::Gpu, start: Started, slowdown: f64, ctx: &egui::Conte
 impl State {
     /// `--measure-cube`'s last part: the block drawn at 1920 x 1080 the way the tab draws it (the bricks in slabs,
     /// the moving picture at the scale the budget gives, the still one in bands), and the longest submission.
-    fn measure_cube_pieces(&mut self, scene: &Scene) -> Option<()> {
+    fn measure_cube_pieces(&mut self, scene: &Scene, cases: &[Case]) -> Option<()> {
         let gpu = self.gpu.as_mut()?;
         let cube = self.session.as_ref()?.cube.as_ref()?;
         let slowdown = self.cube_view.slowdown;
@@ -1005,13 +1395,14 @@ impl State {
         let mut renderer = Renderer::new(gpu);
         let mut quality = Quality::default();
         let mut longest = 0.0f64;
-        for show in [Show::Values, Show::Gaps] {
-            let kind = cube_quality::view(show == Show::Gaps, true);
+        for case in cases {
+            let name = case.name;
+            let kind = cube_quality::view(case.show == Show::Gaps, case.filter.is_some() && !case.dim, true);
             renderer.drop_bricks();
             let (mut slabs, mut slab_ms, mut slab_all) = (0, 0.0f64, 0.0);
             loop {
                 let start = Instant::now();
-                let voxels = renderer.make_bricks(gpu, cube, &scene.slots, quality.slab_voxels());
+                let voxels = renderer.make_bricks(gpu, cube, &scene.slots, scene.span, quality.slab_voxels());
                 if voxels == 0 {
                     break;
                 }
@@ -1021,16 +1412,20 @@ impl State {
                 slab_ms = slab_ms.max(ms);
                 slab_all += ms;
             }
-            println!("{show:?} bricks: {slabs} slabs, {slab_all:.1} ms, longest {slab_ms:.1} ms");
+            println!("{name} bricks: {slabs} slabs, {slab_all:.1} ms, longest {slab_ms:.1} ms");
             let picture = |camera: Camera, size: [u32; 2], rays| Picture {
                 projection: Projection::new(&camera, &shape, size.map(|v| v as f32)),
                 slots: &scene.slots,
-                show,
+                show: case.show,
                 range: scene.range,
                 cmap: scene.cmap,
                 classes: scene.classes.as_ref(),
-                rgb: scene.rgb,
+                rgb: scene.rgb.filter(|_| case.cut.is_none() && case.filter.is_none()),
                 bg: theme::map_background(),
+                cut: case.cut,
+                filter: case.filter,
+                dim: case.dim,
+                span: scene.span,
                 rays,
                 bricks: true,
             };
@@ -1052,7 +1447,7 @@ impl State {
             let mut settled = ms.split_off(10);
             settled.sort_by(f64::total_cmp);
             println!(
-                "{show:?} moving: scale {}, median {:.1} ms, p95 {:.1} ms, longest {first:.1} ms",
+                "{name} moving: scale {}, median {:.1} ms, p95 {:.1} ms, longest {first:.1} ms",
                 quality.scale(),
                 settled[settled.len() / 2],
                 settled[settled.len() * 95 / 100]
@@ -1075,7 +1470,7 @@ impl State {
             }
             quality.observe(kind, pixels * 4.0, all);
             println!(
-                "{show:?} still: {pieces} pieces, {all:.1} ms on the GPU ({:.1} ms here), longest {most:.1} ms",
+                "{name} still: {pieces} pieces, {all:.1} ms on the GPU ({:.1} ms here), longest {most:.1} ms",
                 began.elapsed().as_secs_f64() * 1000.0
             );
             longest = longest.max(slab_ms).max(first).max(most);
@@ -1093,6 +1488,7 @@ fn draw_marks(
     projection: &Projection,
     show: Show,
     at: &dyn Fn([f32; 3]) -> Pos2,
+    taken: Option<Rect>,
 ) {
     let [w, h, n] = scene.voxels.map(|v| v as f32);
     let corner = |c: usize| {
@@ -1110,6 +1506,13 @@ fn draw_marks(
             line(at(corner(a)), at(corner(b)), 1.0, LINE.gamma_multiply(0.7));
         } else if show == Show::Gaps {
             line(at(corner(a)), at(corner(b)), 1.0, LINE.gamma_multiply(0.25));
+        } else if let Some(cut) = scene.cut.filter(|_| a & 4 == 4 || b & 4 == 4) {
+            // the whole box stays outlined above the cut
+            let mut from = corner(a);
+            if a & 4 == 0 {
+                from[2] = cut as f32;
+            }
+            line(at(from), at(corner(b)), 1.0, LINE.gamma_multiply(0.35));
         }
     }
     let font = body_font(painter);
@@ -1156,7 +1559,16 @@ fn draw_marks(
         let half = [w / 2.0, h / 2.0, n / 2.0];
         let ground = |x: f32, y: f32| at([x / voxel[0] + half[0], half[1] - y / voxel[1], 0.0]);
         let (x, y) = (c[0] + 0.09 * c[0].signum(), c[1] + 0.03 * c[1].signum());
-        let (a, b) = (ground(x, y - 0.06), ground(x, y + 0.06));
+        let (mut a, mut b) = (ground(x, y - 0.06), ground(x, y + 0.06));
+        // (under or over the date's label where that stands there)
+        let letter = (b - a).normalized() * 11.0;
+        let room = Rect::from_points(&[a, b, b + letter]).expand(font.size * 0.5);
+        if let Some(t) = taken.filter(|t| t.intersects(room)) {
+            let down = t.max.y + 2.0 - room.min.y;
+            let below = room.max.y + down <= painter.clip_rect().max.y;
+            let aside = vec2(0.0, if below { down } else { t.min.y - 2.0 - room.max.y });
+            (a, b) = (a + aside, b + aside);
+        }
         let d = b - a;
         if d.length() >= 8.0 {
             let u = d.normalized();
@@ -1175,6 +1587,22 @@ fn draw_marks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_takes_the_nearest_date() {
+        let slots = [0, 1, -1, -1, 2];
+        assert_eq!(nearest_date(&slots, 1.9), Some(1));
+        assert_eq!(nearest_date(&slots, 3.6), Some(2));
+        assert_eq!(nearest_date(&slots, -7.0), Some(0));
+        assert_eq!(nearest_date(&[-1], 0.0), None);
+    }
+
+    #[test]
+    fn the_spec_of_a_screenshot() {
+        let mut view = CubeView::default();
+        assert_eq!(view.apply("cube,cut,t=3,range=0.5:1e9"), (Some(2), Some([0.5, 1e9])));
+        assert!(view.cut);
+    }
 
     #[test]
     fn long_intervals_are_marked() {

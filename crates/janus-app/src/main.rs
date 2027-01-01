@@ -34,6 +34,8 @@ mod coord_menu;
 mod coregister_ui;
 mod crash;
 mod crash_ui;
+mod cube_date;
+mod cube_values;
 mod cube_view;
 mod cycles;
 mod display;
@@ -260,7 +262,8 @@ Developer options:
                       highlight=LO:HI: those values highlighted, the others dimmed)
   --analysis seasonal|cycles|atlas|dates|cube|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel
                       at that tab
-                      (cube:gaps,az=40,el=30: values|gaps, az=, el=, zoom=, height=, iso|top|south|east;
+                      (cube:gaps,az=40,el=30: values|gaps, az=, el=, zoom=, height=, iso|top|south|east,
+                      cut, t=N the date from 1, range=LO:HI the values shown, hide|dim the others, window;
                       seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore; radar,vhvv|rvi;
                       atlas,shapes,groups[=N],density|value|mean|amplitude|trend: the curves' shapes compared,
                       three groups found (or N, 2 to 10), the points' colour;

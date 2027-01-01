@@ -1828,7 +1828,8 @@ impl State {
                 }
                 // trend,run[,classes]: the test run (on the first categorical layer's classes);
                 // transitions; flows[,changes][,zoom=N][,small=PCT][,window]
-                let view: Vec<&str> = self.opts.analysis_view.split(',').map(str::trim).collect();
+                let spec = self.opts.analysis_view.clone();
+                let view: Vec<&str> = spec.split(',').map(str::trim).collect();
                 if view.contains(&"transitions") {
                     self.analysis.class_view = 2;
                 }
@@ -1875,7 +1876,14 @@ impl State {
                     }
                 }
                 if tab == crate::cube_view::TAB {
-                    self.cube_view.apply(&self.opts.analysis_view);
+                    let (date, range) = self.cube_view.apply(&self.opts.analysis_view);
+                    if let Some(t) = date {
+                        self.set_date(t);
+                    }
+                    if let Some([lo, hi]) = range {
+                        self.display.highlight = Some((janus_gpu::Mode::Value, lo, hi));
+                    }
+                    self.map.dirty = true;
                 }
                 self.analysis.trend.auto_run = view.contains(&"run");
                 self.analysis.trend.auto_classes = view.contains(&"classes");
