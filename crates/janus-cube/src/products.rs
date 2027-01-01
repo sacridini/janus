@@ -15,6 +15,10 @@ use std::path::Path;
 use gdal::errors::{GdalError, Result};
 use gdal::{Dataset, DatasetOptions, GdalOpenFlags, Metadata};
 
+pub(crate) mod bulk;
+
+pub use bulk::ProductCube;
+
 use crate::multidim::Multidim;
 use crate::remote::{dataset_file, gdal_path, is_remote_path};
 
@@ -37,6 +41,12 @@ enum Product {
 /// Whether the path is a spectrum of a product under Janus's own name.
 pub fn is_product(path: &str) -> bool {
     path.starts_with(PREFIX)
+}
+
+/// Whether a band of the product's spectrum costs a small part of reading them all (Tanager's chunks, of 14 bands
+/// each): a tile of one date is then read by itself rather than every date's with it.
+pub fn reads_bands_apart(name: &str) -> bool {
+    split(name).is_some_and(|(_, a)| TANAGER_ARRAYS.contains(&a))
 }
 
 /// A refusal for what cannot read such a name, naming `tool`.

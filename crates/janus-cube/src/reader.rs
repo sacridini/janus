@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use gdal::Dataset;
 
 use crate::calc::eval::{CalcVrt, How, Part};
+use crate::products::ProductCube;
 use crate::raw_blocks::{RawBlocks, SysBuf};
 use crate::{BandMeta, CubeInfo, Encoding, QaRule};
 
@@ -25,8 +26,9 @@ pub struct CubeReader {
     scale: Vec<f32>,
     /// an expression's bands
     bands: Vec<Vec<f32>>,
-    /// a pixel-interleaved file's blocks decompressed here (opened on the first use; None inside: not this file)
-    raw: Option<Option<RawBlocks>>,
+    /// a pixel-interleaved file's blocks decompressed here, or a product's bands read together (opened on the first
+    /// use; None inside: not this file)
+    raw: Option<Option<Blocks>>,
     /// the calculator's VRTs read here (calc::eval), and the files each reads when it may be read whole at a
     /// smaller size (vrt::whole_sources)
     evals: HashMap<String, (Option<Arc<CalcVrt>>, Option<usize>)>,
@@ -36,6 +38,38 @@ pub struct CubeReader {
     /// every band of the pixels sampled last ([band][pixel]), and their number
     sampled: Vec<f32>,
     sampled_n: usize,
+}
+
+/// Where every band of some pixels comes from at once.
+enum Blocks {
+    Tiff(RawBlocks),
+    Product(ProductCube),
+}
+
+impl Blocks {
+    fn open(info: &CubeInfo) -> Option<Blocks> {
+        let path = &info.layers.first()?.path;
+        if crate::products::is_product(path) {
+            crate::interleaved_blocks(info)?;
+            ProductCube::open(path).map(Blocks::Product)
+        } else {
+            RawBlocks::open(info).map(Blocks::Tiff)
+        }
+    }
+
+    fn bands(&self) -> usize {
+        match self {
+            Blocks::Tiff(r) => r.bands,
+            Blocks::Product(p) => p.bands(),
+        }
+    }
+
+    fn metas(&self) -> &[BandMeta] {
+        match self {
+            Blocks::Tiff(r) => &r.metas,
+            Blocks::Product(p) => p.metas(),
+        }
+    }
 }
 
 /// The threads reading a calculator's band in stripes (eight, kept for the process), each reading through handles it
@@ -592,14 +626,26 @@ impl CubeReader {
     }
 
     /// Prepares every band of `pixels` (source x, y, all in one block) of a pixel-interleaved file, its block
-    /// decompressed here (crate::raw_blocks): sampled_values then gives each date's quantity at them. False if this
-    /// file is not read so (read_window then).
+    /// decompressed here (crate::raw_blocks), or of an EMIT or Tanager spectrum, read together (products::bulk):
+    /// sampled_values then gives each date's quantity at them. False if this file is not read so (read_window then).
     pub fn sample_pixels(&mut self, pixels: &[(usize, usize)]) -> bool {
         if self.raw.is_none() {
-            self.raw = Some(RawBlocks::open(&self.info));
+            self.raw = Some(Blocks::open(&self.info));
         }
-        let Some(Some(raw)) = self.raw.as_mut() else { return false };
+        let Some(Some(blocks)) = self.raw.as_mut() else { return false };
         let Some(&(x, y)) = pixels.first() else { return false };
+        let raw = match blocks {
+            Blocks::Tiff(raw) => raw,
+            Blocks::Product(p) => {
+                // only the chunks or lines around the pixels are read (a pixel costs little)
+                self.sampled.resize(p.bands() * pixels.len(), 0.0);
+                if !p.read(0..p.bands(), pixels, &mut self.sampled) {
+                    return false;
+                }
+                self.sampled_n = pixels.len();
+                return true;
+            }
+        };
         let (bw, bh) = raw.block;
         let block = (x / bw, y / bh);
         if self.decoded.map(|d| d.0) != Some(block) {
@@ -627,11 +673,11 @@ impl CubeReader {
         let (band, base, meta) = (l.band, l.band_base, l.meta);
         let ok = self.quantity(layer, n, out, &mut |_, b, dst| {
             let fb = if b <= 0 { band } else { b + base } as usize;
-            if fb < 1 || fb > raw.bands {
+            if fb < 1 || fb > raw.bands() {
                 return None;
             }
             dst.copy_from_slice(&sampled[(fb - 1) * n..fb * n]);
-            Some(if b <= 0 { meta } else { raw.metas[fb - 1] })
+            Some(if b <= 0 { meta } else { raw.metas()[fb - 1] })
         });
         self.sampled = sampled;
         self.raw = Some(Some(raw));

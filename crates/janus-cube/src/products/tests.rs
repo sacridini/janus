@@ -257,7 +257,7 @@ fn emit_opens_as_a_georeferenced_spectrum() {
             assert_eq!(v, (100 + 20 + l.band - 1) as f32);
         }
     }
-    assert!(crate::interleaved_blocks(&info).is_none());
+    every_band_together(&info, &name, &[(0, 0, W, H), (1, 1, 3, 2), (W - 1, H - 1, 1, 1), (0, 0, 1, H)]);
     // an index of the scene: one map, dated by the file's name
     let sel = BandSelection { band: 5, nd_band: 3, chosen: true, ..Default::default() };
     let index = open_cube(std::slice::from_ref(&file), &sel).unwrap();
@@ -350,7 +350,46 @@ fn tanager_opens_as_a_spectrum() {
             assert_eq!(v, ((l.band - 1) * 12 + 2 * 4 + 1) as f32);
         }
     }
+    every_band_together(&info, &name, &[(0, 0, 4, 3), (1, 1, 2, 2), (3, 2, 1, 1), (0, 0, 1, 3)]);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The bands read together (ProductCube, and the reader's sample_pixels) against each band read by itself, bit for
+/// bit, over windows of the map.
+fn every_band_together(info: &crate::CubeInfo, name: &str, windows: &[(usize, usize, usize, usize)]) {
+    assert!(crate::interleaved_blocks(info).is_some(), "read together");
+    let ds = open_raster(name).unwrap();
+    let mut cube = ProductCube::open(name).expect("read together");
+    let nb = ds.raster_count();
+    assert_eq!(cube.bands(), nb);
+    let mut reader = crate::CubeReader::new(std::sync::Arc::new(info.clone()));
+    let mut one = crate::CubeReader::new(std::sync::Arc::new(info.clone()));
+    for &(x, y, w, h) in windows {
+        let n = w * h;
+        for bands in [0..nb, 1..nb.min(4), nb - 1..nb] {
+            let mut got = vec![0f32; bands.len() * n];
+            assert!(cube.read_window(bands.clone(), (x, y, w, h), &mut got));
+            for (k, b) in bands.clone().enumerate() {
+                let want = ds.rasterband(b + 1).unwrap().read_as::<f32>((x as isize, y as isize), (w, h), (w, h), None);
+                let want: Vec<u32> = want.unwrap().data().iter().map(|v| v.to_bits()).collect();
+                let got: Vec<u32> = got[k * n..(k + 1) * n].iter().map(|v| v.to_bits()).collect();
+                assert_eq!(got, want, "band {b} of window {x} {y} {w} {h}");
+            }
+        }
+        // scattered pixels, out of order, through the reader: the quantity of every layer
+        let pixels: Vec<(usize, usize)> = (0..n).rev().step_by(2).map(|i| (x + i % w, y + i / w)).collect();
+        assert!(reader.sample_pixels(&pixels));
+        let mut got = vec![0f32; pixels.len()];
+        for t in 0..info.t() {
+            assert!(reader.sampled_values(t, &mut got));
+            for (&(px, py), v) in pixels.iter().zip(&got) {
+                let want = one.read_pixel(t, px, py).unwrap();
+                assert_eq!(v.to_bits(), want.to_bits(), "layer {t} at {px} {py}");
+            }
+        }
+    }
+    let mut out = vec![0f32; nb];
+    assert!(!cube.read_window(0..nb, (info.width, 0, 1, 1), &mut out), "outside the map");
 }
 
 /// The real files, given in JANUS_EMIT_FILE and JANUS_TANAGER_FILE (a path or a URL): how they open and how long a
@@ -391,5 +430,57 @@ fn real_products() {
         let size = (info.width / 4, info.height / 4);
         assert!(reader.read_window(t, (0, 0, info.width, info.height), &mut buf, size));
         println!("  whole band at 1/4: {:?}", t0.elapsed());
+        // every band read together as band by band: the map's corners and edges, the middle, some bands, the bad
+        // ones among them
+        let name = info.layers[0].path.clone();
+        let ds = open_raster(&name).unwrap();
+        let mut cube = ProductCube::open(&name).expect("read together");
+        let nb = cube.bands();
+        let (w, h) = (info.width, info.height);
+        let windows = [
+            (0, 0, 64, 64),
+            (w - 64, h - 64, 64, 64),
+            (w / 2 - 100, h / 2 - 60, 200, 120),
+            (0, h / 2, w, 3),
+            (w / 3, 0, 5, h),
+            (px, py, 1, 1),
+        ];
+        let mut bad = 0;
+        let (mut empty, mut values) = (0, 0);
+        for (x, y, ww, wh) in windows {
+            let n = ww * wh;
+            let mut got = vec![0f32; nb * n];
+            let t0 = std::time::Instant::now();
+            assert!(cube.read_window(0..nb, (x, y, ww, wh), &mut got));
+            println!("  {ww} x {wh} at ({x}, {y}), every band: {:?}", t0.elapsed());
+            for b in (0..nb).step_by(11).chain([nb - 1, nb / 2 - 1, 127, 130, 190, 200]) {
+                let band = ds.rasterband(b + 1).unwrap();
+                let want = band.read_as::<f32>((x as isize, y as isize), (ww, wh), (ww, wh), None).unwrap();
+                let nd = band.no_data_value().unwrap() as f32;
+                for (p, (a, b_)) in got[b * n..(b + 1) * n].iter().zip(want.data()).enumerate() {
+                    assert_eq!(a.to_bits(), b_.to_bits(), "band {b}, pixel {p} of {x} {y} {ww} {wh}");
+                }
+                let none = got[b * n..(b + 1) * n].iter().filter(|&&v| v == nd).count();
+                empty += none;
+                values += n - none;
+                bad += usize::from(none == n);
+            }
+        }
+        println!("  identical: {values} values, {empty} no data, {bad} windows of a band without any");
+        for run in ["first", "again"] {
+            let t0 = std::time::Instant::now();
+            assert!(reader.sample_pixels(&[(px, py)]));
+            let mut v = [0f32];
+            let got: Vec<f32> = (0..info.t())
+                .map(|t| {
+                    assert!(reader.sampled_values(t, &mut v));
+                    v[0]
+                })
+                .collect();
+            println!("  pixel together {run}: {:?}", t0.elapsed());
+            for (t, v) in got.iter().enumerate() {
+                assert_eq!(v.to_bits(), reader.read_pixel(t, px, py).unwrap().to_bits(), "layer {t}");
+            }
+        }
     }
 }

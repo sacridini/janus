@@ -9,6 +9,7 @@ use std::time::Instant;
 use gdal::Dataset;
 use gdal::raster::GdalDataType;
 use janus_cube::compact::{self, Encoding};
+use janus_cube::products::ProductCube;
 use janus_cube::{CubeInfo, Layer};
 
 /// A dimension's reading: nodata, scale and offset; `skip`: without data anywhere, read as 0.
@@ -74,6 +75,8 @@ pub(crate) struct BlockReader<'a> {
     ty: Ty,
     /// the file's bands read for each pixel: the D dimensions, then a compact file's scale band
     bands: Vec<i32>,
+    /// an EMIT or Tanager spectrum: its bands read together (GDAL reads them one by one), and the read's buffer
+    spectrum: Option<(ProductCube, Vec<f32>)>,
     enc: Option<Encoding>,
     raw: Vec<u8>,
     x0: usize,
@@ -105,7 +108,8 @@ impl<'a> BlockReader<'a> {
             _ => Ty::F32,
         };
         let bands = (0..bi.len()).map(|b| (base + b + 1) as i32).collect();
-        Ok(BlockReader { ds, bi, ty, bands, enc: None, raw: Vec::new(), x0: 0, y0: 0, w: 0, width, height, bw, bh })
+        let (raw, spectrum, enc) = (Vec::new(), None, None);
+        Ok(BlockReader { ds, bi, ty, bands, spectrum, enc, raw, x0: 0, y0: 0, w: 0, width, height, bw, bh })
     }
 
     /// The reader of a layer's date: `enc` the cube's compact encoding (CubeInfo::encoding), whose codes are decoded
@@ -117,6 +121,16 @@ impl<'a> BlockReader<'a> {
         enc: Option<Encoding>,
     ) -> Result<Self, String> {
         let mut r = Self::new(ds, bi, l.band_base as usize)?;
+        if enc.is_none()
+            && janus_cube::products::is_product(&l.path)
+            && let Some(cube) = ProductCube::open(&l.path).filter(|c| l.band_base as usize + bi.len() <= c.bands())
+        {
+            (r.spectrum, r.ty) = (Some((cube, Vec::new())), Ty::F32);
+            // Tanager's blocks are its chunks (each read once); EMIT's squares keep a block's lines near
+            if !janus_cube::products::reads_bands_apart(&l.path) {
+                (r.bw, r.bh) = (r.width.min(256), r.height.min(256));
+            }
+        }
         if let Some(e) = enc {
             if r.ty != Ty::I8 {
                 return Err(format!("{}: a compact file ({e}) of Int8 bands", l.path));
@@ -134,6 +148,20 @@ impl<'a> BlockReader<'a> {
         let (d, by) = (self.bands.len(), self.ty.bytes());
         (self.x0, self.y0, self.w) = (x0, y0, w);
         self.raw.resize(w * h * d * by, 0);
+        if let Some((cube, values)) = &mut self.spectrum {
+            let base = self.bands[0] as usize - 1;
+            values.resize(w * h * d, 0.0);
+            if cube.read_window(base..base + d, (x0, y0, w, h), values) {
+                // [band][pixel] to [pixel][band]
+                for (b, plane) in values.chunks(w * h).enumerate() {
+                    for (p, v) in plane.iter().enumerate() {
+                        let at = (p * d + b) * 4;
+                        self.raw[at..at + 4].copy_from_slice(&v.to_ne_bytes());
+                    }
+                }
+                return Ok(());
+            }
+        }
         let err = unsafe {
             gdal_sys::GDALDatasetRasterIOEx(
                 self.ds.c_dataset(),

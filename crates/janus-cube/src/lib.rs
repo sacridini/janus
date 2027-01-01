@@ -558,7 +558,8 @@ pub fn matchable_axis(a: &CubeInfo, b: &CubeInfo) -> bool {
 /// bands: a band read anywhere decompresses all of them, so a date read whole decompresses the whole file (875
 /// Landsat bands of a CCDC stack: 20 GB for each date). GDAL keeps the block last decompressed, so a block's
 /// other bands cost nothing after its first: read block by block, every date of a block before the next, the file
-/// is decompressed once. The block's size and the bytes one decompressed takes, if so.
+/// is decompressed once. The block's size and the bytes one decompressed takes, if so. Also an EMIT or Tanager
+/// spectrum, whose bands are read together (products::bulk).
 pub fn interleaved_blocks(info: &CubeInfo) -> Option<((usize, usize), u64)> {
     use gdal::Metadata;
     let path = &info.layers.first()?.path;
@@ -566,8 +567,9 @@ pub fn interleaved_blocks(info: &CubeInfo) -> Option<((usize, usize), u64)> {
     if info.network_sources || info.encoding.is_some() || info.t() < 2 || info.layers.iter().any(|l| &l.path != path) {
         return None;
     }
+    // an EMIT or Tanager spectrum: every band of a window read at once (products::bulk)
     if products::is_product(path) {
-        return None;
+        return products::bulk::block(path);
     }
     let ds = open_raster(path).ok()?;
     let n = ds.raster_count();

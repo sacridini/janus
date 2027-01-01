@@ -309,6 +309,15 @@ impl Multidim {
     }
 
     pub(crate) fn with_array<R>(&self, array: &str, f: impl FnOnce(gdal_sys::GDALMDArrayH) -> R) -> Option<R> {
+        let arr = self.open_array(array)?;
+        let r = f(arr);
+        // SAFETY: opened above.
+        unsafe { gdal_sys::GDALMDArrayRelease(arr) };
+        Some(r)
+    }
+
+    /// An array by its name, to be released by the caller (before this dataset is closed).
+    pub(crate) fn open_array(&self, array: &str) -> Option<gdal_sys::GDALMDArrayH> {
         let array = array.trim_start_matches('/');
         // HDF-EOS's groups "Data Fields" and "Geolocation Fields", whose spaces GDAL's subdataset names write as
         // underscores
@@ -319,7 +328,7 @@ impl Multidim {
         };
         let full = CString::new(format!("/{array}")).ok()?;
         let plain = CString::new(array).ok()?;
-        // SAFETY: handles from GDAL, released before returning.
+        // SAFETY: handles from GDAL; the group is released before returning.
         unsafe {
             let root = gdal_sys::GDALDatasetGetRootGroup(self.0);
             if root.is_null() {
@@ -330,12 +339,7 @@ impl Multidim {
                 arr = gdal_sys::GDALGroupOpenMDArray(root, plain.as_ptr(), std::ptr::null_mut());
             }
             gdal_sys::GDALGroupRelease(root);
-            if arr.is_null() {
-                return None;
-            }
-            let r = f(arr);
-            gdal_sys::GDALMDArrayRelease(arr);
-            Some(r)
+            (!arr.is_null()).then_some(arr)
         }
     }
 }
