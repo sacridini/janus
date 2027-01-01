@@ -146,6 +146,30 @@ impl ToolCall {
         ToolCall { pieces, ..self.clone() }
     }
 
+    /// The calls of a tool of the bands of a date over a spectrum, whose bands are the wavelengths (`spectrum` in the
+    /// script, named b001...): it takes that in place of one date of `bands_all`. None where the parameters name
+    /// bands, which are called otherwise in the script.
+    pub(crate) fn of_spectrum(&self, p: &Params) -> Option<ToolCall> {
+        if !p.str("bands").trim().is_empty() {
+            return None;
+        }
+        let pieces = self
+            .pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Call { var, func, args } => {
+                    let value = |a: &Arg| {
+                        if a.value.starts_with("bands_all") { "spectrum".to_string() } else { a.value.clone() }
+                    };
+                    let args = args.iter().map(|a| Arg { value: value(a), ..a.clone() }).collect();
+                    Piece::Call { var, func, args }
+                }
+                raw => raw.clone(),
+            })
+            .collect();
+        Some(ToolCall { pieces, inputs: vec!["spectrum"], ..self.clone() })
+    }
+
     /// The same calls with the keyword `name` set to `value` (added after `qa` or at the end if the call has none), or
     /// left out if `value` is None.
     pub(crate) fn with_arg(&self, name: &'static str, value: Option<&str>) -> ToolCall {

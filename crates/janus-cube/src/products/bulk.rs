@@ -254,6 +254,11 @@ impl ProductCube {
         self.geometry.bands
     }
 
+    /// Whether each band is good (a bad one is no data everywhere).
+    pub fn good(&self) -> &[bool] {
+        &self.geometry.good
+    }
+
     /// Each band's no data, scale and offset.
     pub(crate) fn metas(&self) -> &[BandMeta] {
         &self.geometry.metas

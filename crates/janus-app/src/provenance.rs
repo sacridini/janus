@@ -311,6 +311,9 @@ impl State {
                     return;
                 };
                 *self.zeit.params(tool) = p.params.clone();
+                // the run's number of components, not a spectrum's default over it
+                let u = self.zeit.tools.entry(tool.id.clone()).or_default();
+                (u.own_components, u.spectrum_default) = (true, false);
                 let info = self.session.as_ref().map(|s| s.info.clone());
                 let same = matches!((&p.series, &info), (Some(s), Some(i)) if s.matches(i));
                 let roi = self.series.roi_rect.is_some();

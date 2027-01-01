@@ -1821,7 +1821,26 @@ It works for any such file; EnMAP, EMIT and Tanager were tested.
   let go first): paging or playing through the dates there reads nothing
   more. The full-resolution cache of such a file is built block by block
   too, every date at once (the CCDC stack: 7 s rather than about two hours).
-- The Zeit tools work along time and are disabled on a spectrum.
+- Of the Zeit tools, **MNF** and **hyperspectral unmixing** run on a spectrum;
+  the others work along time, or on the bands of a date of a series, and are
+  disabled.
+- **MNF** (Tools → Spectral analysis → MNF, Minimum Noise Fraction) turns the
+  hundreds of noisy bands of a spectrum into components ordered by how much
+  signal they have compared with noise: the first ones show the scene, the later
+  ones are mostly noise. It can also rebuild every band from the first
+  components only, which removes much of the noise; the result is one GeoTIFF
+  with its wavelengths (`mnf_denoised.tif`), so it opens as a spectrum of its
+  own. On a spectrum it writes 20 components unless you ask for another number
+  (0: all). To see how many are worth keeping, look at `mnf_eigenvalues.csv` in
+  the run's folder: a component whose SNR is near 0 is noise. Two cautions. The
+  noise is estimated from the differences between neighbouring pixels, so an
+  orthorectified product with repeated pixels (EMIT, through its GLT) shows an
+  SNR somewhat too high, while the order of the components is hardly affected.
+  Smooth fields left by processing (atmospheric correction, for instance)
+  differ very little between neighbours and can come first, as blurred
+  components before the ones with the scene's detail.
+  Striping counts as noise or as signal depending on its direction: choose the
+  direction of the differences (*Noise estimate*) to suit it.
 
 ## Embeddings
 

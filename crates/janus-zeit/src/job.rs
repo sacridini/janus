@@ -92,6 +92,24 @@ pub struct JobSpec {
     /// a second series a tool reads besides the active one (ImproPhe's coarse series), on its own grid and dates
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other: Option<OtherSeries>,
+    /// a scene of one band per wavelength (a hyperspectral image), for a tool that reads its bands as those of one
+    /// date (MNF): `input` holds them, and the series' dates are empty
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<Spectrum>,
+}
+
+/// The bands of a spectrum, in the order of their wavelengths.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct Spectrum {
+    /// each one's band of `input` (from 1)
+    pub bands: Vec<usize>,
+    /// nm
+    pub wavelengths: Vec<f64>,
+    /// "641.3 nm"
+    pub names: Vec<String>,
+    /// the scene's date, when its name has one
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 /// A series besides the run's own (ImproPhe's coarse one): every band of each date as a VRT of its dates, and its
@@ -427,6 +445,109 @@ impl Source {
             y = end;
         }
         Some(out)
+    }
+}
+
+/// The bytes of a strip of rows a spectrum's reader keeps.
+const SPECTRUM_STRIP_BYTES: usize = 256 << 20;
+
+/// Every band of a spectrum over windows that follow each other downwards, read a strip of rows at a time: a few rows
+/// at a time would read a product's chunks, or a file's blocks, again and again. NaN as `read_dates` gives it.
+pub(crate) struct SpectrumReader {
+    source: Source,
+    mask: Option<Dataset>,
+    /// the bands of the file (from 0) a window gives, in this order
+    picked: Vec<usize>,
+    strip: Option<Strip>,
+}
+
+/// The rows a spectrum's reader keeps.
+struct Strip {
+    /// its first row, its rows, and its columns (first and number)
+    first: usize,
+    len: usize,
+    columns: (usize, usize),
+    /// every band of the file, [band][pixels]
+    values: Vec<f64>,
+}
+
+impl SpectrumReader {
+    /// A reader of the bands `picked` (from 0, places in the spectrum) of the spec's spectrum.
+    pub(crate) fn new(spec: &JobSpec, picked: &[usize]) -> Result<SpectrumReader, String> {
+        let spectrum = spec.spectrum.as_ref().ok_or("no spectrum")?;
+        let threads = match spec.n_jobs() {
+            n if n > 0 => n as usize,
+            _ => std::thread::available_parallelism().map_or(4, |n| n.get()),
+        };
+        let source = Source::open(&spec.input, threads.min(8))?;
+        let count = source.ds().raster_count();
+        let picked: Vec<usize> = picked
+            .iter()
+            .map(|&k| spectrum.bands.get(k).filter(|&&b| b >= 1 && b <= count).map(|&b| b - 1))
+            .collect::<Option<_>>()
+            .ok_or_else(|| format!("ValueError: the spectrum's bands are not those of {}", spec.input))?;
+        let (w, h) = source.ds().raster_size();
+        let mask = match spec.mask.as_deref() {
+            Some(p) => {
+                let m = open(p)?;
+                if m.raster_size() != (w, h) {
+                    let (mw, mh) = m.raster_size();
+                    return Err(format!("ValueError: the mask {p} is {mw} x {mh}, the input {w} x {h}"));
+                }
+                Some(m)
+            }
+            None => None,
+        };
+        Ok(SpectrumReader { source, mask, picked, strip: None })
+    }
+
+    pub(crate) fn ds(&self) -> &Dataset {
+        self.source.ds()
+    }
+
+    /// The bands a product's file marks as bad (no data everywhere), by place in the window's bands.
+    pub(crate) fn bad_bands(&self) -> Option<Vec<bool>> {
+        let good = self.source.spectrum.as_ref()?.good();
+        Some(self.picked.iter().map(|&b| !good.get(b).copied().unwrap_or(true)).collect())
+    }
+
+    /// The bands of a window as float64, [band][pixels].
+    pub(crate) fn read(&mut self, x0: usize, y0: usize, w: usize, h: usize) -> Result<Vec<f64>, String> {
+        let (count, height) = (self.source.ds().raster_count(), self.source.ds().raster_size().1);
+        let align = self.source.spectrum.as_ref().map_or(1, |c| c.rows_at_once(w));
+        let rows = (SPECTRUM_STRIP_BYTES / (count * w * 8).max(1) / align).max(1) * align;
+        let n = w * h;
+        let mut out = vec![0.0; self.picked.len() * n];
+        let mut y = y0;
+        while y < y0 + h {
+            let kept =
+                self.strip.as_ref().is_some_and(|s| s.columns == (x0, w) && (s.first..s.first + s.len).contains(&y));
+            if !kept {
+                let first = y / rows * rows;
+                let len = rows.min(height.saturating_sub(first)).max(y + 1 - first);
+                self.strip = None;
+                let values = self.source.read(x0, first, w, len, false)?;
+                self.strip = Some(Strip { first, len, columns: (x0, w), values });
+            }
+            let Some(Strip { first, len, values, .. }) = &self.strip else { break };
+            let end = (first + len).min(y0 + h);
+            let part = (end - y) * w;
+            for (k, &b) in self.picked.iter().enumerate() {
+                let from = (b * len + (y - first)) * w;
+                let to = k * n + (y - y0) * w;
+                out[to..to + part].copy_from_slice(&values[from..from + part]);
+            }
+            y = end;
+        }
+        if let Some(m) = &self.mask {
+            let keep = read(m, 1..=1, x0, y0, w, h, false)?;
+            for (p, k) in keep.iter().enumerate() {
+                if k.is_nan() || *k == 0.0 {
+                    out.iter_mut().skip(p).step_by(n).for_each(|v| *v = f64::NAN);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 

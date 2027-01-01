@@ -73,6 +73,9 @@ pub struct ToolUi {
     pub mask: Option<u64>,
     /// the threads its runs use, set in its window (None: the Settings')
     pub threads: Option<usize>,
+    /// MNF's number of components: chosen by the user, or set to a spectrum's default (`spectrum_components`)
+    pub own_components: bool,
+    pub spectrum_default: bool,
 }
 
 impl ToolUi {
@@ -292,6 +295,15 @@ pub(crate) fn applicability_with(tool: &Tool, info: &CubeInfo, regular: bool) ->
     None
 }
 
+/// Whether a tool of the bands of a date also runs on a spectrum, its bands being those of one date (an exception
+/// made here: tools.json is the same as Zeit's).
+pub(crate) fn works_on_spectrum(tool: &Tool) -> bool {
+    tool.id == "mnf"
+}
+
+/// The components a run on a spectrum writes unless another number is asked for (the tool's 0 would be hundreds).
+const SPECTRUM_COMPONENTS: i64 = 20;
+
 fn base_applicability(tool: &Tool, info: &CubeInfo) -> Option<String> {
     if tool.input.as_deref() == Some("layers") {
         return None; // runs on result maps, whatever the series
@@ -304,6 +316,9 @@ fn base_applicability(tool: &Tool, info: &CubeInfo) -> Option<String> {
         return Some(
             "a layer of embeddings has no physical unit nor seasonal signal (see the Embeddings panel)".into(),
         );
+    }
+    if info.spectral && works_on_spectrum(tool) {
+        return (info.t() < 2).then(|| "needs 2 wavelengths or more".into());
     }
     if info.spectral != (tool.requires.time == "spectrum") {
         return Some(if info.spectral {
@@ -1015,6 +1030,10 @@ impl State {
             ui.colored_label(theme::error(), format!("Not available for this series: {w}"));
         }
         let mut changed = false;
+        self.spectrum_components(tool);
+        if info.as_ref().is_some_and(|i| i.spectral) && works_on_spectrum(tool) {
+            ui.weak("A spectrum: its wavelengths are the bands, transformed together.");
+        }
 
         // the bands of each role (multiband tools)
         if let Some(info) =
@@ -1074,6 +1093,9 @@ impl State {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Reset to defaults").clicked() {
                 *self.zeit.params(tool) = tool.params.iter().map(|p| (p.id.clone(), p.default.clone())).collect();
+                let u = self.zeit.tools.entry(tool.id.clone()).or_default();
+                (u.own_components, u.spectrum_default) = (false, false);
+                self.spectrum_components(tool);
                 changed = true;
             }
             // the tools that give change dates can be tuned on reference points (tune_ui.rs)
@@ -1127,6 +1149,24 @@ impl State {
         }
     }
 
+    /// The number of components on a spectrum starts at 20 rather than at all of them, unless the user has chosen
+    /// it; back on a series of dates it is the tool's default again.
+    fn spectrum_components(&mut self, tool: &Tool) {
+        if !works_on_spectrum(tool) {
+            return;
+        }
+        let spectral = self.session.as_ref().is_some_and(|s| s.info.spectral);
+        let n = self.zeit.params(tool).get("n_components").and_then(Value::as_i64);
+        let u = self.zeit.tools.entry(tool.id.clone()).or_default();
+        if spectral && !u.own_components && n == Some(0) {
+            u.spectrum_default = true;
+            u.params.insert("n_components".into(), json!(SPECTRUM_COMPONENTS));
+        } else if !spectral && u.spectrum_default {
+            u.spectrum_default = false;
+            u.params.insert("n_components".into(), json!(0));
+        }
+    }
+
     /// The parameters' form without its lists of series (TWDTW's patterns: the Classification window makes them).
     pub(crate) fn tool_params_ui(&mut self, ui: &mut Ui, tool: &Tool) -> bool {
         self.params_form(ui, tool, false)
@@ -1146,11 +1186,16 @@ impl State {
         let results: Vec<(String, String, String)> = self.zeit_result_maps();
         let others = if tool.params.iter().any(|p| p.kind == "series") { self.other_series_choices() } else { vec![] };
         let shown_t = self.display.t;
+        // on a spectrum a run is of its bands: no date to choose
+        let spectrum = info.as_ref().is_some_and(|i| i.spectral) && works_on_spectrum(tool);
+        let mut own_components = false;
         let values = self.zeit.params(tool);
         egui::Grid::new(("params", &tool.id)).num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             for p in &tool.params {
                 // the parameters of the other shift and reference are not shown
-                if crate::coregister_ui::hidden(&tool.id, &p.id, values) {
+                if crate::coregister_ui::hidden(&tool.id, &p.id, values)
+                    || spectrum && matches!(p.id.as_str(), "date" | "scope")
+                {
                     continue;
                 }
                 let csv = (tool.id == "lagged_correlation" && p.id == "y_column")
@@ -1175,6 +1220,7 @@ impl State {
                         if help(ui.add(drag)).changed() {
                             *v = json!(x);
                             changed = true;
+                            own_components |= p.id == "n_components";
                         }
                     }
                     "float" => {
@@ -1255,6 +1301,10 @@ impl State {
             } else {
                 endmembers_ui(ui, p, v, &pins, roi.as_deref(), info.as_ref(), shown_t)
             };
+        }
+        if own_components {
+            let u = self.zeit.tools.entry(tool.id.clone()).or_default();
+            (u.own_components, u.spectrum_default) = (true, false);
         }
         changed
     }
@@ -2444,6 +2494,7 @@ Reading the data adds to it: much more for files in strips or on spinning disks.
         let info = self.session.as_ref().ok_or("no series is open")?.info.clone();
         let inputs = self.layers.get(self.active).map(|l| l.inputs.clone()).unwrap_or_default();
         let name = series_name(&info, &inputs);
+        self.spectrum_components(tool);
         let params: BTreeMap<String, Value> = self.zeit.params(tool).clone();
         let scope = self.zeit.tools.get(&tool.id).map_or(0, |u| u.scope);
         let work = crate::settings::app_data_dir().join("work");
@@ -3510,6 +3561,9 @@ pub(crate) fn series_inputs(
         let path = format!("{}{suffix}.vrt", stem.display());
         janus_cube::vrt::write_cube_vrt(info, &path, band, raw).map(|_| path)
     };
+    if info.spectral && works_on_spectrum(tool) {
+        return spectrum_inputs(info, stem, spec);
+    }
     spec.input = vrt("", 0, false)?;
     spec.shown = shown_of(info, roles);
     if info.sel.nd_band > 0 {
@@ -3549,6 +3603,39 @@ pub(crate) fn series_inputs(
             spec.band_names.insert(role, info.band_names.get(b - 1).cloned().unwrap_or_else(|| format!("band {b}")));
         }
     }
+    Ok(())
+}
+
+/// A spectrum for a tool that reads its bands as those of one date: its bands as one input (an EMIT or Tanager
+/// spectrum by its name, else a VRT of them), their wavelengths, and no dates (the axis is not one of time).
+fn spectrum_inputs(info: &CubeInfo, stem: &std::path::Path, spec: &mut janus_zeit::job::JobSpec) -> Result<(), String> {
+    let first = info.layers.first().ok_or("the spectrum has no band")?;
+    let bands: Vec<usize> = if janus_cube::products::is_product(&first.path) {
+        let as_stored = |l: &janus_cube::Layer| l.path == first.path && l.meta.scale == 1.0 && l.meta.offset == 0.0;
+        if !info.layers.iter().all(as_stored) {
+            return Err(janus_cube::products::refusal("A VRT on disk (what this run reads)"));
+        }
+        spec.input = first.path.clone();
+        info.layers.iter().map(|l| l.band as usize).collect()
+    } else {
+        let path = format!("{}.vrt", stem.display());
+        janus_cube::vrt::write_cube_vrt(info, &path, 0, false)?;
+        spec.input = path;
+        (1..=info.t()).collect()
+    };
+    // (a product's name quotes its file: SPECTRUM:"file":/array)
+    let file = info.first_path.split('"').nth(1).filter(|_| janus_cube::products::is_product(&info.first_path));
+    let stem = std::path::Path::new(file.unwrap_or(&info.first_path)).file_stem();
+    let name = stem.map(|s| s.to_string_lossy().into_owned());
+    let date = name.and_then(|n| janus_cube::dates::parse_date(&n));
+    spec.spectrum = Some(janus_zeit::job::Spectrum {
+        bands,
+        wavelengths: info.layers.iter().map(|l| l.time).collect(),
+        names: info.layers.iter().map(|l| l.label.clone()).collect(),
+        date: date.map(|(t, g)| janus_cube::dates::format_date(t, g)),
+    });
+    (spec.years, spec.days, spec.labels, spec.map_year) = (vec![], None, None, None);
+    spec.params.entry("n_components".into()).or_insert_with(|| json!(SPECTRUM_COMPONENTS));
     Ok(())
 }
 
