@@ -1,0 +1,853 @@
+//! The 3D cube of Analysis > Cube: a series (x, y, date) or a spectrum (x, y, wavelength) as an opaque block,
+//! drawn by a ray walking shader (cube3d.wgsl) from the texture of the dates already on the GPU, into one of the
+//! offscreen targets. No copy of the data, no mesh. The first part of this file is free of wgpu: the camera, the
+//! slots of the vertical axis, and the same walk and colours on the CPU (the pointer's voxel, the tests).
+
+use std::hash::{Hash, Hasher};
+
+use wgpu::util::DeviceExt;
+
+use crate::{Gpu, GpuCube, GpuTexture, TARGET_FORMAT, buffer_entry, tex_entry};
+
+/// The voxels of a brick (columns, rows, slots).
+pub const BRICK: [u32; 3] = [8, 8, 4];
+/// The colour of a gap.
+pub const WARM: [u8; 3] = [232, 128, 44];
+/// The most dates averaged where they fall within one pixel of a side face.
+const MAX_AVERAGE: f32 = 16.0;
+/// The shares of the target's width and height the box may take at zoom 1 (the labels stand at its sides).
+const FILL: [f32; 2] = [0.80, 0.94];
+
+/// What the cube shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Show {
+    /// every valid voxel, in the map's colours
+    #[default]
+    Values,
+    /// only the nodata voxels of pixels with a value at some date
+    Gaps,
+}
+
+/// The box: its voxels (columns, rows, slots) and its size in the world (x east, y north, z up), the longer side
+/// of the ground 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub voxels: [u32; 3],
+    pub size: [f32; 3],
+}
+
+impl Shape {
+    /// `ground`: the image's width and height on the ground (any unit); `height`: the block's, as a share of the
+    /// shorter of them.
+    pub fn new(voxels: [u32; 3], ground: [f64; 2], height: f32) -> Shape {
+        let long = ground[0].max(ground[1]).max(1e-30);
+        // (a strip of an image keeps a side to be seen)
+        let x = (ground[0] / long).max(0.02) as f32;
+        let y = (ground[1] / long).max(0.02) as f32;
+        Shape { voxels, size: [x, y, height * x.min(y)] }
+    }
+
+    /// The size of a voxel in the world.
+    pub fn voxel_size(&self) -> [f32; 3] {
+        std::array::from_fn(|a| self.size[a] / self.voxels[a].max(1) as f32)
+    }
+
+    /// A point in voxels (column east, row south, slot up) in the world, the box centred at the origin.
+    pub fn world(&self, v: [f32; 3]) -> [f32; 3] {
+        let s = self.voxel_size();
+        let half = self.voxels.map(|n| n as f32 / 2.0);
+        [(v[0] - half[0]) * s[0], (half[1] - v[1]) * s[1], (v[2] - half[2]) * s[2]]
+    }
+
+    /// The radius of the sphere around the box.
+    pub fn radius(&self) -> f32 {
+        0.5 * self.size.iter().map(|v| v * v).sum::<f32>().sqrt()
+    }
+}
+
+/// An orthographic camera looking at the box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    /// where it stands, degrees clockwise from north
+    pub azimuth: f32,
+    /// degrees above the ground, -90 to 90
+    pub elevation: f32,
+    /// 1: the whole box in the target
+    pub zoom: f32,
+    /// the point at the target's centre, in the world's units across and up the screen
+    pub pan: [f32; 2],
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Camera::isometric()
+    }
+}
+
+impl Camera {
+    pub fn looking_from(azimuth: f32, elevation: f32) -> Camera {
+        Camera { azimuth: azimuth.rem_euclid(360.0), elevation: elevation.clamp(-90.0, 90.0), zoom: 1.0, pan: [0.0; 2] }
+    }
+
+    pub fn isometric() -> Camera {
+        Camera::looking_from(135.0, 35.264)
+    }
+
+    pub fn top() -> Camera {
+        Camera::looking_from(180.0, 90.0)
+    }
+
+    pub fn south() -> Camera {
+        Camera::looking_from(180.0, 0.0)
+    }
+
+    pub fn east() -> Camera {
+        Camera::looking_from(90.0, 0.0)
+    }
+
+    /// Turned by these degrees; the elevation stops at straight above and below, so it never flips.
+    pub fn turn(&mut self, azimuth: f32, elevation: f32) {
+        self.azimuth = (self.azimuth + azimuth).rem_euclid(360.0);
+        self.elevation = (self.elevation + elevation).clamp(-90.0, 90.0);
+    }
+
+    /// The screen's right and up, and the way it looks, in the world.
+    pub fn basis(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        let (sa, ca) = self.azimuth.to_radians().sin_cos();
+        let (se, ce) = self.elevation.to_radians().sin_cos();
+        let f = [-sa * ce, -ca * ce, -se];
+        let r = [-ca, sa, 0.0];
+        let u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+        (r, u, f)
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// A camera on a box in a target of `image` pixels: where voxels fall in it, and each pixel's ray in voxels.
+#[derive(Clone, Copy, Debug)]
+pub struct Projection {
+    pub shape: Shape,
+    pub camera: Camera,
+    pub image: [f32; 2],
+    /// pixels per world unit
+    pub ppu: f32,
+    right: [f32; 3],
+    up: [f32; 3],
+    /// the ray of pixel (0, 0): its origin (outside the box), what a pixel right and down add, its direction
+    pub o: [f32; 3],
+    pub dx: [f32; 3],
+    pub dy: [f32; 3],
+    pub d: [f32; 3],
+}
+
+impl Projection {
+    pub fn new(camera: &Camera, shape: &Shape, image: [f32; 2]) -> Projection {
+        let (right, up, forward) = camera.basis();
+        let radius = shape.radius().max(1e-6);
+        // the same whatever the azimuth (turning does not change the size): the ground's half diagonal across, and
+        // what it and the height take up the screen at this elevation
+        let across = 0.5 * shape.size[0].hypot(shape.size[1]).max(1e-6);
+        let (se, ce) = camera.elevation.to_radians().sin_cos();
+        let up_half = (across * se.abs() + 0.5 * shape.size[2] * ce.abs()).max(1e-6);
+        let fit = (FILL[0] * image[0].max(1.0) / (2.0 * across)).min(FILL[1] * image[1].max(1.0) / (2.0 * up_half));
+        let ppu = fit * camera.zoom.max(1e-3);
+        let s = shape.voxel_size();
+        let half = shape.voxels.map(|n| n as f32 / 2.0);
+        // a direction in the world in voxels (rows grow southwards)
+        let lin = |v: [f32; 3]| [v[0] / s[0], -v[1] / s[1], v[2] / s[2]];
+        let a = camera.pan[0] - image[0] / 2.0 / ppu;
+        let b = camera.pan[1] + image[1] / 2.0 / ppu;
+        // back along the view, past the box wherever the camera is panned to
+        let back = 2.0 * radius + 1.0;
+        let p: [f32; 3] = std::array::from_fn(|k| right[k] * a + up[k] * b - forward[k] * back);
+        let at = lin(p);
+        let o = [at[0] + half[0], at[1] + half[1], at[2] + half[2]];
+        let dx = lin(right.map(|v| v / ppu));
+        let dy = lin(up.map(|v| -v / ppu));
+        let mut d = lin(forward);
+        // no component 0: its reciprocal is the walk's
+        let least = 1e-6 * d.iter().fold(0f32, |m, v| m.max(v.abs()));
+        for v in &mut d {
+            if v.abs() < least {
+                *v = least;
+            }
+        }
+        Projection { shape: *shape, camera: *camera, image, ppu, right, up, o, dx, dy, d }
+    }
+
+    /// Where a point in voxels falls in the target (pixels).
+    pub fn project(&self, v: [f32; 3]) -> [f32; 2] {
+        let w = self.shape.world(v);
+        [
+            self.image[0] / 2.0 + (dot(w, self.right) - self.camera.pan[0]) * self.ppu,
+            self.image[1] / 2.0 - (dot(w, self.up) - self.camera.pan[1]) * self.ppu,
+        ]
+    }
+
+    /// The origin of the ray through pixel `p` (continuous: a pixel's centre at its half), in voxels.
+    pub fn origin(&self, p: [f32; 2]) -> [f32; 3] {
+        std::array::from_fn(|a| self.o[a] + self.dx[a] * p[0] + self.dy[a] * p[1])
+    }
+
+    /// The camera zoomed by `factor`, the point under pixel `p` staying there.
+    pub fn zoomed_at(&self, factor: f32, p: [f32; 2]) -> Camera {
+        let mut c = self.camera;
+        c.zoom = (c.zoom * factor).clamp(0.2, 40.0);
+        let ppu = self.ppu * c.zoom / self.camera.zoom.max(1e-3);
+        let off = [p[0] - self.image[0] / 2.0, self.image[1] / 2.0 - p[1]];
+        for (pan, off) in c.pan.iter_mut().zip(off) {
+            *pan += off / self.ppu - off / ppu;
+        }
+        c
+    }
+
+    /// The camera with the picture moved by `d` pixels.
+    pub fn panned(&self, d: [f32; 2]) -> Camera {
+        let mut c = self.camera;
+        c.pan[0] -= d[0] / self.ppu;
+        c.pan[1] += d[1] / self.ppu;
+        c
+    }
+}
+
+/// The vertical axis' slots from the bottom up: a date each, or None in a break. `runs` are the ranges of dates
+/// without a break (a spectrum's), `gap` the empty slots between two of them. `first_on_top`: a spectrum, its
+/// shortest wavelength on top; else the last date on top.
+pub fn axis_slots(runs: &[(usize, usize)], first_on_top: bool, gap: usize) -> Vec<Option<usize>> {
+    let mut out = Vec::new();
+    for (k, &(a, b)) in runs.iter().enumerate() {
+        if k > 0 {
+            out.extend(std::iter::repeat_n(None, gap));
+        }
+        out.extend((a..b).map(Some));
+    }
+    if first_on_top {
+        out.reverse();
+    }
+    out
+}
+
+/// The data on the CPU as the shader reads it: the overview's dates and the slots (-1: nothing there).
+pub struct Voxels<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub slots: &'a [i32],
+    /// by date (a date without data: an empty slice, never in a slot)
+    pub layers: &'a [&'a [f32]],
+}
+
+impl Voxels<'_> {
+    fn at(&self, date: usize, x: usize, y: usize) -> f32 {
+        self.layers[date].get(y * self.w + x).copied().unwrap_or(f32::NAN)
+    }
+
+    /// Whether the pixel has a value at some shown date.
+    pub fn ever_valid(&self, x: usize, y: usize) -> bool {
+        self.slots.iter().any(|&t| t >= 0 && !self.at(t as usize, x, y).is_nan())
+    }
+}
+
+/// How the voxels are coloured (the map's).
+pub struct Paint<'a> {
+    pub show: Show,
+    pub range: [f32; 2],
+    pub lut: &'a [[u8; 4]; 256],
+    /// categorical data: CLASS_LUT_SIZE RGBA texels, as the map's table
+    pub classes: Option<&'a [u8]>,
+    /// a spectrum's top face: three dates and their stretch
+    pub rgb: Option<([usize; 3], [f32; 2])>,
+    pub bg: [f32; 4],
+}
+
+/// The voxel a ray meets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub x: usize,
+    pub y: usize,
+    /// the slot (0 the bottom) and its date
+    pub z: usize,
+    pub date: usize,
+    /// NaN for a gap
+    pub value: f32,
+    /// the axis the face met is across (2: the top or the bottom)
+    pub axis: usize,
+    /// a spectrum's top face, drawn as its composite: the three values
+    pub rgb: Option<[f32; 3]>,
+    /// how far inside the box the voxel is entered (world units; 0: on a face)
+    pub depth: f32,
+}
+
+fn class_color(table: &[u8], v: f32) -> [f32; 4] {
+    let c = (v + 0.5).floor() as i32;
+    if c >= 0 && (c as usize) < table.len() / 4 {
+        let t = &table[c as usize * 4..c as usize * 4 + 4];
+        std::array::from_fn(|k| f32::from(t[k]) / 255.0)
+    } else {
+        [0.5, 0.5, 0.5, 1.0]
+    }
+}
+
+/// The first voxel shown along the ray from `o` (in voxels, Projection::origin).
+pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> {
+    let dims = [v.w as i32, v.h as i32, v.slots.len() as i32];
+    let inv = d.map(|x| 1.0 / x);
+    let tn: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { 0.0 } else { dims[a] as f32 }) - o[a]) * inv[a]);
+    let tf: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { dims[a] as f32 } else { 0.0 }) - o[a]) * inv[a]);
+    let t0 = tn[0].max(tn[1]).max(tn[2].max(0.0));
+    let t1 = tf[0].min(tf[1]).min(tf[2]);
+    if t0.partial_cmp(&t1) != Some(std::cmp::Ordering::Less) {
+        return None;
+    }
+    let mut axis = if tn[0] >= tn[1] && tn[0] >= tn[2] {
+        0
+    } else if tn[1] >= tn[2] {
+        1
+    } else {
+        2
+    };
+    let mut cell: [i32; 3] = std::array::from_fn(|a| ((o[a] + d[a] * t0).floor() as i32).clamp(0, dims[a] - 1));
+    cell[axis] = if d[axis] > 0.0 { 0 } else { dims[axis] - 1 };
+    if let Some((dates, _)) = paint.rgb
+        && paint.show == Show::Values
+        && axis == 2
+        && d[2] < 0.0
+    {
+        let (x, y) = (cell[0] as usize, cell[1] as usize);
+        let rgb = dates.map(|t| v.at(t, x, y));
+        if rgb.iter().all(|c| !c.is_nan()) {
+            let z = cell[2] as usize;
+            let date = usize::try_from(v.slots[z]).unwrap_or(dates[2]);
+            let value = v.at(date, x, y);
+            return Some(Hit { x, y, z, date, value, axis, rgb: Some(rgb), depth: 0.0 });
+        }
+    }
+    loop {
+        let (x, y, z) = (cell[0] as usize, cell[1] as usize, cell[2] as usize);
+        if let Ok(date) = usize::try_from(v.slots[z]) {
+            let value = v.at(date, x, y);
+            let solid = match paint.show {
+                Show::Gaps => value.is_nan() && v.ever_valid(x, y),
+                Show::Values => !value.is_nan() && paint.classes.is_none_or(|t| class_color(t, value)[3] != 0.0),
+            };
+            if solid {
+                let into = (0..3)
+                    .map(|a| (cell[a] as f32 + if d[a] > 0.0 { 0.0 } else { 1.0 } - o[a]) * inv[a])
+                    .fold(f32::MIN, f32::max);
+                return Some(Hit { x, y, z, date, value, axis, rgb: None, depth: (into - t0).max(0.0) });
+            }
+        }
+        let tmax: [f32; 3] =
+            std::array::from_fn(|a| (cell[a] as f32 + if d[a] > 0.0 { 1.0 } else { 0.0 } - o[a]) * inv[a]);
+        let a = if tmax[0] <= tmax[1] && tmax[0] <= tmax[2] {
+            0
+        } else if tmax[1] <= tmax[2] {
+            1
+        } else {
+            2
+        };
+        cell[a] += if d[a] > 0.0 { 1 } else { -1 };
+        if cell[a] < 0 || cell[a] >= dims[a] {
+            return None;
+        }
+        axis = a;
+    }
+}
+
+fn norm(v: f32, range: [f32; 2]) -> f32 {
+    let hi = if range[1] > range[0] { range[1] } else { range[0] + 1e-6 };
+    ((v - range[0]) / (hi - range[0])).clamp(0.0, 1.0)
+}
+
+/// A colour of the colormap's 256, bilinear as the GPU samples it.
+fn lut_color(lut: &[[u8; 4]; 256], t: f32) -> [f32; 3] {
+    let f = t.clamp(0.0, 1.0) * 255.0;
+    let (a, b) = (lut[f.floor() as usize], lut[f.ceil() as usize]);
+    let k = f - f.floor();
+    std::array::from_fn(|c| (f32::from(a[c]) + (f32::from(b[c]) - f32::from(a[c])) * k) / 255.0)
+}
+
+/// The light of a slab's top seen through the break above it.
+const SHADOW: f32 = 0.35;
+
+/// A gap's light: full on a face of the box; inside it, seen through voxels with values, dim and dimmer with
+/// depth. Without it a few gaps scattered in a deep box make it one flat block.
+fn gap_light(depth: f32) -> f32 {
+    if depth > 1e-4 { 0.22 + 0.30 * (-depth * 8.0).exp() } else { 1.0 }
+}
+
+/// The colour (0-1) of the voxel met.
+pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit) -> [f32; 3] {
+    if let (Some(rgb), Some((_, range))) = (hit.rgb, paint.rgb) {
+        return rgb.map(|x| norm(x, range));
+    }
+    let shade = match hit.axis {
+        2 if p.d[2] < 0.0 => 1.0,
+        2 => 0.70,
+        0 => 0.80,
+        _ => 0.90,
+    };
+    if paint.show == Show::Gaps {
+        let shade = shade * gap_light(hit.depth);
+        return WARM.map(|c| f32::from(c) / 255.0 * shade);
+    }
+    // the top of the slab under a break (an empty slot), seen through it: in its shadow, so the break reads as a
+    // gap and not as a bright line (nodata's holes are left lit: a rotated footprint is seen inside the box too)
+    let under = hit.axis == 2 && hit.depth > 1e-4 && v.slots.get(hit.z + 1).is_some_and(|&t| t < 0);
+    let shade = if under { shade * SHADOW } else { shade };
+    let mut value = hit.value;
+    if let Some(table) = paint.classes {
+        let c = class_color(table, value);
+        return [c[0] * shade, c[1] * shade, c[2] * shade];
+    }
+    if hit.axis != 2 {
+        let n = hit.axis;
+        let along_x = (p.dx[2] - p.d[2] * p.dx[n] / p.d[n]).abs();
+        let along_y = (p.dy[2] - p.d[2] * p.dy[n] / p.d[n]).abs();
+        let footprint = along_x.max(along_y);
+        if footprint >= 1.5 {
+            let count = (footprint + 0.5).min(MAX_AVERAGE) as i32;
+            let first = hit.z as i32 - count / 2;
+            let (mut sum, mut k) = (0.0f32, 0.0f32);
+            for z in (first..first + count).filter(|&z| z >= 0 && (z as usize) < v.slots.len()) {
+                let Ok(t) = usize::try_from(v.slots[z as usize]) else { continue };
+                let x = v.at(t, hit.x, hit.y);
+                if x.is_nan() {
+                    continue;
+                }
+                sum += x;
+                k += 1.0;
+            }
+            if k > 0.0 {
+                value = sum / k;
+            }
+        }
+    }
+    lut_color(paint.lut, norm(value, paint.range)).map(|c| c * shade)
+}
+
+/// The cube drawn on the CPU as the shader draws it (RGBA, rows from the top), `rays` rays along each side of a
+/// pixel: the reference of the tests.
+pub fn render(v: &Voxels, paint: &Paint, p: &Projection, rays: u32) -> Vec<u8> {
+    let (w, h) = (p.image[0] as usize, p.image[1] as usize);
+    let n = rays.max(1);
+    let mut out = Vec::with_capacity(w * h * 4);
+    for py in 0..h {
+        for px in 0..w {
+            let mut sum = [0.0f32; 3];
+            let mut met = 0.0f32;
+            for j in 0..n {
+                for i in 0..n {
+                    let at = [
+                        px as f32 + 0.5 + (i as f32 + 0.5) / n as f32 - 0.5,
+                        py as f32 + 0.5 + (j as f32 + 0.5) / n as f32 - 0.5,
+                    ];
+                    let hit = walk(v, paint, p.origin(at), p.d);
+                    met += if hit.is_some() { 1.0 } else { 0.0 };
+                    let c = hit.map_or([paint.bg[0], paint.bg[1], paint.bg[2]], |hit| color(v, paint, p, &hit));
+                    for (s, c) in sum.iter_mut().zip(c) {
+                        *s += c;
+                    }
+                }
+            }
+            out.extend(sum.map(|s| (s / (n * n) as f32 * 255.0).round() as u8));
+            let alpha = paint.bg[3] + (1.0 - paint.bg[3]) * met / (n * n) as f32;
+            out.push((alpha * 255.0).round() as u8);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The GPU
+// ---------------------------------------------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    o: [f32; 4],
+    dx: [f32; 4],
+    dy: [f32; 4],
+    d: [f32; 4],
+    size: [u32; 4],
+    rgb: [i32; 4],
+    range: [f32; 4],
+    bg: [f32; 4],
+    flags: [u32; 4],
+}
+
+/// One picture of the cube.
+pub struct Picture<'a> {
+    pub projection: Projection,
+    /// the date of each slot, bottom to top (-1: nothing there): as many as the projection's shape has
+    pub slots: &'a [i32],
+    pub show: Show,
+    pub range: [f32; 2],
+    pub cmap: usize,
+    pub classes: Option<&'a GpuTexture>,
+    pub rgb: Option<([usize; 3], [f32; 2])>,
+    pub bg: [f32; 4],
+    /// rays along each side of a pixel (1 while the camera moves, 2 when still)
+    pub rays: u32,
+    /// skip bricks with nothing to show (once every date is on the GPU: they are made then, and again when the
+    /// slots or the texture change)
+    pub bricks: bool,
+}
+
+struct Bricks {
+    /// the texture of the dates and the slots they were made from
+    key: (u64, u64),
+    view: wgpu::TextureView,
+    bytes: usize,
+}
+
+/// The cube's pipelines and what they keep on the GPU: made when first asked for.
+pub struct Renderer {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    brick_pipeline: wgpu::ComputePipeline,
+    brick_layout: wgpu::BindGroupLayout,
+    uniform: wgpu::Buffer,
+    no_bricks: wgpu::TextureView,
+    bricks: Option<Bricks>,
+    slots: Option<(Vec<i32>, wgpu::Buffer)>,
+}
+
+fn brick_texture(d: &wgpu::Device, size: [u32; 3]) -> wgpu::Texture {
+    d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cube bricks"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    })
+}
+
+impl Renderer {
+    pub fn new(gpu: &Gpu) -> Renderer {
+        let d = &gpu.device;
+        let frag = wgpu::ShaderStages::FRAGMENT;
+        let compute = wgpu::ShaderStages::COMPUTE;
+        let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let d2 = wgpu::TextureViewDimension::D2;
+        let array = wgpu::TextureViewDimension::D2Array;
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cube3d"),
+            entries: &[
+                buffer_entry(0, frag, wgpu::BufferBindingType::Uniform, false),
+                tex_entry(1, frag, array, false),
+                tex_entry(2, frag, d2, false),
+                buffer_entry(3, frag, read, false),
+                tex_entry(4, frag, wgpu::TextureViewDimension::D3, false),
+                tex_entry(5, frag, d2, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: frag,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                tex_entry(7, frag, d2, false),
+            ],
+        });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cube3d"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cube3d.wgsl").into()),
+        });
+        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cube3d"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cube3d"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: TARGET_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let brick_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cube bricks"),
+            entries: &[
+                tex_entry(0, compute, array, false),
+                buffer_entry(1, compute, read, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: compute,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                    },
+                    count: None,
+                },
+                tex_entry(3, compute, d2, false),
+            ],
+        });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cube bricks"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("cube3d_bricks.wgsl").into()),
+        });
+        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cube bricks"),
+            bind_group_layouts: &[Some(&brick_layout)],
+            immediate_size: 0,
+        });
+        let brick_pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("cube bricks"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let uniform = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cube3d"),
+            size: size_of::<Params>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let no_bricks = brick_texture(d, [1, 1, 1]).create_view(&Default::default());
+        Renderer { pipeline, layout, brick_pipeline, brick_layout, uniform, no_bricks, bricks: None, slots: None }
+    }
+
+    /// Bytes on the GPU besides the dates and the target: the bricks, the slots and the parameters.
+    pub fn bytes(&self) -> usize {
+        self.bricks.as_ref().map_or(0, |b| b.bytes)
+            + self.slots.as_ref().map_or(0, |s| s.0.len() * 4)
+            + size_of::<Params>()
+    }
+
+    /// Whether the last picture could skip bricks.
+    pub fn has_bricks(&self) -> bool {
+        self.bricks.is_some()
+    }
+
+    /// The bricks thrown away, to be made again: also for the caller to do when the statistics over time (which
+    /// say which pixels can have gaps) were computed again.
+    pub fn drop_bricks(&mut self) {
+        self.bricks = None;
+    }
+
+    /// Draws the picture into target `slot` of `size` pixels (made if needed).
+    pub fn draw(&mut self, gpu: &mut Gpu, slot: i32, size: [u32; 2], cube: &GpuCube, p: &Picture) {
+        let voxels = p.projection.shape.voxels;
+        if p.slots.is_empty() || voxels != [cube.w, cube.h, p.slots.len() as u32] {
+            return;
+        }
+        if p.slots.iter().any(|&t| t >= cube.t as i32) {
+            return;
+        }
+        gpu.ensure_target(slot, size);
+        let cmap = gpu.colormap(p.cmap);
+        let Some(target) = gpu.targets.get(&slot) else { return };
+        let d = &gpu.device;
+        let mut enc = d.create_command_encoder(&Default::default());
+        if self.slots.as_ref().is_none_or(|s| s.0 != p.slots) {
+            let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cube slots"),
+                contents: bytemuck::cast_slice(p.slots),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            self.slots = Some((p.slots.to_vec(), buffer));
+        }
+        let Some((_, slots)) = &self.slots else { return };
+        let view = cube.texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let count: [u32; 3] = std::array::from_fn(|a| voxels[a].div_ceil(BRICK[a]));
+        let stats = cube.stats[0].create_view(&Default::default());
+        // (OpenGL: bricks written there by wgpu 30 gave a wrong picture; the walk is the same without them)
+        let bricks = p.bricks && !gpu.gl && count.iter().all(|&n| n <= d.limits().max_texture_dimension_3d);
+        if bricks {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            p.slots.hash(&mut h);
+            let key = (cube.id, h.finish());
+            if self.bricks.as_ref().is_none_or(|b| b.key != key) {
+                let texture = brick_texture(d, count);
+                let out = texture.create_view(&Default::default());
+                let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("cube bricks"),
+                    layout: &self.brick_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: slots.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&stats) },
+                    ],
+                });
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("cube bricks"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.brick_pipeline);
+                    pass.set_bind_group(0, &group, &[]);
+                    let [x, y, z] = count.map(|n| n.div_ceil(4));
+                    pass.dispatch_workgroups(x, y, z);
+                }
+                let bytes = count.iter().map(|&n| n as usize).product::<usize>() * 16;
+                self.bricks = Some(Bricks { key, view: out, bytes });
+            }
+        }
+        let pr = &p.projection;
+        let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+        let fix = |r: [f32; 2]| [r[0], if r[1] > r[0] { r[1] } else { r[0] + 1e-6 }];
+        let range = fix(p.range);
+        let (rgb, rgb_range) = match p.rgb {
+            Some((t, r)) if t.iter().all(|&t| t < cube.t as usize) => {
+                ([t[0] as i32, t[1] as i32, t[2] as i32, 1], fix(r))
+            }
+            _ => ([0; 4], [0.0, 1.0]),
+        };
+        let params = Params {
+            o: wide(pr.o),
+            dx: wide(pr.dx),
+            dy: wide(pr.dy),
+            d: wide(pr.d),
+            size: [voxels[0], voxels[1], voxels[2], 0],
+            rgb,
+            range: [range[0], range[1], rgb_range[0], rgb_range[1]],
+            bg: p.bg,
+            flags: [
+                u32::from(p.show == Show::Gaps),
+                u32::from(p.classes.is_some()),
+                u32::from(bricks),
+                p.rays.clamp(1, 4),
+            ],
+        };
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
+        let bricks_view = match &self.bricks {
+            Some(b) if bricks => &b.view,
+            _ => &self.no_bricks,
+        };
+        let tv = wgpu::BindingResource::TextureView;
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cube3d"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: tv(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: tv(&stats) },
+                wgpu::BindGroupEntry { binding: 3, resource: slots.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: tv(bricks_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: tv(&cmap.view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&gpu.linear_sampler) },
+                wgpu::BindGroupEntry { binding: 7, resource: tv(&p.classes.unwrap_or(&gpu.dummy_rgba).view) },
+            ],
+        });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cube3d"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        gpu.queue.submit([enc.finish()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape() -> Shape {
+        Shape::new([40, 30, 12], [4000.0, 3000.0], 0.7)
+    }
+
+    #[test]
+    fn projected_points_are_on_their_rays() {
+        let shape = shape();
+        for (az, el) in [(135.0, 35.0), (10.0, -20.0), (180.0, 90.0), (90.0, 0.0), (300.0, 62.0)] {
+            let mut camera = Camera::looking_from(az, el);
+            camera.zoom = 1.7;
+            camera.pan = [0.1, -0.05];
+            let p = Projection::new(&camera, &shape, [640.0, 400.0]);
+            for v in [[0.0, 0.0, 0.0], [40.0, 30.0, 12.0], [7.5, 21.0, 3.25]] {
+                let o = p.origin(p.project(v));
+                // the distance in the world from the point to the ray
+                let (w, a) = (shape.world(v), shape.world(o));
+                let far = shape.world(std::array::from_fn(|k| o[k] + p.d[k]));
+                let f: [f32; 3] = std::array::from_fn(|k| far[k] - a[k]);
+                let q: [f32; 3] = std::array::from_fn(|k| w[k] - a[k]);
+                let along = dot(q, f) / dot(f, f);
+                let off: [f32; 3] = std::array::from_fn(|k| q[k] - f[k] * along);
+                assert!(dot(off, off).sqrt() < 1e-3, "az {az} el {el} {v:?}: {off:?}");
+                assert!(along > 0.0, "the point is in front of the origin");
+            }
+        }
+    }
+
+    #[test]
+    fn the_preset_views_look_the_right_way() {
+        let shape = shape();
+        let p = Projection::new(&Camera::top(), &shape, [400.0, 400.0]);
+        // east is right, north is up
+        assert!(p.project([40.0, 15.0, 12.0])[0] > p.project([0.0, 15.0, 12.0])[0]);
+        assert!(p.project([20.0, 0.0, 12.0])[1] < p.project([20.0, 30.0, 12.0])[1]);
+        let p = Projection::new(&Camera::south(), &shape, [400.0, 400.0]);
+        assert!(p.project([40.0, 30.0, 0.0])[0] > p.project([0.0, 30.0, 0.0])[0]);
+        assert!(p.project([0.0, 30.0, 12.0])[1] < p.project([0.0, 30.0, 0.0])[1]);
+        let p = Projection::new(&Camera::east(), &shape, [400.0, 400.0]);
+        // from the east, north is right
+        assert!(p.project([40.0, 0.0, 0.0])[0] > p.project([40.0, 30.0, 0.0])[0]);
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        let shape = shape();
+        let p = Projection::new(&Camera::isometric(), &shape, [500.0, 300.0]);
+        let v = [40.0, 30.0, 12.0];
+        let at = p.project(v);
+        let q = Projection::new(&p.zoomed_at(2.5, at), &shape, [500.0, 300.0]);
+        let got = q.project(v);
+        assert!((got[0] - at[0]).abs() < 0.01 && (got[1] - at[1]).abs() < 0.01, "{at:?} {got:?}");
+        let r = Projection::new(&p.panned([12.0, -7.0]), &shape, [500.0, 300.0]);
+        let moved = r.project(v);
+        assert!((moved[0] - at[0] - 12.0).abs() < 0.01 && (moved[1] - at[1] + 7.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn slots_of_a_series_and_of_a_spectrum() {
+        assert_eq!(axis_slots(&[(0, 3)], false, 2), [Some(0), Some(1), Some(2)]);
+        // the shortest wavelength (the first band) on top, the break between the runs
+        assert_eq!(axis_slots(&[(0, 2), (2, 3)], true, 1), [Some(2), None, Some(1), Some(0)]);
+    }
+}

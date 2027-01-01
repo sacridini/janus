@@ -6,6 +6,7 @@
 //! source (WGSL) for every system.
 
 pub mod colormaps;
+pub mod cube3d;
 pub mod phase;
 
 pub mod vector;
@@ -267,6 +268,8 @@ impl StatsJob {
 /// A series' cube on the GPU: the overview's dates, their times (years since the first; NaN = outside the season)
 /// and the statistics.
 pub struct GpuCube {
+    /// its own among the cubes made: what tells the 3D cube that the texture changed
+    id: u64,
     pub w: u32,
     pub h: u32,
     pub t: u32,
@@ -283,6 +286,9 @@ pub struct GpuCube {
     /// the dates are stored as 16-bit floats (create_cube_with)
     half: bool,
 }
+
+/// The next cube's id.
+static CUBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether every value is stored exactly as a 16-bit float (NaN, the nodata, included): integers up to 2048 are,
 /// so the values of an 8-bit raster are.
@@ -460,6 +466,8 @@ pub struct Gpu {
     /// the least layers of a cube's texture array: 2 on OpenGL, where wgpu makes a texture of one layer a plain
     /// 2D texture that cannot be viewed as an array (set_backend); 1 elsewhere
     min_layers: u32,
+    /// running on OpenGL (set_backend)
+    gl: bool,
     dummy_r32: GpuTexture,
     dummy_rgba: GpuTexture,
     dummy_rg32: GpuTexture,
@@ -739,6 +747,7 @@ impl Gpu {
             colormaps: RefCell::new(HashMap::new()),
             no_cube: None,
             min_layers: 2,
+            gl: false,
             dummy_r32,
             dummy_rgba,
             dummy_rg32,
@@ -755,6 +764,7 @@ impl Gpu {
     /// as a layer of its own took twice its size on the GPU).
     pub fn set_backend(&mut self, backend: wgpu::Backend) {
         self.min_layers = if backend == wgpu::Backend::Gl { 2 } else { 1 };
+        self.gl = backend == wgpu::Backend::Gl;
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -913,6 +923,7 @@ impl Gpu {
             ],
         });
         GpuCube {
+            id: CUBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             w,
             h,
             t,

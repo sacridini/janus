@@ -1,0 +1,293 @@
+// The 3D cube (cube3d.rs): the series or the spectrum as an opaque block, x the columns, y the rows, z the slots
+// of the time (or wavelength) axis, bottom to top. One triangle covers the target; each fragment walks an
+// orthographic ray through the grid voxel by voxel (Amanatides and Woo) to the first voxel that is shown, reading
+// the map's own texture of the dates. Bricks with nothing to show are crossed in one step. The CPU's walk and
+// colours (cube3d.rs) are the same operations in the same order.
+
+struct Params {
+    o: vec4<f32>,      // the ray's origin at the target's pixel (0, 0), in voxels
+    dx: vec4<f32>,     // what a pixel to the right adds to it
+    dy: vec4<f32>,     // what a pixel down adds to it
+    d: vec4<f32>,      // the rays' direction (all parallel), no component 0
+    size: vec4<u32>,   // columns, rows, slots
+    rgb: vec4<i32>,    // the top face's composite: three dates; w 1: on
+    range: vec4<f32>,  // x, y the colormap's range; z, w the composite's
+    bg: vec4<f32>,
+    flags: vec4<u32>,  // x 0 values, 1 gaps; y classes; z bricks; w rays a pixel along each side
+};
+
+@group(0) @binding(0) var<uniform> u: Params;
+@group(0) @binding(1) var cube: texture_2d_array<f32>;
+@group(0) @binding(2) var stats0: texture_2d<f32>;
+// the date of each slot, bottom to top; -1: nothing there (a break of the spectrum, a date not read or out of
+// the season)
+@group(0) @binding(3) var<storage, read> slots: array<i32>;
+// per brick of 8 x 8 x 4 voxels: min, max, has nodata, has a value
+@group(0) @binding(4) var bricks: texture_3d<f32>;
+@group(0) @binding(5) var cmap: texture_2d<f32>;
+@group(0) @binding(6) var cmap_sampler: sampler;
+@group(0) @binding(7) var class_lut: texture_2d<f32>;
+
+const BRICK: vec3<i32> = vec3<i32>(8, 8, 4);
+// the light of a slab's top seen through the break above it
+const SHADOW: f32 = 0.35;
+const WARM: vec3<f32> = vec3<f32>(0.90980392, 0.50196078, 0.17254902);
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let c = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(c * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// NaN by its bits: compilers may fold x != x away.
+fn is_nan(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u;
+}
+
+fn value_at(p: vec2<i32>, lay: i32) -> f32 {
+    return textureLoad(cube, p, lay, 0).r;
+}
+
+fn class_color(v: f32) -> vec4<f32> {
+    let c = i32(floor(v + 0.5));
+    let n = i32(textureDimensions(class_lut).x);
+    if (c >= 0 && c < n) {
+        return textureLoad(class_lut, vec2<i32>(c, 0), 0);
+    }
+    return vec4<f32>(0.5, 0.5, 0.5, 1.0);
+}
+
+// Whether the voxel is shown.
+fn solid(cell: vec3<i32>) -> bool {
+    let lay = slots[cell.z];
+    if (lay < 0) {
+        return false;
+    }
+    let v = value_at(cell.xy, lay);
+    if (u.flags.x == 1u) {
+        // a gap of a pixel that has a value at some date
+        return is_nan(v) && textureLoad(stats0, cell.xy, 0).w > 0.0;
+    }
+    if (is_nan(v)) {
+        return false;
+    }
+    if (u.flags.y == 1u) {
+        return class_color(v).a != 0.0;
+    }
+    return true;
+}
+
+fn norm(v: f32, lo: f32, hi: f32) -> f32 {
+    return clamp((v - lo) / (hi - lo), 0.0, 1.0);
+}
+
+// The top at its colour (as the map's), the other faces a little darker, the hue kept.
+fn face_shade(axis: i32, dz: f32) -> f32 {
+    if (axis == 2) {
+        return select(0.70, 1.0, dz < 0.0);
+    }
+    if (axis == 0) {
+        return 0.80;
+    }
+    return 0.90;
+}
+
+// A gap's light: full on a face of the box; inside it, seen through voxels with values, dim and dimmer with
+// depth.
+fn gap_light(depth: f32) -> f32 {
+    if (depth > 1e-4) {
+        return 0.22 + 0.30 * exp(-depth * 8.0);
+    }
+    return 1.0;
+}
+
+// The colour of a shown voxel entered through a face across `axis`, `depth` inside the box.
+fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32) -> vec3<f32> {
+    let d = u.d.xyz;
+    let shade = face_shade(axis, d.z);
+    if (u.flags.x == 1u) {
+        return WARM * shade * gap_light(depth);
+    }
+    // the top of the slab under a break (an empty slot), seen through it: in its shadow
+    var light = shade;
+    if (axis == 2 && depth > 1e-4 && cell.z + 1 < i32(u.size.z)) {
+        if (slots[cell.z + 1] < 0) {
+            light = shade * SHADOW;
+        }
+    }
+    var v = value_at(cell.xy, slots[cell.z]);
+    if (u.flags.y == 1u) {
+        return class_color(v).rgb * light;
+    }
+    if (axis != 2) {
+        // on a side face where several dates fall within a pixel: their mean around the hit, so that dense series
+        // do not shimmer
+        // (the face's own axis, x or y; no vector is indexed by a variable anywhere here: Direct3D's FXC
+        // compiler refuses that inside loops)
+        let across = select(vec3<f32>(u.dx.y, u.dy.y, d.y), vec3<f32>(u.dx.x, u.dy.x, d.x), axis == 0);
+        let along_x = abs(u.dx.z - d.z * across.x / across.z);
+        let along_y = abs(u.dy.z - d.z * across.y / across.z);
+        let footprint = max(along_x, along_y);
+        if (footprint >= 1.5) {
+            let count = i32(min(footprint + 0.5, 16.0));
+            let first = cell.z - count / 2;
+            var sum = 0.0;
+            var n = 0.0;
+            for (var k = 0; k < count; k++) {
+                let z = first + k;
+                if (z < 0 || z >= i32(u.size.z)) { continue; }
+                let lay = slots[z];
+                if (lay < 0) { continue; }
+                let x = value_at(cell.xy, lay);
+                if (is_nan(x)) { continue; }
+                sum += x;
+                n += 1.0;
+            }
+            if (n > 0.0) {
+                v = sum / n;
+            }
+        }
+    }
+    let t = norm(v, u.range.x, u.range.y);
+    let c = textureSampleLevel(cmap, cmap_sampler, vec2<f32>(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5), 0.0);
+    return c.rgb * light;
+}
+
+// Whether the voxel walk would have crossed the boundary `plane` of axis `b` before it crosses, at `te`, one of
+// axis `a` (ties go to the lower axis).
+fn crossed(plane: i32, o: f32, inv: f32, te: f32, b: i32, a: i32) -> bool {
+    let t = (f32(plane) - o) * inv;
+    return t < te || (t == te && b < a);
+}
+
+// The cell along axis `b`, within a brick's lo..hi, that the voxel walk would be in at `te`: the floor of the
+// point, moved by one where rounding put it on the wrong side of a boundary.
+fn cell_at(o: f32, d: f32, inv: f32, te: f32, lo: i32, hi: i32, b: i32, a: i32) -> i32 {
+    var c = clamp(i32(floor(o + d * te)), lo, hi - 1);
+    if (d > 0.0) {
+        if (c < hi - 1 && crossed(c + 1, o, inv, te, b, a)) {
+            c += 1;
+        } else if (c > lo && !crossed(c, o, inv, te, b, a)) {
+            c -= 1;
+        }
+    } else {
+        if (c > lo && crossed(c, o, inv, te, b, a)) {
+            c -= 1;
+        } else if (c < hi - 1 && !crossed(c + 1, o, inv, te, b, a)) {
+            c += 1;
+        }
+    }
+    return c;
+}
+
+// The axis of the first boundary met: the least of the three, ties to the lower axis.
+fn first_axis(t: vec3<f32>) -> i32 {
+    if (t.x <= t.y && t.x <= t.z) {
+        return 0;
+    }
+    if (t.y <= t.z) {
+        return 1;
+    }
+    return 2;
+}
+
+fn one_axis(a: i32) -> vec3<bool> {
+    return vec3<i32>(a) == vec3<i32>(0, 1, 2);
+}
+
+// The colour the ray from `o` meets (a: 1), or nothing (a: 0).
+fn trace(o: vec3<f32>) -> vec4<f32> {
+    let d = u.d.xyz;
+    let inv = vec3<f32>(1.0) / d;
+    let dims = vec3<i32>(u.size.xyz);
+    let forward = d > vec3<f32>(0.0);
+    let tn = (select(vec3<f32>(dims), vec3<f32>(0.0), forward) - o) * inv;
+    let tf = (select(vec3<f32>(0.0), vec3<f32>(dims), forward) - o) * inv;
+    let t0 = max(max(tn.x, tn.y), max(tn.z, 0.0));
+    let t1 = min(min(tf.x, tf.y), tf.z);
+    if (!(t0 < t1)) {
+        return vec4<f32>(0.0);
+    }
+    var axis = 2;
+    if (tn.x >= tn.y && tn.x >= tn.z) {
+        axis = 0;
+    } else if (tn.y >= tn.z) {
+        axis = 1;
+    }
+    var cell = clamp(vec3<i32>(floor(o + d * t0)), vec3<i32>(0), dims - 1);
+    cell = select(cell, select(dims - 1, vec3<i32>(0), forward), one_axis(axis));
+    // the top face of a spectrum: its composite
+    if (u.rgb.w == 1 && u.flags.x == 0u && axis == 2 && d.z < 0.0) {
+        let r = value_at(cell.xy, u.rgb.x);
+        let g = value_at(cell.xy, u.rgb.y);
+        let b = value_at(cell.xy, u.rgb.z);
+        if (!(is_nan(r) || is_nan(g) || is_nan(b))) {
+            let lo = u.range.z;
+            let hi = u.range.w;
+            return vec4<f32>(norm(r, lo, hi), norm(g, lo, hi), norm(b, lo, hi), 1.0);
+        }
+    }
+    let stp = select(vec3<i32>(-1), vec3<i32>(1), forward);
+    let off = select(vec3<f32>(0.0), vec3<f32>(1.0), forward);
+    var checked = vec3<i32>(-1);
+    let limit = dims.x + dims.y + dims.z + 3;
+    for (var it = 0; it < limit; it++) {
+        if (u.flags.z == 1u) {
+            let brick = cell / BRICK;
+            if (any(brick != checked)) {
+                let info = textureLoad(bricks, brick, 0);
+                let has = select(info.w, info.z, u.flags.x == 1u);
+                if (has == 0.0) {
+                    // across the brick in one step, into the cell the voxel walk would reach
+                    let lo = brick * BRICK;
+                    let hi = min(lo + BRICK, dims);
+                    let bt = (vec3<f32>(select(lo, hi, forward)) - o) * inv;
+                    let a = first_axis(bt);
+                    let te = min(min(bt.x, bt.y), bt.z);
+                    let within = vec3<i32>(
+                        cell_at(o.x, d.x, inv.x, te, lo.x, hi.x, 0, a),
+                        cell_at(o.y, d.y, inv.y, te, lo.y, hi.y, 1, a),
+                        cell_at(o.z, d.z, inv.z, te, lo.z, hi.z, 2, a),
+                    );
+                    cell = select(within, select(lo - 1, hi, forward), one_axis(a));
+                    if (any(cell < vec3<i32>(0)) || any(cell >= dims)) {
+                        break;
+                    }
+                    axis = a;
+                    continue;
+                }
+                checked = brick;
+            }
+        }
+        if (solid(cell)) {
+            let tin = (vec3<f32>(cell) + select(vec3<f32>(1.0), vec3<f32>(0.0), forward) - o) * inv;
+            let depth = max(max(max(tin.x, tin.y), tin.z) - t0, 0.0);
+            return vec4<f32>(voxel_color(cell, axis, depth), 1.0);
+        }
+        let a = first_axis((vec3<f32>(cell) + off - o) * inv);
+        cell = select(cell, cell + stp, one_axis(a));
+        if (any(cell < vec3<i32>(0)) || any(cell >= dims)) {
+            break;
+        }
+        axis = a;
+    }
+    return vec4<f32>(0.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = i32(u.flags.w);
+    var sum = vec3<f32>(0.0);
+    var met = 0.0;
+    for (var j = 0; j < n; j++) {
+        for (var i = 0; i < n; i++) {
+            let p = pos.xy + (vec2<f32>(f32(i), f32(j)) + 0.5) / f32(n) - 0.5;
+            let o = u.o.xyz + u.dx.xyz * p.x + u.dy.xyz * p.y;
+            let c = trace(o);
+            sum += select(u.bg.rgb, c.rgb, c.a > 0.0);
+            met += c.a;
+        }
+    }
+    // premultiplied, as egui reads it: over a see-through background the block stays opaque
+    return vec4<f32>(sum / f32(n * n), mix(u.bg.a, 1.0, met / f32(n * n)));
+}

@@ -1366,6 +1366,14 @@ harmonizada, *Copy Python*, *Use in Time series analysis*). Tools → *Analysis-
 | 61 | 1.20.0 | **A série ao lado do clima**: eixo Y da direita, deslocar pela defasagem do `corr`; CHIRPS (ERA5 do Planetary Computer acaba em 2020-12: fora) para a área do mapa | concluída |
 | 62 | 1.20.0 | **Calibrar os parâmetros nas amostras**: busca por hipercubo latino nos pontos rotulados, omissão × comissão e datas, frente de Pareto, parâmetros que importam, pontos de calibração separados dos da acurácia | concluída |
 | 63 | 1.21.0 | **EOF temporal e correlação com defasagem**: os modos das anomalias como mapas, componentes, North, varimax; o r de cada pixel com uma série motora (chuva do CHIRPS), a melhor defasagem, o p com o n efetivo e o FDR; a aba Analysis → Modes | concluída |
+| 64 | — | **Cubo 3D, protótipo**: bloco opaco lido da textura que já está na GPU, câmera, eixos, as vistas Valores e Falhas; aprovado pelo usuário | concluída |
+| 65 | — | **Cubo, seleção**: plano de corte ligado à data ou banda, histograma e filtro de valores, destaque no mapa | planejada |
+| 66 | — | **Cubo, vistas rápidas**: Anomalia pela média e Mudança | planejada |
+| 67 | — | **Cubo, lugar**: recorte, ROI, pinos, Cortina; resolução total em área pequena | planejada |
+| 68 | — | **Cubo, adaptação**: placas, bandas de uma data, classes e radar | planejada |
+| 69 | — | **Cubo, vistas de tempo e resumo da série**: Anomalia por mês, Primeira vez, Anos lado a lado | planejada |
+| 70 | — | **Cubo, Terreno**: a imagem da data sobre o modelo de elevação | planejada |
+| 71 | — | **Cubo, acabamento**: animação girando, PNG, janela separada, guia e autoteste | planejada |
 
 Ordem decidida em 2026-10-08: as fases 10–13 em paralelo (um sub-agente por
 fase, cada um num worktree; o merge, os testes e a versão são feitos fase a
@@ -1792,8 +1800,8 @@ O que funcionou: visões ligadas ao mapa que respondem uma pergunta simples (o
 mapa de similaridade: "onde mais isso aconteceu?"). O que não funcionou e foi
 tirado antes de entrar numa versão: o **cubo espaço-tempo em 3D** (volume, depois
 bloco/superfície/fatias: "achei ruim") e a **matriz de recorrência** (difícil
-de ler; virou o mapa de similaridade). Não propor de novo visões em 3D nem
-gráficos abstratos.
+de ler; virou o mapa de similaridade). Não propor de novo gráficos abstratos. O
+cubo 3D voltou em 2027-01-01, a pedido, como ferramenta de análise: fases 64–71.
 
 Já existem: swipe, lupa, RGB de três datas, composição, diferença, transecto
 (Hovmöller), Seasonal, Cycles, Bands, Atlas, Similarity, fenologia (ferramenta
@@ -3320,6 +3328,71 @@ independentes para a maior: 58, 59, 60, 61, 62.
   de teste do `janus-zeit` (alocador do sistema) leva 33 s no BFAST, 2,8× o do
   binário do app (mimalloc, como a extensão do zeit-cdts). O guia do site
   (Rondônia) ficou para depois (feito: `tune.html`, 1.21.0). Roadmap: concluída (1.20.0).
+
+### Cubo 3D: conhecer a série antes de analisar (fases 64–71, 2027-01-01)
+
+Pedido e aprovado em 2027-01-01, depois de ver o cubo do HyperCoast
+(https://github.com/opengeos/HyperCoast). Aba Analysis → Cube. Anos lado a lado é a vista a cortar se
+alguma sobrar: a aba Seasonal já cobre parte dela.
+
+**Objetivo:** uma aba para entender os dados antes de rodar BFAST, CCDC ou LandTrendr: onde há falhas, o que é sazonal, o que é anormal, quando mudou. O mesmo cubo serve para escolher a imagem e filtrar valores.
+
+**O que muda em relação ao cubo recusado em outubro:** aquele era para olhar. Este é opaco e nítido (sem névoa de volume), cada vista responde a uma pergunta e cada gesto age no mapa, no gráfico e na barra de tempo.
+
+#### Por que será mais rápido que o do HyperCoast
+Ele monta o volume na memória com o PyVista, e os exemplos recortam pedaços pequenos da cena. Aqui:
+- **Sem cópia dos dados:** a série exibida já está na GPU, uma camada por data. Um shader novo (WGSL) lê essa mesma textura, sem malha 3D.
+- **Um só desenho para tudo:** cada pixel da tela percorre o cubo até o primeiro voxel visível. Corte, filtro e vistas só mudam o que é visível e a cor.
+- **Pula o vazio:** mínimo e máximo por bloquinho de 8 × 8 × 4, calculados uma vez. Mexer no filtro não recalcula nada.
+- **Sem chuvisco:** com muitas datas por pixel da tela, usa a média delas em vez de sortear uma.
+- **Só redesenha quando algo muda,** com menos resolução durante o giro em placas fracas. Meta: 60 quadros/s em 1080p, a medir na fase 64.
+
+#### Vistas (cada uma responde a uma pergunta)
+- **Valores:** como é a série? O cubo nas cores do mapa.
+- **Falhas:** onde e quando faltam dados? Só nuvem e nodata ficam sólidos; aparecem estações chuvosas, faixas de órbita e anos ruins.
+- **Anomalia:** o que foge do normal? Cada pixel contra a própria média ou contra o mesmo mês dos outros anos. Uma seca vira uma camada; um salto de sensor, uma camada reta na cena toda.
+- **Mudança:** onde caiu ou subiu de uma data para a outra? Com filtro, sobram só as quedas fortes.
+- **Primeira vez:** quando cada pixel passou de um limite? Uma superfície cuja altura é a data: a frente do desmatamento ou da queimada em relevo.
+- **Anos lado a lado:** os anos se repetem? Um bloco por ano, alinhados por mês.
+- **Cortina:** o que acontece ao longo de uma linha? O transecto do mapa como parede dentro do cubo.
+- **Terreno:** o relevo afeta os valores? A imagem da data sobre o modelo de elevação, com exagero vertical ajustável. Ajuda a decidir se a correção topográfica é necessária.
+
+#### Resumo da série
+Um cartão ao lado do cubo: observações válidas por pixel, maior intervalo sem dados, regularidade das datas, força da sazonalidade, tendência e datas suspeitas. Clicar numa linha leva o cubo à vista que mostra aquilo. Ele avisa do que pode atrapalhar uma ferramenta (por exemplo, poucas datas para o CCDC), sem escolher o método pelo usuário.
+
+#### Seleção
+- **Imagem:** arrastar o plano de corte ou clicar numa camada muda a data ou banda em todo o Janus, e vice-versa, como em Dates.
+- **Valores:** histograma com dois limites; o que fica fora some do cubo e escurece no mapa, com a % de voxels visíveis.
+- **Lugar:** alças nas seis faces recortam o cubo, e o recorte pode virar ROI. Passar o mouse mostra pixel, data e valor e acende a curva no gráfico; clicar cria um pino.
+
+#### Como se adapta
+- **Datas sempre em passo igual,** com os anos marcados na altura. Como isso esconde os intervalos, um traço na lateral marca os longos.
+- **Série longa:** bloco contínuo. **Poucas datas (2 a 12):** placas separadas.
+- **Hiperespectral (EnMAP, EMIT, Tanager):** RGB no topo e altura em nm; bandas ruins viram um vão.
+- **Multi e superespectral:** escolha entre "datas desta banda" e "bandas desta data".
+- **Classes:** cores da legenda, e o filtro vira uma lista de classes. **Radar:** dB, com a faixa do mapa.
+- **Vistas que não cabem nos dados** (Anos lado a lado com um ano só, Anomalia num espectro) ficam desabilitadas, com o motivo. Uma imagem de uma banda só abre apenas em Terreno.
+- **Aparência:** altura automática, projeção sem distorção, sombra leve por face, tema claro e escuro.
+
+#### Animação e figura
+- **GIF, MP4 e WebM** pelo exportador que já existe: cubo girando, plano de corte subindo pelas datas, ou os dois. Também no Terreno.
+- **PNG** da vista, com eixos e legenda.
+
+#### Fases (cada uma testada antes da próxima)
+- **64, protótipo:** bloco, câmera, cores e eixos, mais a vista Falhas, com três dados reais: NDVI longo, EMIT e Sentinel-2 com poucas datas. **Você olha e decide se continua.**
+- **65, seleção:** plano de corte ligado à data, histograma e filtro, destaque no mapa.
+- **66, vistas rápidas:** Anomalia pela média e Mudança (a média e o desvio de cada pixel já estão na GPU).
+- **67, lugar:** recorte, ROI, pinos e Cortina; em área pequena, leitura em resolução total (antes, usa a visão reduzida do mapa).
+- **68, adaptação:** placas, bandas de uma data, classes e radar.
+- **69, vistas de tempo e resumo:** Anomalia por mês, Primeira vez, Anos lado a lado e o cartão.
+- **70, Terreno:** elevação do Copernicus (o Janus já baixa) ou de um arquivo seu.
+- **71, acabamento:** animações, PNG, janela separada, guia no site e autoteste.
+
+**Testes:** imagem da GPU contra uma referência na CPU em cubos sintéticos com falha, queda e sazonalidade conhecidas; tempo por quadro e memória em cubos pequenos, médios e grandes.
+
+**Fase 64, medido** (França, 677 × 680 × 575 datas, 1920 × 1080, RTX 3060, mediana em DX12 / Vulkan): Valores 4,3 / 1,4–1,8 ms girando e 15,8 / 5,1 ms parado; Falhas 4,8 / 2,7–3,4 ms e 19,7 / 10–12,5 ms; 32 MB a mais na GPU. O FXC (compilador do DX12) recusa indexar vetores por variável dentro do laço e faz um shader bem mais lento. O Janus tem de rodar bem em notebooks com gráfico integrado e em MacBooks ARM: a qualidade se adapta ao tempo por quadro medido, e os tempos desta placa não bastam.
+
+**Riscos:** o bloco pode ficar bonito e pouco útil (por isso a parada na 64); vistas demais confundem (cada uma só entra se responder à pergunta nos dados reais); cubo muito filtrado exige mais da GPU; o número de datas segue o limite de camadas da placa.
 
 ### Produto
 - ~~"Atualizar Zeit" dentro do app (baixa a wheel nova para o runtime privado).~~ — deixou de valer: o

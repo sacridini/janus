@@ -253,7 +253,8 @@ pub struct AnalysisUi {
     /// brought to the front (a button elsewhere opened one of its tabs)
     pub focus: bool,
     /// 0 seasonal, 1 classes, 2 scatter, 3 the trend test, 4 areas (areas_ui.rs), 5 zonal, 6 bands (bands_time.rs),
-    /// 7 cycles (cycles.rs), 9 atlas (atlas.rs), 11 modes (modes.rs), 12 radar (radar_time.rs)
+    /// 7 cycles (cycles.rs), 9 atlas (atlas.rs), 11 modes (modes.rs), 12 radar (radar_time.rs), 13 cube
+    /// (cube_view.rs)
     pub tab: usize,
     seasonal_source: String,
     /// 0 years overlaid, 1 the heatmap
@@ -325,6 +326,11 @@ impl State {
                 Some("needs dates, four or more a year over two years or more")
             }
             10 if info.t() < 2 => Some("needs two dates or more"),
+            crate::cube_view::TAB if info.encoding.is_some() || !info.embedding_tag.is_empty() => {
+                Some("not for embeddings")
+            }
+            crate::cube_view::TAB if info.stack => Some("needs dates or a spectrum"),
+            crate::cube_view::TAB if info.t() < 2 => Some("needs two dates or bands"),
             9 if info.t() < 3 || self.classes.on() => Some("needs a series of values of 3 dates or more"),
             6 if info.stack || info.spectral || info.bands_per_date < 2 => Some("needs several bands a date"),
             12 if crate::composite::radar_bands(info).is_none() => {
@@ -410,6 +416,7 @@ impl State {
             7 => self.cycles_tab(ui),
             9 => self.atlas_tab(ui),
             10 => self.mosaic_tab(ui),
+            crate::cube_view::TAB => self.cube_tab(ui),
             11 => self.modes_tab(ui),
             12 => self.radar_tab(ui),
             _ => self.zonal_tab(ui),
@@ -427,13 +434,14 @@ impl State {
     }
 }
 
-/// The tabs that have Save figure (their plots (Modes: the components and the lag charts); the Trend test is a table, the Atlas and Dates are maps).
+/// The tabs that have Save figure (their plots (Modes: the components and the lag charts); the Trend test is a table, the Atlas and Dates are maps, the Cube a picture of its own).
 pub(crate) const FIGURE_TABS: [usize; 9] = [0, 1, 2, 4, 5, 6, 7, 11, 12];
 
 /// Analysis' tabs in the order shown (a tab's number is kept: --analysis, the tests).
-pub(crate) const ANALYSIS_TABS: [(usize, &str); 12] = [
+pub(crate) const ANALYSIS_TABS: [(usize, &str); 13] = [
     (0, "Seasonal"),
     (10, "Dates"),
+    (crate::cube_view::TAB, "Cube"),
     (7, "Cycles"),
     (9, "Atlas"),
     (6, "Bands"),

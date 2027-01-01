@@ -409,6 +409,8 @@ pub struct Options {
     pub shots_args: Vec<String>,
     /// --measure-vectors IN VEC...: the vector files measured over the series
     pub measure_vectors: bool,
+    /// --measure-cube: the 3D cube's frames timed (cube_view.rs)
+    pub measure_cube: bool,
     pub measure_vector_files: Vec<String>,
     /// --selftest-embeddings-ui DIR [OUT]
     pub selftest_embeddings_ui: bool,
@@ -426,6 +428,7 @@ impl Options {
     pub fn scripted(&self) -> bool {
         self.profile_tour
             || self.measure_vectors
+            || self.measure_cube
             || self.selftest_embeddings_ui
             || self.dump_golden.is_some()
             || self.selftest_composite
@@ -560,6 +563,8 @@ pub struct State {
     pub(crate) measure_vectors: crate::measure_vectors::MeasureVectors,
     /// the Analysis panel's state
     pub analysis: crate::analysis::AnalysisUi,
+    /// Analysis > Cube (cube_view.rs)
+    pub cube_view: crate::cube_view::CubeView,
     /// the series and dates read the similarity's scale was taken from
     pub sim_scale_for: Option<(u64, usize)>,
     /// Analysis > Bands: a multiband series' bands over time
@@ -1019,6 +1024,7 @@ impl JanusApp {
                 measure_vectors: Default::default(),
                 // on from the start, a tab next to the time series
                 analysis: crate::analysis::AnalysisUi::shown(),
+                cube_view: Default::default(),
                 sim_scale_for: None,
                 bands: Default::default(),
                 radar_time: Default::default(),
@@ -1867,6 +1873,9 @@ impl State {
                     if view.contains(name) {
                         self.atlas.colouring = k;
                     }
+                }
+                if tab == crate::cube_view::TAB {
+                    self.cube_view.apply(&self.opts.analysis_view);
                 }
                 self.analysis.trend.auto_run = view.contains(&"run");
                 self.analysis.trend.auto_classes = view.contains(&"classes");
@@ -2951,6 +2960,7 @@ impl State {
                 ("the bands", self.bands_settled()),
                 ("the radar series", self.radar_time_settled()),
                 ("the atlas", self.atlas_settled()),
+                ("the cube", self.cube_settled()),
                 ("--stac", stac_ready),
                 ("--calc-run", calc_ready),
                 ("--window", self.windows_settled()),
@@ -3134,6 +3144,7 @@ impl eframe::App for JanusApp {
         s.pump_zeit(&ctx);
         s.pump_inbox(&ctx);
         s.pump_transect(&ctx);
+        s.pump_cube();
         s.pump_vectors(&ctx);
         s.pump_canvas(&ctx);
         s.pump_vector_gpu(&ctx);
@@ -3177,6 +3188,8 @@ impl eframe::App for JanusApp {
             s.embeddings_test_step(&ctx)
         } else if s.opts.measure_vectors {
             s.measure_vectors_step(&ctx)
+        } else if s.opts.measure_cube {
+            s.measure_cube_step(&ctx)
         } else if s.opts.profile_tour {
             s.tour_step(&ctx)
         } else {

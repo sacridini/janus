@@ -34,6 +34,7 @@ mod coord_menu;
 mod coregister_ui;
 mod crash;
 mod crash_ui;
+mod cube_view;
 mod cycles;
 mod display;
 mod downloads;
@@ -220,6 +221,8 @@ Developer options:
   --measure-vectors IN VEC...  a series and vector files over it: reading, placing, drawing (CPU and GPU frames,
                       time to the first whole draw, memory), picking and extracting the series at every
                       feature, timed (JANUS_MEASURE_JSON, JANUS_MEASURE_PNG: the numbers, the frames)
+  --measure-cube IN   the 3D cube of the series drawn at 1920 x 1080 from 120 angles, each view, still and
+                      moving, with and without bricks: ms a frame (median, p95) and the GPU memory added
   --measure-validation IN  the strata of a map (a buffer of 1 px), its areas, a sample of 1000 points, the
                       map at them and the estimators, timed
   The state of the window once the series is open (for screenshots):
@@ -252,8 +255,10 @@ Developer options:
                       amplitude|r2|dropdate|dropmag|rgb|phase (similarity,shape|pin|roi: the curves' shape, against the
                       first pin or the ROI's mean rather than the cursor; phase,even: no brightness by the mean;
                       highlight=LO:HI: those values highlighted, the others dimmed)
-  --analysis seasonal|cycles|atlas|dates|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel at that tab
-                      (seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore; radar,vhvv|rvi;
+  --analysis seasonal|cycles|atlas|dates|cube|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel
+                      at that tab
+                      (cube:gaps,az=40,el=30: values|gaps, az=, el=, zoom=, height=, iso|top|south|east;
+                      seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore; radar,vhvv|rvi;
                       atlas,shapes,groups[=N],density|value|mean|amplitude|trend: the curves' shapes compared,
                       three groups found (or N, 2 to 10), the points' colour;
                       classes,transitions: the matrix of two dates;
@@ -590,6 +595,7 @@ fn main() -> eframe::Result<()> {
             "--interface" => opts.interface = args.next(),
             "--profile-tour" => opts.profile_tour = true,
             "--measure-vectors" => opts.measure_vectors = true,
+            "--measure-cube" => opts.measure_cube = true,
             "--selftest-embeddings-ui" => opts.selftest_embeddings_ui = true,
             "--tour-json" => opts.tour_json = args.next().map(Into::into),
             "--dump-golden" => opts.dump_golden = Some(Default::default()),
@@ -647,7 +653,8 @@ fn main() -> eframe::Result<()> {
             "--mode" => opts.mode = args.next(),
             "--analysis" => {
                 let a = args.next().unwrap_or_default();
-                let (tab, month) = a.split_once(',').unwrap_or((&a, ""));
+                // (cube:gaps,az=40: the cube's view after a colon)
+                let (tab, month) = a.split_once([',', ':']).unwrap_or((&a, ""));
                 opts.analysis = match tab {
                     "classes" => Some(1),
                     "scatter" => Some(2),
@@ -660,6 +667,7 @@ fn main() -> eframe::Result<()> {
                     "dates" => Some(10),
                     "modes" => Some(11),
                     "radar" => Some(12),
+                    "cube" => Some(cube_view::TAB),
                     _ => Some(0),
                 };
                 opts.analysis_view = month.trim().to_string();
@@ -778,6 +786,7 @@ fn main() -> eframe::Result<()> {
         || opts.screenshot.is_some()
         || opts.profile_tour
         || opts.measure_vectors
+        || opts.measure_cube
         || opts.selftest_embeddings_ui
         || opts.dump_golden.is_some()
         || opts.selftest_composite
