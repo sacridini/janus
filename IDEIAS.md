@@ -2726,6 +2726,11 @@ arquivos (313 MB, ~7 s na primeira abertura) fica como ideia.
   continua a atender o `open_in_janus` do MCP depois dos primeiros 15 s; o Janus não trava mais ao sair. Testes em
   `qgis/tests`, no CI em QGIS 3.34, 3.40, 3.44 e 4.4 no Linux. Falta: cliques de verdade no QGIS num Mac e no Linux; o
   download do CHIRPS pelo plugin (o servidor estava fora do ar em 2026-12-30).
+- 2.1.0: o cubo 3D da série (Analysis > Cube, fases 64 a 71) e a aba Terrain; exportar os dois como imagem ou
+  animação; o cubo abre em 1,2 s (um pipeline por vista) e está certo também no adaptador por software do Windows
+  (WARP); EMIT L1B/L2A e Planet Tanager abrem como espectro, todas as bandas lidas de uma vez; MNF em um espectro; o
+  guia `site/cube.html`. Falta: vídeo integrado, um Mac, a exportação em WebM, o Terrain numa área montanhosa e a
+  remoção do contínuo, que espera decisão.
 
 ### Máscara de QA única, ligada por padrão (pedido de 2026-12-18)
 
