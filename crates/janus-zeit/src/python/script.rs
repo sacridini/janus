@@ -231,6 +231,9 @@ struct Reads {
 /// all the rasters of it, else the list.
 fn reads(info: &CubeInfo, path: &dyn Fn(&str) -> String) -> Result<Reads, String> {
     info.require_float_bands("Copy Python")?;
+    if info.layers.iter().any(|l| janus_cube::products::is_product(&l.path)) {
+        return Err(janus_cube::products::refusal("Copy Python"));
+    }
     let bpd = info.bands_per_date.max(1);
     let first = &info.layers[0].path;
     let stack = info.layers.iter().all(|l| &l.path == first);
@@ -480,7 +483,9 @@ pub fn pixel_script(spec: &Spec) -> Result<String, String> {
             input.sun_centre = info.geo_transform.and_then(|g| crate::sun::centre_lat_lon(&info.crs_wkt, &g, window));
         }
         // a tool the Zeit calls cannot be written for (it needs dates the series lacks, or endmembers) is left out
-        let note = match tool_call(id, params, &input) {
+        let made = tool_call(id, params, &input)
+            .and_then(|c| if info.spectral && id == "mnf" { c.of_spectrum(params) } else { Some(c) });
+        let note = match made {
             // the bands of a date are one pixel's: an ROI has the mean of its series only
             Some(c) if roi && c.inputs != ["series"] => {
                 format!("# {}: its bands are a pin's, not the ROI's mean", tool.name)

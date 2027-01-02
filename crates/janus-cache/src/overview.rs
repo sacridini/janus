@@ -253,6 +253,7 @@ impl FirstDate {
 fn rows_readable(info: &CubeInfo) -> bool {
     let l = &info.layers[0];
     !info.network_sources
+        && !janus_cube::products::is_product(&l.path)
         && janus_cube::open_raster(&l.path).ok().is_some_and(|ds| {
             ds.driver().short_name() == "GTiff"
                 && ds.rasterband(l.band.max(1) as usize).ok().is_some_and(|b| b.overview_count().unwrap_or(0) == 0)

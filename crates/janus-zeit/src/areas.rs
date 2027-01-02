@@ -271,7 +271,7 @@ pub fn areas_maps(
     let identity = [0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     let (gw, gh, gt, wkt) = match maps {
         ZonalMaps::Files(f) => {
-            let ds = Dataset::open(&f[0].path).map_err(|e| format!("{}: {e}", f[0].path))?;
+            let ds = janus_cube::open_raster(&f[0].path).map_err(|e| format!("{}: {e}", f[0].path))?;
             let (w, h) = ds.raster_size();
             (w, h, ds.geo_transform().unwrap_or(identity), ds.projection())
         }

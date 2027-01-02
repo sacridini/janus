@@ -2051,8 +2051,7 @@ fn write_embedding_tiff(path: &str, e: &EmbeddingExport, threads: usize, j: &Exp
     for (key, value) in &e.metadata {
         let _ = out.set_metadata_item(key, value, "");
     }
-    let src = std::path::absolute(&info.layers[e.t].path)
-        .map_or(info.layers[e.t].path.clone(), |p| p.to_string_lossy().into_owned());
+    let src = crate::provenance::absolute(&info.layers[e.t].path);
     let _ = out.set_metadata_item("JANUS_SOURCE", &src, "");
     let mut write_err = None;
     let r = janus_embed::compute_embedding_export(e, threads, &mut |row, n, data| {

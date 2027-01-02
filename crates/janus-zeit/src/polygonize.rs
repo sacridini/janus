@@ -311,7 +311,7 @@ pub fn polygonize_map(
     let (gt, wkt, mut values, w, h) = match map {
         ZonalMaps::Files(f) => {
             let src = &f[0].path;
-            let ds = Dataset::open(src).map_err(|e| format!("{src}: {e}"))?;
+            let ds = janus_cube::open_raster(src).map_err(|e| format!("{src}: {e}"))?;
             let gt = ds.geo_transform().unwrap_or(identity);
             let (values, w, h) = read_band(&ds, f[0].band.max(1))?;
             (gt, ds.projection(), values, w, h)
@@ -336,7 +336,7 @@ pub fn polygonize_map(
     // the other map's sums in each patch
     let mut means = vec![f64::NAN; value.len()];
     if let Some((_, path, band)) = &opts.mean_of {
-        let other = Dataset::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let other = janus_cube::open_raster(path).map_err(|e| format!("{path}: {e}"))?;
         let (v, ow, oh) = read_band(&other, *band)?;
         if (ow, oh) != (w, h) {
             return Err(format!("{path} is {ow} x {oh}, the map {w} x {h}: not the same grid"));

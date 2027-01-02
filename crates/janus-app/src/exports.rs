@@ -143,7 +143,7 @@ impl State {
         }
         self.session
             .as_ref()
-            .and_then(|s| std::path::absolute(&s.info.first_path).ok())
+            .and_then(|s| std::path::absolute(janus_cube::dataset_file(&s.info.first_path)).ok())
             .and_then(|p| p.parent().map(|p| p.to_string_lossy().into_owned()))
             .unwrap_or_default()
     }

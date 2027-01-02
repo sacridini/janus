@@ -38,6 +38,11 @@ struct Pages {
 
 impl Pages {
     fn new(info: &CubeInfo) -> Option<Pages> {
+        // (an EMIT or Tanager spectrum's tile of one band is read by itself: every band's would take several times as
+        // long for the first tile, and 75 to 110 MB of memory a tile)
+        if info.layers.first().is_some_and(|l| janus_cube::products::is_product(&l.path)) {
+            return None;
+        }
         let (block, block_bytes) = interleaved_blocks(info)?;
         let budget = usable_ram() / 8;
         Some(Pages {

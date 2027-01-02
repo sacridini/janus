@@ -14,6 +14,7 @@ use gdal::{Dataset, DriverManager, Metadata};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use janus_cube::products::ProductCube;
 use janus_cube::{QaMask, QaRule};
 
 use crate::manifest::{Output, Tool, manifest};
@@ -91,6 +92,24 @@ pub struct JobSpec {
     /// a second series a tool reads besides the active one (ImproPhe's coarse series), on its own grid and dates
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other: Option<OtherSeries>,
+    /// a scene of one band per wavelength (a hyperspectral image), for a tool that reads its bands as those of one
+    /// date (MNF): `input` holds them, and the series' dates are empty
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<Spectrum>,
+}
+
+/// The bands of a spectrum, in the order of their wavelengths.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct Spectrum {
+    /// each one's band of `input` (from 1)
+    pub bands: Vec<usize>,
+    /// nm
+    pub wavelengths: Vec<f64>,
+    /// "641.3 nm"
+    pub names: Vec<String>,
+    /// the scene's date, when its name has one
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 /// A series besides the run's own (ImproPhe's coarse one): every band of each date as a VRT of its dates, and its
@@ -300,24 +319,29 @@ pub(crate) struct Inputs {
 }
 
 fn open(path: &str) -> Result<Dataset, String> {
-    Dataset::open(path).map_err(|e| format!("{path}: {e}"))
+    // (a series' file may be an EMIT or Tanager spectrum, which GDAL alone does not open)
+    janus_cube::open_raster(path).map_err(|e| format!("{path}: {e}"))
 }
 
 /// A dataset opened once per reading thread: its bands (a file per date, most often compressed) read on several
 /// cores at once.
 pub(crate) struct Source {
     handles: Vec<Dataset>,
+    /// an EMIT or Tanager spectrum: its bands read together rather than one by one
+    spectrum: Option<ProductCube>,
 }
 
 impl Source {
     fn open(path: &str, threads: usize) -> Result<Source, String> {
         let first = open(path)?;
-        let k = threads.clamp(1, first.raster_count().max(1));
+        let spectrum = janus_cube::products::is_product(path).then(|| ProductCube::open(path)).flatten();
+        // (a spectrum's bands are read together, by one thread)
+        let k = if spectrum.is_some() { 1 } else { threads.clamp(1, first.raster_count().max(1)) };
         let mut handles = vec![first];
         for _ in 1..k {
             handles.push(open(path)?);
         }
-        Ok(Source { handles })
+        Ok(Source { handles, spectrum })
     }
 
     pub(crate) fn ds(&self) -> &Dataset {
@@ -328,6 +352,9 @@ impl Source {
     /// NaN (the bridge's `_read`).
     fn read(&mut self, x0: usize, y0: usize, w: usize, h: usize, raw: bool) -> Result<Vec<f64>, String> {
         let n = self.ds().raster_count();
+        if let Some(out) = self.spectrum_planes(1..n + 1, x0, y0, w, h, raw) {
+            return Ok(out);
+        }
         if self.handles.len() == 1 {
             return read(self.ds(), 1..=n, x0, y0, w, h, raw);
         }
@@ -348,6 +375,177 @@ impl Source {
         let mut out = Vec::with_capacity(n * w * h);
         for part in parts {
             out.extend(part?);
+        }
+        Ok(out)
+    }
+
+    /// The bands of some dates (from 0) over a window, a date's [pixels] each, NaN as `read` without `raw` gives
+    /// them: a spectrum's consecutive dates in one read, else date by date.
+    fn dates(&mut self, dates: &[usize], x0: usize, y0: usize, w: usize, h: usize) -> Result<Vec<Vec<f64>>, String> {
+        let mut out = Vec::with_capacity(dates.len());
+        let mut i = 0;
+        while i < dates.len() {
+            let mut j = i + 1;
+            while j < dates.len() && dates[j] == dates[j - 1] + 1 {
+                j += 1;
+            }
+            match self.spectrum_planes(dates[i] + 1..dates[j - 1] + 2, x0, y0, w, h, false) {
+                Some(all) => out.extend(all.chunks(w * h).map(<[f64]>::to_vec)),
+                None => {
+                    for &d in &dates[i..j] {
+                        out.push(read(self.ds(), d + 1..=d + 1, x0, y0, w, h, false)?);
+                    }
+                }
+            }
+            i = j;
+        }
+        Ok(out)
+    }
+
+    /// The bands `bands` (from 1) of a spectrum over a window as float64, [band][pixels], as `read` gives them band
+    /// by band, read together some rows at a time; None if this is not a spectrum, or it fails (then band by band).
+    fn spectrum_planes(
+        &mut self,
+        bands: std::ops::Range<usize>,
+        x0: usize,
+        y0: usize,
+        w: usize,
+        h: usize,
+        raw: bool,
+    ) -> Option<Vec<f64>> {
+        let cube = self.spectrum.as_mut()?;
+        if bands.start < 1 || bands.end - 1 > cube.bands() || w * h == 0 {
+            return None;
+        }
+        let nodata = self.handles[0]
+            .rasterbands()
+            .skip(bands.start - 1)
+            .take(bands.len())
+            .map(|b| Some(b.ok()?.no_data_value().filter(|v| v.is_finite())))
+            .collect::<Option<Vec<_>>>()?;
+        let (nb, n, rows) = (bands.len(), w * h, cube.rows_at_once(w));
+        let mut out = vec![0f64; nb * n];
+        let mut piece = Vec::new();
+        let mut y = y0;
+        while y < y0 + h {
+            let end = ((y / rows + 1) * rows).min(y0 + h);
+            let len = (end - y) * w;
+            piece.resize(nb * len, 0f32);
+            if !cube.read_window(bands.start - 1..bands.end - 1, (x0, y, w, end - y), &mut piece) {
+                return None;
+            }
+            for (k, part) in piece.chunks(len).enumerate() {
+                let nd = if raw { None } else { nodata[k] };
+                let at = k * n + (y - y0) * w;
+                for (o, &v) in out[at..at + len].iter_mut().zip(part) {
+                    let v = f64::from(v);
+                    *o = if !raw && (nd == Some(v) || !v.is_finite()) { f64::NAN } else { v };
+                }
+            }
+            y = end;
+        }
+        Some(out)
+    }
+}
+
+/// The bytes of a strip of rows a spectrum's reader keeps.
+const SPECTRUM_STRIP_BYTES: usize = 256 << 20;
+
+/// Every band of a spectrum over windows that follow each other downwards, read a strip of rows at a time: a few rows
+/// at a time would read a product's chunks, or a file's blocks, again and again. NaN as `read_dates` gives it.
+pub(crate) struct SpectrumReader {
+    source: Source,
+    mask: Option<Dataset>,
+    /// the bands of the file (from 0) a window gives, in this order
+    picked: Vec<usize>,
+    strip: Option<Strip>,
+}
+
+/// The rows a spectrum's reader keeps.
+struct Strip {
+    /// its first row, its rows, and its columns (first and number)
+    first: usize,
+    len: usize,
+    columns: (usize, usize),
+    /// every band of the file, [band][pixels]
+    values: Vec<f64>,
+}
+
+impl SpectrumReader {
+    /// A reader of the bands `picked` (from 0, places in the spectrum) of the spec's spectrum.
+    pub(crate) fn new(spec: &JobSpec, picked: &[usize]) -> Result<SpectrumReader, String> {
+        let spectrum = spec.spectrum.as_ref().ok_or("no spectrum")?;
+        let threads = match spec.n_jobs() {
+            n if n > 0 => n as usize,
+            _ => std::thread::available_parallelism().map_or(4, |n| n.get()),
+        };
+        let source = Source::open(&spec.input, threads.min(8))?;
+        let count = source.ds().raster_count();
+        let picked: Vec<usize> = picked
+            .iter()
+            .map(|&k| spectrum.bands.get(k).filter(|&&b| b >= 1 && b <= count).map(|&b| b - 1))
+            .collect::<Option<_>>()
+            .ok_or_else(|| format!("ValueError: the spectrum's bands are not those of {}", spec.input))?;
+        let (w, h) = source.ds().raster_size();
+        let mask = match spec.mask.as_deref() {
+            Some(p) => {
+                let m = open(p)?;
+                if m.raster_size() != (w, h) {
+                    let (mw, mh) = m.raster_size();
+                    return Err(format!("ValueError: the mask {p} is {mw} x {mh}, the input {w} x {h}"));
+                }
+                Some(m)
+            }
+            None => None,
+        };
+        Ok(SpectrumReader { source, mask, picked, strip: None })
+    }
+
+    pub(crate) fn ds(&self) -> &Dataset {
+        self.source.ds()
+    }
+
+    /// The bands a product's file marks as bad (no data everywhere), by place in the window's bands.
+    pub(crate) fn bad_bands(&self) -> Option<Vec<bool>> {
+        let good = self.source.spectrum.as_ref()?.good();
+        Some(self.picked.iter().map(|&b| !good.get(b).copied().unwrap_or(true)).collect())
+    }
+
+    /// The bands of a window as float64, [band][pixels].
+    pub(crate) fn read(&mut self, x0: usize, y0: usize, w: usize, h: usize) -> Result<Vec<f64>, String> {
+        let (count, height) = (self.source.ds().raster_count(), self.source.ds().raster_size().1);
+        let align = self.source.spectrum.as_ref().map_or(1, |c| c.rows_at_once(w));
+        let rows = (SPECTRUM_STRIP_BYTES / (count * w * 8).max(1) / align).max(1) * align;
+        let n = w * h;
+        let mut out = vec![0.0; self.picked.len() * n];
+        let mut y = y0;
+        while y < y0 + h {
+            let kept =
+                self.strip.as_ref().is_some_and(|s| s.columns == (x0, w) && (s.first..s.first + s.len).contains(&y));
+            if !kept {
+                let first = y / rows * rows;
+                let len = rows.min(height.saturating_sub(first)).max(y + 1 - first);
+                self.strip = None;
+                let values = self.source.read(x0, first, w, len, false)?;
+                self.strip = Some(Strip { first, len, columns: (x0, w), values });
+            }
+            let Some(Strip { first, len, values, .. }) = &self.strip else { break };
+            let end = (first + len).min(y0 + h);
+            let part = (end - y) * w;
+            for (k, &b) in self.picked.iter().enumerate() {
+                let from = (b * len + (y - first)) * w;
+                let to = k * n + (y - y0) * w;
+                out[to..to + part].copy_from_slice(&values[from..from + part]);
+            }
+            y = end;
+        }
+        if let Some(m) = &self.mask {
+            let keep = read(m, 1..=1, x0, y0, w, h, false)?;
+            for (p, k) in keep.iter().enumerate() {
+                if k.is_nan() || *k == 0.0 {
+                    out.iter_mut().skip(p).step_by(n).for_each(|v| *v = f64::NAN);
+                }
+            }
         }
         Ok(out)
     }
@@ -598,14 +796,8 @@ impl Inputs {
                     .iter_mut()
                     .map(|(i, entry)| {
                         let i = *i;
-                        let ds: &mut Dataset = &mut entry.1.handles[0];
-                        s.spawn(move || {
-                            let planes = dates
-                                .iter()
-                                .map(|&d| read(ds, d + 1..=d + 1, x0, y0, w, h, false))
-                                .collect::<Result<Vec<_>, _>>()?;
-                            Ok((i, planes))
-                        })
+                        let source: &mut Source = &mut entry.1;
+                        s.spawn(move || Ok((i, source.dates(dates, x0, y0, w, h)?)))
                     })
                     .collect();
                 running.into_iter().map(|r| r.join().unwrap_or_else(|_| Err("reading failed".into()))).collect()
@@ -1639,5 +1831,42 @@ mod tests {
         };
         let e = Outputs::new(&tool, &tool.outputs, &dir, &src, [0, 0, 2, 2], &JobSpec::default()).err().unwrap();
         assert!(e.contains("no bands"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod spectrum_tests {
+    use super::*;
+
+    /// The real files' strips read together as band by band (JANUS_EMIT_FILE, JANUS_TANAGER_FILE).
+    /// `cargo test -p janus-zeit spectrum_strips -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the products' files"]
+    fn spectrum_strips_as_band_by_band() {
+        for var in ["JANUS_EMIT_FILE", "JANUS_TANAGER_FILE"] {
+            let Ok(file) = std::env::var(var) else { continue };
+            let name = janus_cube::products::product_path(&file).unwrap();
+            let mut source = Source::open(&name, 8).unwrap();
+            assert!(source.spectrum.is_some());
+            let (w, h) = source.ds().raster_size();
+            let n = source.ds().raster_count();
+            // a strip across the map's middle, over a boundary of chunks' rows
+            let (x0, y0, ww, wh) = (w / 4, h / 2 / 50 * 50 - 3, w / 2, 7);
+            for raw in [true, false] {
+                let t0 = std::time::Instant::now();
+                let got = source.read(x0, y0, ww, wh, raw).unwrap();
+                println!("{var}: {ww} x {wh} x {n} together {:?}", t0.elapsed());
+                let t0 = std::time::Instant::now();
+                let want = read(source.ds(), 1..=n, x0, y0, ww, wh, raw).unwrap();
+                println!("{var}: band by band {:?}", t0.elapsed());
+                assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()) && got.len() == want.len());
+            }
+            let dates = [3, 4, 5, 20, n - 1];
+            let got = source.dates(&dates, x0, y0, ww, wh).unwrap();
+            for (planes, &d) in got.iter().zip(&dates) {
+                let want = read(source.ds(), d + 1..=d + 1, x0, y0, ww, wh, false).unwrap();
+                assert!(planes.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "date {d}");
+            }
+        }
     }
 }

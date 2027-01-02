@@ -5,6 +5,9 @@
 //! order, so the transform has the same bits as the one Zeit fits; the transform is then applied strip by strip.
 //! Writes the components (a map each; a series each with the statistics of all dates), the multiband file of them, the
 //! table of eigenvalues, the transform as Zeit's JSON and, on request, the denoised bands as a series of their own.
+//!
+//! A scene of one band per wavelength (`JobSpec::spectrum`) is the same run on one date, whose bands are the
+//! spectrum's: they are read together, and the denoised ones are one file with its wavelengths, a spectrum again.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,10 +15,65 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 use zeit_core::mnf::{self as zm, MnfError, MnfStats, MnfTransform, Noise, Scale, StatsOptions};
 
-use crate::job::{ChunkOut, Estimate, Inputs, JobResult, JobSpec, Outputs};
+use crate::job::{ChunkOut, Estimate, Inputs, JobResult, JobSpec, Outputs, SpectrumReader};
 use crate::manifest::Tool;
 use crate::pixel::Params;
-use crate::planes::{self, Tifs};
+use crate::planes::{self, BandSet, Tifs};
+
+/// Rows of a strip of a spectrum's second pass, and of the tiles of its denoised bands.
+const SPECTRUM_ROWS: usize = 64;
+
+/// Where the bands of a run come from: each date's of a series, or a spectrum's.
+pub(crate) enum Scene {
+    Series(Box<Inputs>),
+    Spectrum(Box<SpectrumReader>),
+}
+
+impl Scene {
+    fn ds(&self) -> &gdal::Dataset {
+        match self {
+            Scene::Series(i) => i.input.ds(),
+            Scene::Spectrum(s) => s.ds(),
+        }
+    }
+
+    /// The bands of some dates over a window: for each date, [band][pixels] (a spectrum is one date).
+    fn read(
+        &mut self,
+        roles: &[String],
+        dates: &[usize],
+        x0: usize,
+        y0: usize,
+        w: usize,
+        h: usize,
+    ) -> Result<Vec<Vec<f64>>, String> {
+        match self {
+            Scene::Series(i) => i.read_dates(roles, dates, x0, y0, w, h),
+            Scene::Spectrum(s) => Ok(vec![s.read(x0, y0, w, h)?]),
+        }
+    }
+}
+
+/// The bands of a spectrum a run reads (`bands`: names as "641.3 nm" or numbers, 1 the shortest wavelength), and
+/// their places in it.
+fn spectrum_bands(spec: &JobSpec, text: &str) -> Result<(BandSet, Vec<usize>), String> {
+    let spectrum = spec.spectrum.as_ref().ok_or("no spectrum")?;
+    let mut all = spec.clone();
+    for (k, name) in spectrum.names.iter().enumerate() {
+        let role = format!("b{:03}", k + 1);
+        all.bands.insert(role.clone(), String::new());
+        all.band_names.insert(role, name.clone());
+    }
+    let mut set = planes::band_set(&all, text, 2, "the MNF")?;
+    // (by number, not by the role's text: b1000 comes before b101)
+    let place = |role: &String| role[1..].parse::<usize>().map_or(0, |n| n - 1);
+    if text.trim().is_empty() {
+        set.roles.sort_by_key(place);
+        set.names = set.roles.iter().map(|r| planes::name_of(&all, r)).collect();
+    }
+    let places = set.roles.iter().map(place).collect();
+    Ok((set, places))
+}
 
 fn noise_of(id: &str) -> Noise {
     match id {
@@ -114,7 +172,7 @@ pub fn denoise_k(s: &Settings, tr: &MnfTransform) -> Result<usize, String> {
 /// place in the cube Zeit would cut it from (the key of the sample of pixels).
 #[allow(clippy::too_many_arguments)]
 fn gather(
-    inputs: &mut Inputs,
+    scene: &mut Scene,
     roles: &[String],
     dates: &[usize],
     date0: usize,
@@ -153,7 +211,7 @@ fn gather(
         for &(ti, r0, rows) in group {
             let halo = usize::from(r0 + rows < h);
             let n_all = (rows + halo) * w;
-            let planes = inputs.read_dates(roles, &[dates[ti]], x0, y0 + r0, w, rows + halo)?.swap_remove(0);
+            let planes = scene.read(roles, &[dates[ti]], x0, y0 + r0, w, rows + halo)?.swap_remove(0);
             let mut x = Vec::with_capacity(nb * rows * w);
             let mut hl = Vec::with_capacity(nb * w);
             for b in 0..nb {
@@ -192,9 +250,12 @@ fn gather(
 }
 
 /// The fitted statistics of a run (the retry without the bands that have no value, as Zeit's `mnf_stats_batch`).
+/// `guess` (true: a band thought to have no value) saves the first pass when it is right: the same statistics, since
+/// a pass counts the values of every band whether it uses it or not.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fit_stats(
-    inputs: &mut Inputs,
+fn fit_stats(
+    scene: &mut Scene,
+    guess: Option<&[bool]>,
     roles: &[String],
     dates: &[usize],
     date0: usize,
@@ -204,14 +265,23 @@ pub(crate) fn fit_stats(
     cancel: &AtomicBool,
     progress: &dyn Fn(f64),
 ) -> Result<MnfStats, String> {
-    let first = gather(inputs, roles, dates, date0, window, base, base.active, n_jobs, cancel, progress)?;
+    let guess: Option<Vec<u8>> = guess
+        .filter(|g| base.active.is_none() && g.contains(&true) && g.contains(&false))
+        .map(|g| g.iter().map(|&bad| u8::from(!bad)).collect());
+    if let Some(guess) = &guess {
+        let found = gather(scene, roles, dates, date0, window, base, Some(guess), n_jobs, cancel, progress)?;
+        if found.band_valid.iter().zip(guess).all(|(&v, &g)| (v > 0) == (g != 0)) {
+            return Ok(found);
+        }
+    }
+    let first = gather(scene, roles, dates, date0, window, base, base.active, n_jobs, cancel, progress)?;
     let empty: Vec<u8> = first.band_valid.iter().map(|&v| u8::from(v > 0)).collect();
     if first.n == 0 && empty.contains(&0) && empty.contains(&1) {
         let both: Vec<u8> = match base.active {
             Some(a) => a.iter().zip(&empty).map(|(&p, &q)| p & q).collect(),
             None => empty,
         };
-        let mut again = gather(inputs, roles, dates, date0, window, base, Some(&both), n_jobs, cancel, progress)?;
+        let mut again = gather(scene, roles, dates, date0, window, base, Some(&both), n_jobs, cancel, progress)?;
         again.band_valid = first.band_valid;
         return Ok(again);
     }
@@ -306,11 +376,19 @@ pub(crate) fn run(
     progress: &(dyn Fn(f64, &str) + Sync),
     cancel: &AtomicBool,
 ) -> Result<JobResult, String> {
-    let s = settings(p)?;
-    let bands = planes::band_set(spec, p.str("bands"), 2, "the MNF")?;
+    let mut s = settings(p)?;
+    let spectrum = spec.spectrum.as_ref();
+    let (bands, mut scene) = if spectrum.is_some() {
+        s.all_dates = false;
+        let (bands, places) = spectrum_bands(spec, p.str("bands"))?;
+        (bands, Scene::Spectrum(Box::new(SpectrumReader::new(spec, &places)?)))
+    } else {
+        let bands = planes::band_set(spec, p.str("bands"), 2, "the MNF")?;
+        (bands, Scene::Series(Box::new(Inputs::new(spec)?)))
+    };
     let nb = bands.roles.len();
-    let mut inputs = Inputs::new(spec)?;
-    let window = planes::window_of(spec, &inputs);
+    let (iw, ih) = scene.ds().raster_size();
+    let window = spec.window.unwrap_or([0, 0, iw, ih]);
     let [x0, y0, x1, y1] = window;
     let (w, h) = (x1 - x0, y1 - y0);
     let n = w * h;
@@ -318,7 +396,7 @@ pub(crate) fn run(
         return Err("ValueError: the window has no pixel".into());
     }
     let t = spec.years.len();
-    let date = date_of(spec, p);
+    let date = if spectrum.is_some() { 0 } else { date_of(spec, p) };
     let dates: Vec<usize> = if s.all_dates { (0..t).collect() } else { vec![date] };
     let date0 = if s.all_dates { 0 } else { date };
     let n_jobs = spec.n_jobs();
@@ -330,7 +408,7 @@ pub(crate) fn run(
     let region = if region_file.is_empty() {
         None
     } else {
-        Some(planes::region_mask(region_file, inputs.input.ds(), window, &dir, cancel)?)
+        Some(planes::region_mask(region_file, scene.ds(), window, &dir, cancel)?)
     };
     let region_kind = if region.is_some() { "mask" } else { "whole" };
     let mut base = StatsOptions::new(noise_of(&s.noise));
@@ -340,14 +418,21 @@ pub(crate) fn run(
 
     // ---- pass 1: the statistics of the whole window, then the transform
     progress(0.0, "the statistics of the window");
-    let stats = fit_stats(&mut inputs, &bands.roles, &dates, date0, window, &base, n_jobs, cancel, &|f| {
-        progress(0.45 * f, "the statistics of the window")
-    })?;
+    // a product says which of its bands are bad
+    let guess = match &scene {
+        Scene::Spectrum(s) => s.bad_bands(),
+        Scene::Series(_) => None,
+    };
+    let stats =
+        fit_stats(&mut scene, guess.as_deref(), &bands.roles, &dates, date0, window, &base, n_jobs, cancel, &|f| {
+            progress(0.45 * f, "the statistics of the window")
+        })?;
     let tr = zm::mnf_fit(&stats).map_err(explain)?;
     let m = tr.m;
     let k_out = if s.n_components == 0 { m } else { s.n_components.min(m) };
     let k_den = if s.denoised { denoise_k(&s, &tr)? } else { 0 };
-    progress(0.45, &format!("{m} components from {} pixels", tr.n_pixels));
+    let written = if s.components && k_out < m { format!("; the first {k_out} written") } else { String::new() };
+    progress(0.45, &format!("{m} components from {} pixels{written}", tr.n_pixels));
 
     // ---- the files of the run
     let comp_template = tool.outputs.iter().find(|o| o.id == "mnf").cloned().ok_or("no mnf output")?;
@@ -362,25 +447,33 @@ pub(crate) fn run(
             wanted.push(o);
         }
     }
-    let mut outs = Outputs::new(tool, &wanted, &dir, inputs.input.ds(), window, spec)?;
+    let mut outs = Outputs::new(tool, &wanted, &dir, scene.ds(), window, spec)?;
     let comp_names: Vec<String> = (1..=k_out).map(|k| format!("mnf{k}")).collect();
     let mut multi = if s.components && !s.all_dates {
-        Some(Tifs::create(vec![dir.join("mnf_components.tif")], &comp_names, inputs.input.ds(), window, spec)?)
+        Some(Tifs::create(vec![dir.join("mnf_components.tif")], &comp_names, scene.ds(), window, spec)?)
     } else {
         None
     };
-    let file_names = planes::date_file_names(spec);
-    let series_dir = dir.join("denoised");
-    let mut denoised = if s.denoised {
-        std::fs::create_dir_all(&series_dir).map_err(|e| format!("{}: {e}", series_dir.display()))?;
-        let paths = dates.iter().map(|&d| series_dir.join(format!("{}.tif", file_names[d]))).collect();
-        Some(Tifs::create(paths, &bands.names, inputs.input.ds(), window, spec)?)
-    } else {
+    // a file a date in a folder, or a spectrum's one file with its wavelengths
+    let series_path = dir.join(if spectrum.is_some() { "mnf_denoised.tif" } else { "denoised" });
+    let mut denoised = if !s.denoised {
         None
+    } else if let Some(sp) = spectrum {
+        let places = spectrum_bands(spec, p.str("bands"))?.1;
+        let nm: Vec<f64> = places.iter().filter_map(|&k| sp.wavelengths.get(k).copied()).collect();
+        let paths = vec![series_path.clone()];
+        let mut tif = Tifs::create_blocked(paths, &bands.names, scene.ds(), window, spec, SPECTRUM_ROWS)?;
+        tif.set_wavelengths(&nm)?;
+        Some(tif)
+    } else {
+        std::fs::create_dir_all(&series_path).map_err(|e| format!("{}: {e}", series_path.display()))?;
+        let file_names = planes::date_file_names(spec);
+        let paths = dates.iter().map(|&d| series_path.join(format!("{}.tif", file_names[d]))).collect();
+        Some(Tifs::create(paths, &bands.names, scene.ds(), window, spec)?)
     };
 
     // ---- pass 2: the transform applied to every pixel
-    let rows = planes::strip_rows(dates.len(), nb, w, h);
+    let rows = if spectrum.is_some() { SPECTRUM_ROWS.min(h) } else { planes::strip_rows(dates.len(), nb, w, h) };
     let mut r = 0;
     while r < h {
         if cancel.load(Ordering::Relaxed) {
@@ -388,7 +481,7 @@ pub(crate) fn run(
         }
         let hh = rows.min(h - r);
         let np = w * hh;
-        let strip = inputs.read_dates(&bands.roles, &dates, x0, y0 + r, w, hh)?;
+        let strip = scene.read(&bands.roles, &dates, x0, y0 + r, w, hh)?;
         let mut res = ChunkOut::new();
         let mut per_comp: Vec<Vec<f64>> = vec![Vec::with_capacity(dates.len() * np); k_out];
         for (di, x) in strip.iter().enumerate() {
@@ -423,7 +516,10 @@ pub(crate) fn run(
     // ---- the tables, and what the app shows of each component
     let given = false;
     planes::write_csv(&dir.join("mnf_eigenvalues.csv"), &EIGEN_HEADER, &eigen_table(&tr, given))?;
-    let label = (!s.all_dates).then(|| crate::job::date_labels(spec)[date].clone());
+    let label = match spectrum {
+        Some(sp) => sp.date.clone(),
+        None => (!s.all_dates).then(|| crate::job::date_labels(spec)[date].clone()),
+    };
     let doc = transform_json(&tr, &bands.names, &s.noise, region_kind, &s, label.as_deref());
     let text = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("mnf_transform.json"), text).map_err(|e| e.to_string())?;
@@ -441,7 +537,7 @@ pub(crate) fn run(
     if s.denoised {
         outputs.push(json!({
             "id": "denoised", "name": format!("Denoised bands (MNF, {k_den} components)"),
-            "unit": "as the input", "series": true, "path": series_dir.to_string_lossy(),
+            "unit": "as the input", "series": true, "path": series_path.to_string_lossy(),
         }));
     }
     progress(1.0, "done");
@@ -450,10 +546,18 @@ pub(crate) fn run(
 
 /// The run's time: the two passes over the window, the statistics (about `nb^2` operations a pixel) and the transform.
 pub(crate) fn estimate(spec: &JobSpec, p: &Params, cells: f64) -> Result<Estimate, String> {
-    let nb = spec.bands.keys().filter(|k| k.starts_with('b')).count().max(2) as f64;
-    let dates = if p.str("scope") == "all_dates" { spec.years.len().max(1) as f64 } else { 1.0 };
+    let nb = match &spec.spectrum {
+        Some(s) => s.bands.len(),
+        None => spec.bands.keys().filter(|k| k.starts_with('b')).count(),
+    };
+    let nb = nb.max(2) as f64;
+    let all_dates = spec.spectrum.is_none() && p.str("scope") == "all_dates";
+    let dates = if all_dates { spec.years.len().max(1) as f64 } else { 1.0 };
+    // (a spectrum's bands are read together: EMIT's 285 took 32 s for 4.2 million pixels, Tanager's 426 took 15 s
+    // for 0.64 million, components and denoised bands both written)
+    let (quadratic, linear) = if spec.spectrum.is_some() { (1e-10, 1e-8) } else { (4e-9, 2e-8) };
     Ok(Estimate {
-        sec_per_px: dates * (4e-9 * nb * nb + 2e-8 * nb),
+        sec_per_px: dates * (quadratic * nb * nb + linear * nb),
         sec_per_chunk: 0.0,
         chunk_cells: cells,
         sec_fixed: 0.0,

@@ -187,6 +187,19 @@ impl Tifs {
         window: [usize; 4],
         spec: &JobSpec,
     ) -> Result<Tifs, String> {
+        Tifs::create_blocked(paths, names, src, window, spec, 256)
+    }
+
+    /// `create` with tiles of `block_rows` rows (a multiple of 16): a file of many bands written in strips of that
+    /// many rows has each of its tiles written whole.
+    pub(crate) fn create_blocked(
+        paths: Vec<PathBuf>,
+        names: &[String],
+        src: &Dataset,
+        window: [usize; 4],
+        spec: &JobSpec,
+        block_rows: usize,
+    ) -> Result<Tifs, String> {
         let (w, h) = (window[2] - window[0], window[3] - window[1]);
         let threads = match spec.threads {
             Some(n) if n > 0 => n.to_string(),
@@ -200,7 +213,7 @@ impl Tifs {
                 "COMPRESS=DEFLATE".to_string(),
                 "TILED=YES".into(),
                 "BLOCKXSIZE=256".into(),
-                "BLOCKYSIZE=256".into(),
+                format!("BLOCKYSIZE={block_rows}"),
                 "BIGTIFF=IF_SAFER".into(),
                 format!("NUM_THREADS={threads}"),
             ];
@@ -233,6 +246,24 @@ impl Tifs {
     pub(crate) fn set_metadata(&mut self, key: &str, value: &str) -> Result<(), String> {
         for (path, ds) in &mut self.files {
             ds.set_metadata_item(key, value, "").map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Each band's wavelength (nm) in every file, as Janus and GDAL read it: such a file opens as a spectrum.
+    pub(crate) fn set_wavelengths(&mut self, nm: &[f64]) -> Result<(), String> {
+        for (path, ds) in &mut self.files {
+            for (b, &v) in nm.iter().enumerate() {
+                let mut band = ds.rasterband(b + 1).map_err(|e| e.to_string())?;
+                let items = [
+                    ("wavelength", format!("{v}"), ""),
+                    ("wavelength_units", "nm".to_string(), ""),
+                    ("CENTRAL_WAVELENGTH_UM", format!("{}", v / 1000.0), "IMAGERY"),
+                ];
+                for (key, value, domain) in items {
+                    band.set_metadata_item(key, &value, domain).map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+            }
         }
         Ok(())
     }
@@ -285,7 +316,7 @@ pub(crate) fn region_mask(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     let (w, h) = (window[2] - window[0], window[3] - window[1]);
-    if let Ok(ds) = Dataset::open(file)
+    if let Ok(ds) = janus_cube::open_raster(file)
         && ds.raster_count() > 0
     {
         let (sw, sh) = src.raster_size();

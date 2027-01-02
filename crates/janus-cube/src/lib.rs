@@ -10,6 +10,7 @@ pub mod dates;
 mod grouped;
 pub mod inputs;
 pub mod multidim;
+pub mod products;
 pub mod radar;
 mod raw_blocks;
 mod reader;
@@ -557,13 +558,18 @@ pub fn matchable_axis(a: &CubeInfo, b: &CubeInfo) -> bool {
 /// bands: a band read anywhere decompresses all of them, so a date read whole decompresses the whole file (875
 /// Landsat bands of a CCDC stack: 20 GB for each date). GDAL keeps the block last decompressed, so a block's
 /// other bands cost nothing after its first: read block by block, every date of a block before the next, the file
-/// is decompressed once. The block's size and the bytes one decompressed takes, if so.
+/// is decompressed once. The block's size and the bytes one decompressed takes, if so. Also an EMIT or Tanager
+/// spectrum, whose bands are read together (products::bulk).
 pub fn interleaved_blocks(info: &CubeInfo) -> Option<((usize, usize), u64)> {
     use gdal::Metadata;
     let path = &info.layers.first()?.path;
     // (a compact file's codes are decoded by the reader, not read raw)
     if info.network_sources || info.encoding.is_some() || info.t() < 2 || info.layers.iter().any(|l| &l.path != path) {
         return None;
+    }
+    // an EMIT or Tanager spectrum: every band of a window read at once (products::bulk)
+    if products::is_product(path) {
+        return products::bulk::block(path);
     }
     let ds = open_raster(path).ok()?;
     let n = ds.raster_count();
@@ -583,6 +589,10 @@ pub fn interleaved_blocks(info: &CubeInfo) -> Option<((usize, usize), u64)> {
 /// Opens a raster read-only. Remote paths are opened without listing their "folder" (one request less per
 /// file; side-car files are not looked for).
 pub fn open_raster(path: &str) -> gdal::errors::Result<Dataset> {
+    // an EMIT or Tanager spectrum, under Janus's own name
+    if products::is_product(path) {
+        return products::open(path);
+    }
     let opts = DatasetOptions {
         open_flags: GdalOpenFlags::GDAL_OF_RASTER | GdalOpenFlags::GDAL_OF_READONLY,
         ..Default::default()
@@ -732,7 +742,9 @@ fn check_compact_file(ds: &Dataset, f: &str, want: Option<Encoding>, n: usize) -
 pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, String> {
     // the calculator's VRTs compute with a pixel function of ours
     calc::vrt::register();
-    let files = inputs::expand_inputs(inputs);
+    // EMIT and Tanager files open as their spectrum (products.rs)
+    let files: Vec<String> =
+        inputs::expand_inputs(inputs).into_iter().map(|f| products::product_path(&f).unwrap_or(f)).collect();
     if files.is_empty() {
         return Err("No raster files found.".into());
     }
@@ -777,7 +789,13 @@ pub fn open_cube(inputs: &[String], sel: &BandSelection) -> Result<CubeInfo, Str
         return Err(e);
     }
     info.data_type = first.rasterband(1).map(|b| b.band_type().name()).unwrap_or_default();
-    info.driver = first.driver().short_name();
+    if let Some(array) = products::product_array(&files[0]) {
+        // (the Display panel's list of the file's variables shows which one this is)
+        info.md_variable = array.to_string();
+        info.driver = products::driver_name(&files[0]).to_string();
+    } else {
+        info.driver = first.driver().short_name();
+    }
     info.geo_transform = first.geo_transform().ok();
     read_crs(&first, &mut info);
 

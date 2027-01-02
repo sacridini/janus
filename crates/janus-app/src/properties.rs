@@ -429,7 +429,12 @@ pub(crate) fn read_info(req: &Request) -> Result<Info, String> {
             let (j, text) = gdalinfo(&ds)?;
             info.summary = summary_from_info_json(&j);
             if info.summary.driver.is_empty() {
-                info.summary.driver = ds.driver().short_name();
+                // (an EMIT spectrum is a dataset without a driver)
+                info.summary.driver = if janus_cube::products::is_product(path) {
+                    janus_cube::products::driver_name(path).to_string()
+                } else {
+                    ds.driver().short_name()
+                };
             }
             info.text = text;
             info.file = janus_cube::dataset_file(path).to_string();

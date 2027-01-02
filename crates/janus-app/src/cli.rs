@@ -579,6 +579,86 @@ mod tests {
         json!({ "path": series, "qa_band": 4 })
     }
 
+    /// A hyperspectral scene in little: 30 bands of 1200 x 80 pixels (several blocks of the statistics), a smooth
+    /// pattern under noise, some pixels without data and one band wholly without it.
+    fn spectrum_scene(path: &Path) {
+        use gdal::Metadata;
+        let (w, h, n) = (1200usize, 80usize, 30usize);
+        let drv = gdal::DriverManager::get_driver_by_name("GTiff").unwrap();
+        let mut d = drv.create_with_band_type::<f32, _>(path, w, h, n).unwrap();
+        d.set_geo_transform(&[500000.0, 30.0, 0.0, 9000000.0, 0.0, -30.0]).unwrap();
+        for b in 0..n {
+            let mut band = d.rasterband(b + 1).unwrap();
+            band.set_metadata_item("wavelength", &(400 + 20 * b).to_string(), "").unwrap();
+            band.set_no_data_value(Some(-9999.0)).unwrap();
+            let v: Vec<f32> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = ((i % w) as f32, (i / w) as f32);
+                    // a fixed jumble of the pixel and the band for noise
+                    let noise = (((i * 2654435761 + b * 40503) >> 7) % 1000) as f32 / 1000.0;
+                    let signal = (x / 90.0).sin() * (b as f32 / 7.0).cos() + (y / 11.0).cos() * (b as f32 / 5.0).sin();
+                    if b == 12 || (i % 97 == 0 && b == 3) || (y < 3.0 && x < 50.0) { -9999.0 } else { signal + noise }
+                })
+                .collect();
+            band.write((0, 0), (w, h), &mut gdal::raster::Buffer::new((w, h), v)).unwrap();
+        }
+    }
+
+    /// Every band of a raster as bits.
+    fn bits(path: &str) -> Vec<Vec<u32>> {
+        let ds = gdal::Dataset::open(path).unwrap();
+        let (w, h) = ds.raster_size();
+        (1..=ds.raster_count())
+            .map(|b| {
+                let v = ds.rasterband(b).unwrap().read_as::<f32>((0, 0), (w, h), (w, h), None).unwrap();
+                v.data().iter().map(|x| if x.is_nan() { u32::MAX } else { x.to_bits() }).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mnf_of_a_spectrum_is_mnf_of_one_date() {
+        setup();
+        let dir = temp("mnf-spectrum");
+        let scene = dir.join("scene_20240404.tif");
+        spectrum_scene(&scene);
+        let run = |name: &str, series: Value, params: Value| {
+            let out = dir.join(name);
+            let job = json!({ "tool": "mnf", "series": series, "params": params, "output_dir": out });
+            let (code, lines) = answer("run", &[&job_file(&dir, &format!("{name}.json"), &job)]);
+            assert_eq!(code, 0, "{name}: {lines:?}");
+            (out, events(&lines))
+        };
+        let both = json!({ "output": "both", "n_components": 0 });
+        let (date, _) = run("date", json!({ "path": scene, "one_date": true }), both.clone());
+        let (spectrum, _) = run("spectrum", json!(scene), both);
+        let path = |dir: &Path, name: &str| dir.join(name).to_string_lossy().into_owned();
+        let text = |dir: &Path, name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(text(&date, "mnf_eigenvalues.csv"), text(&spectrum, "mnf_eigenvalues.csv"));
+        let components = bits(&path(&spectrum, "mnf_components.tif"));
+        assert_eq!(components.len(), 29);
+        assert_eq!(bits(&path(&date, "mnf_components.tif")), components);
+        // the denoised bands: one file, a spectrum again, with the same values
+        let denoised = path(&spectrum, "mnf_denoised.tif");
+        let of_date = std::fs::read_dir(date.join("denoised")).unwrap().next().unwrap().unwrap().path();
+        let values = bits(&denoised);
+        assert_eq!(bits(&of_date.to_string_lossy()), values);
+        assert!(values[12].iter().all(|&v| v == u32::MAX) && values[11].iter().any(|&v| v != u32::MAX));
+        let info = janus_cube::open_cube(std::slice::from_ref(&denoised), &Default::default()).unwrap();
+        assert!(info.spectral);
+        assert_eq!((info.t(), info.layers[0].time, info.layers[29].time), (30, 400.0, 980.0));
+        let transform: Value = serde_json::from_str(&text(&spectrum, "mnf_transform.json")).unwrap();
+        assert_eq!(transform["date"], "2024-04-04");
+        assert_eq!(transform["bands"][0], "400.0 nm");
+        // without a number of components: 20 of a spectrum, and the bands asked for
+        let (twenty, _) = run("twenty", json!(scene), json!({}));
+        assert_eq!(bits(&path(&twenty, "mnf_components.tif")).len(), 20);
+        let (some, _) = run("some", json!(scene), json!({ "bands": "400.0 nm,2,3,4", "output": "denoised" }));
+        let info = janus_cube::open_cube(&[path(&some, "mnf_denoised.tif")], &Default::default()).unwrap();
+        assert_eq!((info.t(), info.layers[3].time), (4, 460.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn twdtw_takes_its_patterns_from_a_vector() {
         setup();

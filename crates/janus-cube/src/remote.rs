@@ -54,7 +54,7 @@ pub fn is_zarr_store(p: &Path) -> bool {
 }
 
 /// A short name for the interface: the file's stem (a URL's, without its query or network prefix), followed by
-/// the variable of a subdataset ("clim t2m").
+/// the variable of a subdataset ("clim t2m"); a product's spectrum (products.rs) is the file's stem alone.
 pub fn display_name(path: &str) -> String {
     let mut file = dataset_file(path).to_string();
     let mut var = String::new();
@@ -62,6 +62,7 @@ pub fn display_name(path: &str) -> String {
         let colon = path.find(':').unwrap_or(0);
         if let Some(end) = path[colon + 2..].find('"').map(|e| colon + 2 + e)
             && end + 1 < path.len()
+            && !crate::products::is_product(path)
         {
             var = path[end + 1..].trim_start_matches([':', '/']).to_string();
         }

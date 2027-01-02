@@ -117,7 +117,7 @@ impl ZonalMaps {
         let d = match open.entry(s) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                let d = Dataset::open(&src.path).map_err(|e| format!("{}: {e}", src.path))?;
+                let d = janus_cube::open_raster(&src.path).map_err(|e| format!("{}: {e}", src.path))?;
                 if d.raster_size() != size {
                     return Err(format!("{} is not on the grid ({} x {})", src.path, size.0, size.1));
                 }

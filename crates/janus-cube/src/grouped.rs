@@ -24,6 +24,10 @@ pub(crate) struct DateGroups {
 /// its bands' names (None: as before, a band a date by their names, or no dates).
 pub(crate) fn date_groups(ds: &Dataset, path: &str, n: usize) -> Option<DateGroups> {
     // a container's variable has its own coordinates
+    // (a product's spectrum is no dates, and its EMIT dataset has no driver to ask the name of)
+    if crate::products::is_product(path) {
+        return None;
+    }
     if matches!(ds.driver().short_name().as_str(), "netCDF" | "Zarr" | "HDF5" | "HDF4" | "HDF5Image" | "HDF4Image") {
         return None;
     }

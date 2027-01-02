@@ -1815,7 +1815,7 @@ background (the map's or white), legend and title are chosen in its window.
 A file whose bands carry their wavelength opens as a **spectrum** instead of a
 series in time: the chart's axis is the wavelength (nm), the time bar moves
 through the bands and each layer is labelled by its wavelength (*650.2 nm*).
-It works for any such file; EnMAP is the first case tested.
+It works for any such file; EnMAP, EMIT and Tanager were tested.
 
 - **Wavelengths** are read from the band metadata (ENVI's `wavelength` and
   `wavelength units`, nm or µm), from GDAL's `CENTRAL_WAVELENGTH_UM`, or from
@@ -1827,6 +1827,19 @@ It works for any such file; EnMAP is the first case tested.
   scenes (L2A, no registration):
   [enmap.org/data_tools/exampledata](https://enmap.org/data_tools/exampledata);
   the whole archive is free with a DLR account.
+- **EMIT** (NASA): open the NetCDF file of the L2A reflectance or the L1B radiance
+  as it is. Its cube is in the sensor's geometry; Janus puts each pixel in place by
+  the file's own geometry lookup table (GLT), without writing anything to disk, and
+  the bands at the water absorptions are no data. A granule shorter than it is wide
+  (fewer lines than samples) opens by its variables instead.
+- **Tanager** (Planet): open the *ortho* HDF5 file (`ortho_sr_hdf5`, or the radiance
+  one). The bands marked as bad in the file are no data. It also opens by URL, but
+  each pixel's spectrum then takes one request a band (half a minute the first
+  time): download the file to work on it.
+- The other variables of an EMIT or Tanager file (uncertainty, masks, elevation) are
+  in the Display panel's list. Only Janus reads these two as they are: what needs a
+  file on disk for other programs (the calculator's results, Copy Python, a virtual
+  warp) asks for the bands to be exported to a GeoTIFF first.
 - **On the map**: a spectrum opens in **true colour** (bands nearest to 640,
   550 and 470 nm) in the *RGB composite* mode; the composite list above the
   R, G, B sliders also has colour infrared, SWIR and agriculture. *Value* mode
@@ -1866,7 +1879,26 @@ It works for any such file; EnMAP is the first case tested.
   let go first): paging or playing through the dates there reads nothing
   more. The full-resolution cache of such a file is built block by block
   too, every date at once (the CCDC stack: 7 s rather than about two hours).
-- The Zeit tools work along time and are disabled on a spectrum.
+- Of the Zeit tools, **MNF** and **hyperspectral unmixing** run on a spectrum;
+  the others work along time, or on the bands of a date of a series, and are
+  disabled.
+- **MNF** (Tools → Spectral analysis → MNF, Minimum Noise Fraction) turns the
+  hundreds of noisy bands of a spectrum into components ordered by how much
+  signal they have compared with noise: the first ones show the scene, the later
+  ones are mostly noise. It can also rebuild every band from the first
+  components only, which removes much of the noise; the result is one GeoTIFF
+  with its wavelengths (`mnf_denoised.tif`), so it opens as a spectrum of its
+  own. On a spectrum it writes 20 components unless you ask for another number
+  (0: all). To see how many are worth keeping, look at `mnf_eigenvalues.csv` in
+  the run's folder: a component whose SNR is near 0 is noise. Two cautions. The
+  noise is estimated from the differences between neighbouring pixels, so an
+  orthorectified product with repeated pixels (EMIT, through its GLT) shows an
+  SNR somewhat too high, while the order of the components is hardly affected.
+  Smooth fields left by processing (atmospheric correction, for instance)
+  differ very little between neighbours and can come first, as blurred
+  components before the ones with the scene's detail.
+  Striping counts as noise or as signal depending on its direction: choose the
+  direction of the differences (*Noise estimate*) to suit it.
 
 ## Embeddings
 

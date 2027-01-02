@@ -613,6 +613,10 @@ impl State {
             if info.spectral || info.geo_transform.is_none() || info.encoding.is_some() {
                 continue;
             }
+            // (a map of an EMIT or Tanager scene is in no file Validation can open)
+            if info.layers.iter().any(|l| janus_cube::products::is_product(&l.path)) {
+                continue;
+            }
             let t = self.date_of_layer(i);
             let label = format!("{} @ {}", l.name, info.layers[t].label);
             let mut rule = MapRule {

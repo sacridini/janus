@@ -96,6 +96,13 @@ impl SysBuf {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
+    /// `len` float32, what they hold unspecified.
+    pub(crate) fn floats(&mut self, len: usize) -> &mut [f32] {
+        self.set_len(len * 4);
+        // SAFETY: len * 4 bytes allocated with an alignment of 16, any bits a float32.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.cast(), len) }
+    }
+
     fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: as bytes(), uniquely borrowed.
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
@@ -132,6 +139,9 @@ fn read_at(f: &File, buf: &mut [u8], offset: u64) -> bool {
 impl RawBlocks {
     /// The series' file read so, if it can be.
     pub(crate) fn open(info: &CubeInfo) -> Option<RawBlocks> {
+        if crate::products::is_product(&info.layers.first()?.path) {
+            return None;
+        }
         let ((bw, bh), _) = crate::interleaved_blocks(info)?;
         let path = &info.layers[0].path;
         let ds = crate::open_raster(path).ok()?;
