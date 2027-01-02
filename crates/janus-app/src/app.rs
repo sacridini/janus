@@ -608,6 +608,8 @@ pub struct State {
     pub layout_cmd: Option<LayoutCmd>,
     pub layout_report: LayoutReport,
     pub anim: crate::animation::AnimationUi,
+    /// "Export" of the cube and the terrain (cube_export.rs)
+    pub cube_export: crate::cube_view::export::ExportUi,
     /// the embeddings download's choices, and the downloads under way
     pub emb_download: crate::emb_download::DownloadUi,
     pub emb_downloads: Vec<crate::emb_download::EmbDownload>,
@@ -1077,6 +1079,7 @@ impl JanusApp {
                 layout_cmd: None,
                 layout_report: Default::default(),
                 anim: Default::default(),
+                cube_export: Default::default(),
                 chart: Default::default(),
                 values: Default::default(),
                 prov: Default::default(),
@@ -3175,6 +3178,7 @@ impl eframe::App for JanusApp {
         s.pump_calculator(&ctx);
         s.pump_validation(&ctx);
         s.pump_animation(&ctx);
+        s.pump_cube_export(&ctx);
         s.pump_chips(&ctx);
         s.pump_provenance();
         s.pump_project(&ctx);
@@ -3553,6 +3557,7 @@ impl eframe::App for JanusApp {
         self.state.export_dialog(&ctx);
         self.state.save_run_dialog(&ctx);
         self.state.animation_dialog(&ctx);
+        self.state.cube_export_dialog(&ctx);
         self.state.log_window(&ctx);
         self.state.notices_ui(&ctx);
         self.state.goto_ui(&ctx);

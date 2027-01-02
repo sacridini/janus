@@ -32,6 +32,8 @@ mod coreg_test;
 mod crash_notice;
 #[path = "ui_test_cube.rs"]
 mod cube_check;
+#[path = "ui_test_cube_export.rs"]
+mod cube_export_check;
 #[path = "ui_test_envi.rs"]
 mod envi;
 #[path = "ui_test_eof.rs"]
@@ -1175,7 +1177,15 @@ impl State {
                 }
                 return r;
             }
-            470..=473 => return self.test_summary(st, t0, ctx),
+            // (the summary's end: the cube's and the terrain's export, 480-485, before 299)
+            470..=473 => {
+                let r = self.test_summary(st, t0, ctx);
+                if st.stage == 299 {
+                    st.stage = 480;
+                }
+                return r;
+            }
+            480..=485 => return self.test_cube_export(st, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),

@@ -25,11 +25,14 @@ use janus_gpu::cube3d::{Camera, Projection, Started, Timing};
 use janus_gpu::terrain::{self, Field, Hit, Picture, Renderer};
 
 use crate::app::State;
+use crate::cube_view::export::{Ink, Of};
 use crate::map::body_font;
 use crate::theme;
 
 #[path = "terrain_dem.rs"]
 pub(crate) mod dem;
+#[path = "terrain_export.rs"]
+mod export;
 #[path = "terrain_stats.rs"]
 pub(crate) mod stats;
 
@@ -43,7 +46,6 @@ const IMAGE_SLOT: i32 = 88;
 const PICTURE_SLOTS: [i32; 2] = [87, 86];
 /// The camera is taken for moving this long after its last change.
 const MOVING: Duration = Duration::from_millis(200);
-const LINE: Color32 = Color32::from_gray(215);
 /// The relief as drawn by the automatic exaggeration, as a share of the shorter side of the ground.
 const AUTO_RELIEF: f64 = 0.15;
 const MOST_EXAGGERATION: f32 = 50.0;
@@ -104,6 +106,10 @@ pub struct TerrainView {
     /// the submission the GPU has, and the pixels of a moving one
     timing: Option<(Timing, Option<f64>)>,
     image_key: Option<u64>,
+    /// the image is of what the map shows now
+    image_ready: bool,
+    /// the scene and view of the frame being exported (terrain_export.rs)
+    export_scene: Option<(Scene, Projection)>,
     moved: Option<Instant>,
     settled: bool,
     /// --analysis terrain:dem=, ex=: for the grid first seen
@@ -139,6 +145,8 @@ impl Default for TerrainView {
             front: None,
             timing: None,
             image_key: None,
+            image_ready: false,
+            export_scene: None,
             moved: None,
             settled: false,
             wanted: None,
@@ -421,6 +429,7 @@ impl State {
             (c.bands, c.lo.map(f32::to_bits), c.hi.map(f32::to_bits), c.fixed_date, c.date, t).hash(&mut h);
         }
         let key = h.finish();
+        self.terrain_view.image_ready = self.terrain_view.image_key == Some(key) || ready;
         if self.terrain_view.image_key == Some(key) {
             return Some(key);
         }
@@ -679,6 +688,9 @@ impl State {
                 view.own_window = true;
                 ui.ctx().request_repaint();
             }
+            if self.cube_export.button(ui, Of::Terrain, true) {
+                ui.ctx().request_repaint();
+            }
             ui.weak("(?)").on_hover_text(
                 "Left drag: turn. Middle drag or Shift + drag: move. Wheel: zoom at the pointer.\n\
                  Double click: back to the isometric view. Hover: the pixel, elevation, slope and value.\n\
@@ -894,7 +906,9 @@ impl State {
             bg.map(f32::to_bits).hash(&mut h);
             h.finish()
         };
-        self.terrain_submit(ui.ctx(), scene, projection, key, moving, bg);
+        if !self.cube_export.running(Of::Terrain) {
+            self.terrain_submit(ui.ctx(), scene, projection, key, moving, bg);
+        }
         let view = &mut self.terrain_view;
         view.settled = view.timing.is_none() && view.front.is_some_and(|f| f.full && f.key == key);
 
@@ -904,7 +918,7 @@ impl State {
         let k = vec2(projection.image[0] / rect.width().max(1.0), projection.image[1] / rect.height().max(1.0));
         let painter = ui.painter_at(rect);
         painter.image(texture, rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-        draw_marks(&painter, scene, &projection, rect, k);
+        draw_marks(&painter, scene, &projection, rect, k, &Ink::SCREEN);
         self.terrain_pins(&painter, scene, &projection, rect, k);
         self.terrain_menu(&resp, scene, &projection, rect, k);
         if resp.dragged() {
@@ -1162,14 +1176,14 @@ impl State {
 }
 
 /// The ground's outline (the edges of the sides that face the camera; from straight above, all) and north.
-fn draw_marks(painter: &egui::Painter, scene: &Scene, projection: &Projection, rect: Rect, k: egui::Vec2) {
+fn draw_marks(painter: &egui::Painter, scene: &Scene, projection: &Projection, rect: Rect, k: egui::Vec2, ink: &Ink) {
     let at = |v: [f32; 3]| {
         let p = projection.project(v);
         rect.min + vec2(p[0] / k.x, p[1] / k.y)
     };
     let [w, h] = [scene.dem.w as f32, scene.dem.h as f32];
     let line = |a: Pos2, b: Pos2, width: f32, color: Color32| {
-        painter.line_segment([a, b], Stroke::new(width + 1.5, Color32::from_black_alpha(color.a() / 2)));
+        painter.line_segment([a, b], Stroke::new(width + 1.5, ink.shade(color.a() / 2)));
         painter.line_segment([a, b], Stroke::new(width, color));
     };
     let (_, _, forward) = projection.camera.basis();
@@ -1180,7 +1194,7 @@ fn draw_marks(painter: &egui::Painter, scene: &Scene, projection: &Projection, r
     let above = !sides.iter().any(|s| seen(s.2));
     for (a, b, n) in sides {
         if above || seen(n) {
-            line(at(corners[a]), at(corners[b]), 1.0, LINE.gamma_multiply(0.7));
+            line(at(corners[a]), at(corners[b]), 1.0, ink.line.gamma_multiply(0.7));
         }
     }
     // north: an arrow beside the rightmost ground corner, outside the box
@@ -1205,16 +1219,16 @@ fn draw_marks(painter: &egui::Painter, scene: &Scene, projection: &Projection, r
             (inside.min.y - reach.min.y).max(0.0) + (inside.max.y - reach.max.y).min(0.0),
         );
         let (a, b) = (a + into, b + into);
-        line(a, b, 1.5, LINE);
+        line(a, b, 1.5, ink.line);
         painter.add(Shape::convex_polygon(
             vec![b + u * 3.0, b - u * 5.0 + side * 4.0, b - u * 5.0 - side * 4.0],
-            LINE,
+            ink.line,
             Stroke::NONE,
         ));
         let font = body_font(painter);
         let p = b + u * 11.0;
-        painter.text(p + vec2(1.0, 1.0), Align2::CENTER_CENTER, "N", font.clone(), Color32::from_black_alpha(220));
-        painter.text(p, Align2::CENTER_CENTER, "N", font, Color32::from_gray(235));
+        painter.text(p + vec2(1.0, 1.0), Align2::CENTER_CENTER, "N", font.clone(), ink.shade(220));
+        painter.text(p, Align2::CENTER_CENTER, "N", font, ink.text);
     }
 }
 
