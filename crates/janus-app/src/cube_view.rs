@@ -60,6 +60,8 @@ mod curtain;
 mod detail;
 #[path = "cube_place.rs"]
 mod place;
+#[path = "cube_summary_ui.rs"]
+mod summary_ui;
 
 pub use detail::Full;
 
@@ -131,6 +133,8 @@ pub struct CubeView {
     pub seen_plates: Rect,
     /// the list of classes (cube_classes.rs)
     pub classes: classes::Classes,
+    /// the card of what the series is (cube_summary_ui.rs)
+    pub summary: summary_ui::Summary,
     pub camera: Camera,
     /// the slices above the date shown hidden
     pub cut: bool,
@@ -269,6 +273,7 @@ impl Default for CubeView {
             seen_areas: Rect::NOTHING,
             seen_pair: [Rect::NOTHING; 3],
             classes: Default::default(),
+            summary: Default::default(),
             camera: Camera::isometric(),
             cut: false,
             hide: [None; 7],
@@ -350,6 +355,7 @@ impl CubeView {
                 ("hide", _) => self.hide = [Some(true); 7],
                 ("dim", _) => self.hide = [Some(false); 7],
                 ("window", _) => self.own_window = true,
+                ("summary", _) => self.summary.on = true,
                 ("crop", _) => self.place.crop = place::Place::parse(value),
                 ("roi", _) => self.place.wants_roi = true,
                 ("fill", _) => self.place.fill = true,
@@ -730,6 +736,7 @@ impl State {
             && !self.cube_view.profile.busy()
             && self.cube_view.area_values.iter().all(|j| !j.busy())
             && !self.cube_view.classes.busy()
+            && !self.cube_view.summary.busy()
             && (self.cube_view.view != View::Gaps || src.stats.is_some())
     }
 
@@ -1093,6 +1100,7 @@ impl State {
                     egui::ScrollArea::vertical().id_salt("cube controls").show(ui, |ui| {
                         self.cube_controls(ui, true, scene.as_ref());
                         if let Some(scene) = &scene {
+                            self.cube_summary_column(ui, scene, true);
                             self.cube_filter(ui, scene, ui.available_width());
                             self.cube_note(ui, scene);
                         }
@@ -1104,6 +1112,7 @@ impl State {
         } else {
             self.cube_controls(ui, false, scene.as_ref());
             if let Some(scene) = &scene {
+                self.cube_summary_column(ui, scene, false);
                 let w = ui.available_width().min(380.0 * scale);
                 self.cube_filter(ui, scene, w);
                 self.cube_note(ui, scene);
@@ -1318,17 +1327,23 @@ impl State {
         // in a narrow room the block goes without the scale: the filter's histogram is in the same colours
         let narrow = avail.x - scale_w < 300.0 * crate::fit::scale_of(ui.ctx());
         let (scale, scale_w) = if narrow { (false, 0.0) } else { (scale, scale_w) };
+        // the summary's card takes the place of the chart beside the block, where there is room for it
+        let least = 300.0 * crate::fit::scale_of(ui.ctx());
+        let card = self.cube_summary_width(ui, scene, avail.x - scale_w, least);
         // the time profile where the block keeps its room beside it (classes have no numbers to profile)
         let profile_w = cube_profile::width(ui);
         let room = avail.x - scale_w - profile_w - ui.spacing().item_spacing.x;
-        let profile = scene.classes.is_none() && room >= 300.0 * crate::fit::scale_of(ui.ctx());
+        let profile = card.is_none() && scene.classes.is_none() && room >= 300.0 * crate::fit::scale_of(ui.ctx());
         // classes have no numbers to profile: their areas take its place
         let areas_w = areas::width(ui);
         let areas_room = avail.x - areas_w - ui.spacing().item_spacing.x;
-        let chart = scene.classes.is_some()
+        let chart = card.is_none()
+            && scene.classes.is_some()
             && scene.show == Show::Values
             && areas_room >= 300.0 * crate::fit::scale_of(ui.ctx());
-        let width = if profile {
+        let width = if let Some(card) = card {
+            avail.x - scale_w - card - ui.spacing().item_spacing.x
+        } else if profile {
             room
         } else if chart {
             areas_room
@@ -1343,11 +1358,15 @@ impl State {
         let size = vec2(width.max(64.0), avail.y.max(100.0));
         ui.horizontal_top(|ui| {
             self.cube_canvas(ui, size, scene);
+            self.cube_summary_button(ui, scene);
             if profile {
                 self.cube_time_profile(ui, vec2(profile_w, size.y), scene);
             }
             if chart {
                 self.cube_area_chart(ui, vec2(areas_w, size.y), scene);
+            }
+            if let Some(card) = card {
+                self.cube_summary_beside(ui, vec2(card, size.y), scene);
             }
             if scale {
                 colour_scale(ui, size.y, scene.cmap, lo, hi, &label);

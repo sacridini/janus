@@ -272,7 +272,8 @@ Developer options:
                       fill|nofill, handles, curtain (the --transect as a wall), full (the crop's
                       columns and rows read at full resolution);
                       cube:anomaly,month|mean (from the same time of year or the pixel's mean),
-                      cube:change,year|before (since a year or a date before); low|falls, high|rises: the 2 % at that
+                      cube:change,year|before (since a year or a date before); summary: the card of what the series is;
+                      low|falls, high|rises: the 2 % at that
                       end of an anomaly or a change;
                       terrain:dem=FILE|glo30|glo90 (the elevation: a file, or the Copernicus DEM downloaded),
                       az=, el=, zoom=, ex=N (vertical exaggeration, 0 to 50), iso|top|south|east, shading|noshading, window;

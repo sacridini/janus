@@ -141,7 +141,7 @@ pub(super) fn asked(pair: [i32; 2], (a, b): (i32, i32)) -> bool {
 impl Changes {
     /// Over the dates of `voxels` in the slots `shown`, in the columns and rows of `area`, one pixel in `step` or
     /// so: what changes `of` finds, and of them those of `pair`.
-    fn new(voxels: &Voxels, of: Quantity, pair: [i32; 2], shown: Range<usize>, area: [usize; 4]) -> Changes {
+    pub(super) fn new(voxels: &Voxels, of: Quantity, pair: [i32; 2], shown: Range<usize>, area: [usize; 4]) -> Changes {
         let pixels = (area[2] - area[0]) * (area[3] - area[1]);
         let step = (pixels * shown.len()).div_ceil(MOST).max(1);
         let slots = voxels.slots.len();
@@ -183,7 +183,7 @@ impl Changes {
     }
 
     /// The changes of each pair over every date, the most common first.
-    fn ranked(&self) -> Vec<((i32, i32), u64)> {
+    pub(super) fn ranked(&self) -> Vec<((i32, i32), u64)> {
         let mut all = BTreeMap::new();
         for (&k, &n) in self.by_slot.iter().flatten() {
             *all.entry(k).or_insert(0u64) += n;
