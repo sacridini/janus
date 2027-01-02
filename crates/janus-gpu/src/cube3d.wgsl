@@ -16,9 +16,11 @@ struct Params {
     bg: vec4<f32>,
     flags: vec4<u32>,  // x 0 values, 1 gaps; y classes; z bricks; w rays a pixel along each side
     shown: vec4<f32>,  // x, y the values shown; z, w the same in the bricks' steps
-    // x the slots of the box as it is cut; y cut; z the filter: 0 none, 1 the others hidden, 2 dimmed; w the
-    // quantity: 0 the value, 1 less its month's mean, 2 less the pixel's mean, 3 less a date's, 4 less the one before
+    // x cut; y the filter: 0 none, 1 the others hidden, 2 dimmed; z the quantity: 0 the value, 1 less its month's
+    // mean, 2 less the pixel's mean, 3 less a date's, 4 less the one before
     more: vec4<u32>,
+    lo: vec4<u32>,     // the box as it is cropped and cut: its first voxel
+    hi: vec4<u32>,     // and the one past its last
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -78,7 +80,7 @@ fn quantity_at(p: vec2<i32>, z: i32) -> f32 {
         return bitcast<f32>(u.size.w);
     }
     let v = value_at(p, s.x);
-    let what = u.more.w;
+    let what = u.more.z;
     if (what == 0u || is_nan(v)) {
         return v;
     }
@@ -112,7 +114,7 @@ fn quantity_at(p: vec2<i32>, z: i32) -> f32 {
 
 // Whether the (valid) value is in the filter's range.
 fn passes(v: f32) -> bool {
-    return u.more.z == 0u || (v >= u.shown.x && v <= u.shown.y);
+    return u.more.y == 0u || (v >= u.shown.x && v <= u.shown.y);
 }
 
 // A colour dimmed to a dark grey, as the map draws a value outside the highlight (display.wgsl, `dimmed`).
@@ -142,7 +144,7 @@ fn solid(cell: vec3<i32>) -> bool {
     if (u.flags.y == 1u) {
         return class_color(v).a != 0.0;
     }
-    return u.more.z != 1u || passes(v);
+    return u.more.y != 1u || passes(v);
 }
 
 fn norm(v: f32, lo: f32, hi: f32) -> f32 {
@@ -172,7 +174,7 @@ fn gap_light(depth: f32) -> f32 {
 // The light of a value shown inside a filtered block, `depth` in; more of it for anomalies and changes, whose
 // colormap's ends are dark themselves.
 fn filtered_light(depth: f32) -> f32 {
-    if (u.more.w == 0u) {
+    if (u.more.z == 0u) {
         return 0.45 + 0.40 * exp(-depth * 8.0);
     }
     return 0.75 + 0.25 * exp(-depth * 8.0);
@@ -193,9 +195,9 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
         let side = select(vec3<f32>(u.dx.x, u.dy.x, d.x), vec3<f32>(u.dx.y, u.dy.y, d.y), axis == 0);
         tall = max(abs(u.dx.z - d.z * across.x / across.z), abs(u.dy.z - d.z * across.y / across.z));
         wide = max(abs(side.x - side.z * across.x / across.z), abs(side.y - side.z * across.y / across.z));
-        if (u.size.z <= LINE_SLOTS && tall < 0.25) {
+        if (u.hi.z - u.lo.z <= LINE_SLOTS && tall < 0.25) {
             let line = floor(at + 0.5);
-            if (line >= 1.0 && line <= f32(u.more.x) - 1.0 && abs(at - line) < 0.5 * tall) {
+            if (line >= f32(u.lo.z) + 1.0 && line <= f32(u.hi.z) - 1.0 && abs(at - line) < 0.5 * tall) {
                 shade *= LINE_LIGHT;
             }
         }
@@ -207,14 +209,14 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
     var light = shade;
     if (depth > 1e-4) {
         var under = false;
-        if (axis == 2 && cell.z + 1 < i32(u.more.x)) {
+        if (axis == 2 && cell.z + 1 < i32(u.hi.z)) {
             under = slots[cell.z + 1].x < 0;
         }
         if (under) {
             light = shade * SHADOW;
-        } else if (u.more.z == 1u) {
+        } else if (u.more.y == 1u) {
             light = shade * filtered_light(depth);
-        } else if (axis == 2 && u.more.y == 1u) {
+        } else if (axis == 2 && u.more.x == 1u) {
             light = shade * CUT_SHADOW;
         }
     }
@@ -238,7 +240,9 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
             let dates = max(count, 1);
             let first = cell.z - dates / 2;
             let column = select(cell.x, cell.y, axis == 0);
-            let columns = select(i32(u.size.x), i32(u.size.y), axis == 0);
+            // (within the box: the side of a cropped one averages nothing outside it)
+            let low = select(i32(u.lo.x), i32(u.lo.y), axis == 0);
+            let high = select(i32(u.hi.x), i32(u.hi.y), axis == 0);
             let left = column - cols / 2;
             var sum = 0.0;
             var found = 0.0;
@@ -246,11 +250,11 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
             var found_all = 0.0;
             for (var k = 0; k < dates; k++) {
                 let z = first + k;
-                if (z < 0 || z >= i32(u.more.x)) { continue; }
+                if (z < i32(u.lo.z) || z >= i32(u.hi.z)) { continue; }
                 if (slots[z].x < 0) { continue; }
                 for (var c = 0; c < cols; c++) {
                     let i = left + c;
-                    if (i < 0 || i >= columns) { continue; }
+                    if (i < low || i >= high) { continue; }
                     let x = quantity_at(select(vec2<i32>(i, cell.y), vec2<i32>(cell.x, i), axis == 0), z);
                     if (is_nan(x)) { continue; }
                     sum_all += x;
@@ -270,7 +274,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
         }
     }
     var colour = map_color(v);
-    if (u.more.z == 2u && share < 1.0) {
+    if (u.more.y == 2u && share < 1.0) {
         // (by the square root of the share: a few inside are still seen, and look far from all inside)
         colour = mix(dimmed(map_color(all)), colour, sqrt(share));
     }
@@ -323,10 +327,11 @@ fn one_axis(a: i32) -> vec3<bool> {
 fn trace(o: vec3<f32>) -> vec4<f32> {
     let d = u.d.xyz;
     let inv = vec3<f32>(1.0) / d;
-    let dims = vec3<i32>(vec3<u32>(u.size.xy, u.more.x));
+    let first = vec3<i32>(u.lo.xyz);
+    let last = vec3<i32>(u.hi.xyz);
     let forward = d > vec3<f32>(0.0);
-    let tn = (select(vec3<f32>(dims), vec3<f32>(0.0), forward) - o) * inv;
-    let tf = (select(vec3<f32>(0.0), vec3<f32>(dims), forward) - o) * inv;
+    let tn = (select(vec3<f32>(last), vec3<f32>(first), forward) - o) * inv;
+    let tf = (select(vec3<f32>(first), vec3<f32>(last), forward) - o) * inv;
     let t0 = max(max(tn.x, tn.y), max(tn.z, 0.0));
     let t1 = min(min(tf.x, tf.y), tf.z);
     if (!(t0 < t1)) {
@@ -338,8 +343,8 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
     } else if (tn.y >= tn.z) {
         axis = 1;
     }
-    var cell = clamp(vec3<i32>(floor(o + d * t0)), vec3<i32>(0), dims - 1);
-    cell = select(cell, select(dims - 1, vec3<i32>(0), forward), one_axis(axis));
+    var cell = clamp(vec3<i32>(floor(o + d * t0)), first, last - 1);
+    cell = select(cell, select(last - 1, first, forward), one_axis(axis));
     // the top face of a spectrum: its composite
     if (u.rgb.w == 1 && u.flags.x == 0u && axis == 2 && d.z < 0.0) {
         let r = value_at(cell.xy, u.rgb.x);
@@ -354,7 +359,8 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
     let stp = select(vec3<i32>(-1), vec3<i32>(1), forward);
     let off = select(vec3<f32>(0.0), vec3<f32>(1.0), forward);
     var checked = vec3<i32>(-1);
-    let limit = dims.x + dims.y + dims.z + 3;
+    let size = last - first;
+    let limit = size.x + size.y + size.z + 3;
     for (var it = 0; it < limit; it++) {
         if (u.flags.z == 1u) {
             let brick = cell / BRICK;
@@ -363,7 +369,7 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
                 var has = select(info.w, info.z, u.flags.x == 1u);
                 // none of its values in the filter's range (the ends of the steps are open: a value past the
                 // range the bricks were made with is kept there)
-                if (u.more.z == 1u) {
+                if (u.more.y == 1u) {
                     let least = info.x * 255.0;
                     let most = info.y * 255.0;
                     if ((least > 0.5 && least > u.shown.w) || (most < 254.5 && most < u.shown.z)) {
@@ -371,9 +377,9 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
                     }
                 }
                 if (has == 0.0) {
-                    // across the brick in one step, into the cell the voxel walk would reach
-                    let lo = brick * BRICK;
-                    let hi = min(lo + BRICK, dims);
+                    // across the brick (what the box has of it) in one step, into the cell the voxel walk would reach
+                    let lo = max(brick * BRICK, first);
+                    let hi = min(brick * BRICK + BRICK, last);
                     let bt = (vec3<f32>(select(lo, hi, forward)) - o) * inv;
                     let a = first_axis(bt);
                     let te = min(min(bt.x, bt.y), bt.z);
@@ -383,7 +389,7 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
                         cell_at(o.z, d.z, inv.z, te, lo.z, hi.z, 2, a),
                     );
                     cell = select(within, select(lo - 1, hi, forward), one_axis(a));
-                    if (any(cell < vec3<i32>(0)) || any(cell >= dims)) {
+                    if (any(cell < first) || any(cell >= last)) {
                         break;
                     }
                     axis = a;
@@ -399,7 +405,7 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
         }
         let a = first_axis((vec3<f32>(cell) + off - o) * inv);
         cell = select(cell, cell + stp, one_axis(a));
-        if (any(cell < vec3<i32>(0)) || any(cell >= dims)) {
+        if (any(cell < first) || any(cell >= last)) {
             break;
         }
         axis = a;

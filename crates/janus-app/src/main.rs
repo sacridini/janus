@@ -266,7 +266,8 @@ Developer options:
                       at that tab
                       (cube:gaps,az=40,el=30: values|gaps|anomaly|change, az=, el=, zoom=, height=,
                       iso|top|south|east, cut, t=N the date from 1, range=LO:HI the values shown,
-                      hide|dim the others, window; cube:anomaly,month|mean (from the same time of year or the
+                      hide|dim the others, window, crop=X0:X1:Y0:Y1[:T0:T1] in overview voxels from 1, roi (cropped to
+                      the ROI), fill|nofill, handles; cube:anomaly,month|mean (from the same time of year or the
                       pixel's mean), cube:change,year|before (since a year or a date before); low|falls,
                       high|rises: the 2 % at that end of an anomaly or a change;
                       seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore; radar,vhvv|rvi;

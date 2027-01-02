@@ -11,6 +11,8 @@
 //! highlight is the block's filter (cube_values.rs): what is outside it is see-through here and dimmed on the map
 //! (the anomaly from the mean shares the map's anomaly one; the other anomalies and the changes keep their own).
 //!
+//! The block is cropped, made the map's ROI and marked with the pins in cube_place.rs.
+//!
 //! So that a slow GPU does not stutter, no submission is longer than a few ms (janus_gpu::cube_quality): the
 //! submissions are timed without waiting for them, one at a time; while the camera moves the picture is drawn
 //! smaller as needed; once still it is refined in bands at full size; the bricks are made in slabs. Nothing is drawn
@@ -23,10 +25,13 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+use janus_cache::Overview;
 use janus_cube::CubeInfo;
 use janus_cube::multidim::format_g;
 use janus_gpu::cube_quality::{self, BUDGET_MS, Quality};
-use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Timing, WARM};
+use janus_gpu::cube3d::{
+    self, Camera, Crop, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Timing, WARM,
+};
 use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
 use crate::analysis::{colour_scale, colour_scale_width, percent};
@@ -38,6 +43,9 @@ use crate::cube_values::{Asked, FilterStyle, SAMPLE, Values, ValuesJob, signed};
 use crate::display::{range_label, stretch_range};
 use crate::map::body_font;
 use crate::theme;
+
+#[path = "cube_place.rs"]
+mod place;
 
 /// Analysis' tab of the cube.
 pub const TAB: usize = 13;
@@ -92,6 +100,10 @@ pub struct CubeView {
     pub filters: [Option<[f32; 2]>; 5],
     /// a sample of each quantity's values, for its filter's histogram and its range
     values: [ValuesJob; 5],
+    /// the same of a cropped block's columns and rows, for the histogram (the colours keep the whole's range)
+    area_values: [ValuesJob; 5],
+    /// the crop, its handles (cube_place.rs)
+    pub place: place::Place,
     /// the mode of the map's highlight when last looked at, and the quantity shown then
     highlight_seen: Option<Mode>,
     shown_of: Quantity,
@@ -136,7 +148,7 @@ pub struct CubeView {
     range: Option<(u64, [f32; 2])>,
     rgb_range: Option<(u64, [f32; 2])>,
     /// the share of missing values and of pixels without any (by the statistics they were taken from)
-    gaps: Option<(u64, f64, f64)>,
+    gaps: Option<(u64, Option<[usize; 4]>, f64, f64)>,
 }
 
 /// The date's mark dragged: the slot (its middle) and the pointer's height when it was taken.
@@ -201,6 +213,8 @@ impl Default for CubeView {
             hide: [None; 5],
             filters: [None; 5],
             values: Default::default(),
+            area_values: Default::default(),
+            place: Default::default(),
             highlight_seen: None,
             shown_of: Quantity::Value,
             wanted: None,
@@ -235,8 +249,9 @@ impl CubeView {
     /// --analysis cube:...: values, gaps, anomaly (month or mean: what it is from) or change (year or before: since
     /// when), az=DEG, el=DEG, zoom=Z, height=H, iso, top, south, east, cut, t=N (the date, from 1), range=LO:HI (the
     /// values shown), falls or low, rises or high (the 2 % at that end of an anomaly or a change), hide, dim (the
-    /// others), window (the panel in a window of its own). Returns the date and the range of values asked for, the
-    /// program's to set.
+    /// others), window (the panel in a window of its own), crop=X0:X1:Y0:Y1[:T0:T1] (overview voxels from 1, both
+    /// ends shown), roi (cropped to the ROI), fill, nofill, handles. Returns the date and the range of values asked
+    /// for, the program's to set.
     pub fn apply(&mut self, spec: &str) -> (Option<usize>, Option<[f32; 2]>) {
         let (mut date, mut range) = (None, None);
         for part in spec.split(',').map(str::trim) {
@@ -257,6 +272,11 @@ impl CubeView {
                 ("hide", _) => self.hide = [Some(true); 5],
                 ("dim", _) => self.hide = [Some(false); 5],
                 ("window", _) => self.own_window = true,
+                ("crop", _) => self.place.crop = place::Place::parse(value),
+                ("roi", _) => self.place.wants_roi = true,
+                ("fill", _) => self.place.fill = true,
+                ("nofill", _) => self.place.fill = false,
+                ("handles", _) => self.place.handles = true,
                 ("t", Some(v)) => date = Some((v.max(1.0) as usize) - 1),
                 ("range", _) => {
                     range =
@@ -311,6 +331,8 @@ struct Scene {
     rgb: Option<([usize; 3], [f32; 2])>,
     /// every date on the GPU
     complete: bool,
+    /// the box shown (the crop)
+    place: place::Shown,
     /// the date the map shows, and its slot
     date: usize,
     mark: Option<usize>,
@@ -322,6 +344,40 @@ struct Scene {
     /// the values' least and largest over every date (0 to 1 before the statistics); of an anomaly or a change, the
     /// ends of its sample either side of 0
     span: [f32; 2],
+}
+
+impl Scene {
+    /// The slot under which the block ends: its crop's top, or the date it is cut at.
+    fn top(&self) -> u32 {
+        let c = self.place.crop;
+        self.cut.map_or(c.hi[2], |cut| cut.clamp(c.lo[2] + 1, c.hi[2]))
+    }
+
+    /// The block's box in the world for a panel's picture, and the camera on it (Fill: on what is cropped).
+    fn projection(&self, camera: &Camera, height: f32, image: [f32; 2]) -> Projection {
+        match &self.place.frame {
+            Some(frame) => {
+                let shape = cube3d::Shape::framing(self.voxels, self.ground, height, frame);
+                Projection::framed(camera, &shape, image, *frame)
+            }
+            None => Projection::new(camera, &cube3d::Shape::new(self.voxels, self.ground, height), image),
+        }
+    }
+}
+
+/// A sample of the anomalies or changes `of` in the overview's columns and rows of `area` (None: all), over `span`.
+fn difference_values(
+    overview: &Overview,
+    slots: &[i32],
+    refs: &[i32],
+    of: Quantity,
+    area: Option<[usize; 4]>,
+    span: [f32; 2],
+) -> Values {
+    let layers: Vec<&[f32]> = (0..overview.t).map(|t| overview.layer(t).unwrap_or(&[])).collect();
+    let size = [overview.w, overview.h];
+    let area = area.unwrap_or([0, 0, overview.w, overview.h]);
+    Values::from_sorted(cube_quantity::sample(size, &layers, slots, refs, of, area, SAMPLE), span)
 }
 
 fn geographic(wkt: &str) -> bool {
@@ -453,9 +509,22 @@ struct Case {
     cut: Option<u32>,
     filter: Option<[f32; 2]>,
     dim: bool,
+    /// the block cropped so (and filling the room)
+    crop: Option<Crop>,
 }
 
 impl Case {
+    /// The block of the case seen by `camera` in a target of `image` pixels.
+    fn projection(&self, scene: &Scene, camera: &Camera, height: f32, image: [f32; 2]) -> Projection {
+        match &self.crop {
+            Some(frame) => {
+                let shape = cube3d::Shape::framing(scene.voxels, scene.ground, height, frame);
+                Projection::framed(camera, &shape, image, *frame)
+            }
+            None => Projection::new(camera, &cube3d::Shape::new(scene.voxels, scene.ground, height), image),
+        }
+    }
+
     fn picture<'a>(&'a self, scene: &'a Scene, projection: Projection, rays: u32, bricks: bool) -> Picture<'a> {
         Picture {
             projection,
@@ -469,6 +538,7 @@ impl Case {
             rgb: scene.rgb.filter(|_| self.of == Quantity::Value && self.cut.is_none() && self.filter.is_none()),
             bg: theme::map_background(),
             cut: self.cut,
+            crop: self.crop,
             filter: self.filter,
             dim: self.dim,
             span: self.span,
@@ -537,6 +607,8 @@ impl State {
         let Some(s) = &self.session else { return true };
         self.cube_view.settled
             && s.uploaded.iter().all(|&u| u)
+            && !self.cube_view.profile.busy()
+            && self.cube_view.area_values.iter().all(|j| !j.busy())
             && (self.cube_view.view != View::Gaps || s.stats.is_some())
     }
 
@@ -561,6 +633,15 @@ impl State {
             view.ground = Some((info.id, size, north));
         }
         let (_, ground, north) = view.ground?;
+        let voxels = [ov.w as u32, ov.h as u32, slots.len() as u32];
+        if view.place.wants_roi
+            && let Some(r) = self.series.roi_rect
+        {
+            let image = [info.width, info.height];
+            view.place.crop = Some(place::crop_of(r, Crop::whole(voxels), [voxels[0], voxels[1]], image));
+            view.place.wants_roi = false;
+        }
+        let place = view.place.shown(&info, voxels);
         let date = self.display.t.min(t - 1);
         let mark = axis.iter().position(|&d| d == Some(date));
         let cut = mark.filter(|_| view.cut).map(|m| m as u32 + 1);
@@ -644,13 +725,8 @@ impl State {
             let most = (span[1] - span[0]).abs().max(1e-6);
             view.values[of as usize].get(ctx, h.finish(), || {
                 let (overview, slots, refs) = (ov.clone(), slots.clone(), refs.clone());
-                move || {
-                    let layers: Vec<&[f32]> = (0..overview.t).map(|t| overview.layer(t).unwrap_or(&[])).collect();
-                    let size = [overview.w, overview.h];
-                    let sorted = cube_quantity::sample(size, &layers, &slots, &refs, of, SAMPLE);
-                    // (no difference of two values is past their whole span)
-                    Values::from_sorted(sorted, [-most, most])
-                }
+                // (no difference of two values is past their whole span)
+                move || difference_values(&overview, &slots, &refs, of, None, [-most, most])
             })
         } else {
             None
@@ -690,18 +766,6 @@ impl State {
                 })
             }
         };
-        if let (Some(values), Some(wanted)) = (&sample, view.wanted) {
-            view.filters[of as usize] = match wanted {
-                Wanted::Range(r) => Some(r),
-                Wanted::Tail(high) => values.tail(high),
-            };
-            view.wanted = None;
-            if let (Some(mode), Some([lo, hi])) = (shared_mode(of), view.filters[of as usize]) {
-                self.display.highlight = Some((mode, lo, hi));
-                view.highlight_seen = Some(mode);
-                self.map.dirty = true;
-            }
-        }
         let filter = view.filters[of as usize].filter(|_| show == Show::Values && !classes_on);
         // a spectrum's top: the Display panel's composite (true colour unless chosen otherwise)
         let bands = self.display.rgb;
@@ -711,6 +775,7 @@ impl State {
             && of == Quantity::Value
             && classes.is_none()
             && cut.is_none()
+            && place.crop.hi[2] == voxels[2]
             && filter.is_none()
             && bands.iter().all(|&b| b < t && s.uploaded[b])
         {
@@ -742,7 +807,8 @@ impl State {
         let dim = !view.hide[of as usize].unwrap_or(axis_len <= FEW_SLOTS);
         let ready = of == Quantity::Value || sample.is_some();
         Some(Scene {
-            voxels: [ov.w as u32, ov.h as u32, slots.len() as u32],
+            voxels,
+            place,
             info,
             axis,
             slots,
@@ -783,17 +849,50 @@ impl State {
         }
     }
 
+    /// The filter the command line asked for, once what it counts is there.
+    fn cube_take_wanted(&mut self, ctx: &egui::Context, scene: &Scene) {
+        let Some(wanted) = self.cube_view.wanted.filter(|_| scene.of != Quantity::Value) else { return };
+        let Some(values) = self.cube_filter_values(ctx, scene) else { return };
+        self.cube_view.wanted = None;
+        let range = match wanted {
+            Wanted::Range(r) => Some(r),
+            Wanted::Tail(high) => values.tail(high),
+        };
+        self.cube_set_filter(scene.of, range);
+        ctx.request_repaint();
+    }
+
     /// Every date's values, once the dates and the statistics are there.
     fn cube_values(&mut self, ctx: &egui::Context, scene: &Scene) -> Option<Arc<Values>> {
         let s = self.session.as_ref()?;
         s.stats.as_ref().filter(|_| scene.complete)?;
+        let area = scene.place.area(scene.voxels);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (scene.info.id, s.stats_gen, s.s.overview.layers_done(), &scene.slots).hash(&mut h);
+        (scene.info.id, s.stats_gen, s.s.overview.layers_done(), &scene.slots, area).hash(&mut h);
         let (overview, span) = (&s.s.overview, scene.span);
-        self.cube_view.values[Quantity::Value as usize].get(ctx, h.finish(), || {
+        let job = if area.is_some() { &mut self.cube_view.area_values } else { &mut self.cube_view.values };
+        job[Quantity::Value as usize].get(ctx, h.finish(), || {
             let overview = overview.clone();
             let dates: Vec<usize> = scene.slots.iter().filter_map(|&t| usize::try_from(t).ok()).collect();
-            move || Values::of(&overview, &dates, span)
+            move || Values::of(&overview, &dates, area, span)
+        })
+    }
+
+    /// What the filter of what is shown counts: the values of the block's columns and rows.
+    fn cube_filter_values(&mut self, ctx: &egui::Context, scene: &Scene) -> Option<Arc<Values>> {
+        if scene.of == Quantity::Value {
+            return self.cube_values(ctx, scene);
+        }
+        let Some(area) = scene.place.area(scene.voxels) else { return scene.sample.clone() };
+        let sample = scene.sample.as_ref()?;
+        let s = self.session.as_ref()?;
+        let (overview, of) = (&s.s.overview, scene.of);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (scene.info.id, s.stats_gen, overview.layers_done(), &scene.slots, &scene.refs, of, area).hash(&mut h);
+        let most = sample.span();
+        self.cube_view.area_values[of as usize].get(ctx, h.finish(), || {
+            let (overview, slots, refs) = (overview.clone(), scene.slots.clone(), scene.refs.clone());
+            move || difference_values(&overview, &slots, &refs, of, Some(area), most)
         })
     }
 
@@ -801,6 +900,9 @@ impl State {
     pub(crate) fn cube_tab(&mut self, ui: &mut Ui) {
         let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return };
         let scene = self.cube_scene(ui.ctx());
+        if let Some(scene) = &scene {
+            self.cube_take_wanted(ui.ctx(), scene);
+        }
         // a low panel with the width for both (the default one, also with a large font): the controls beside the
         // block, which keeps the whole height
         let scale = crate::fit::scale_of(ui.ctx());
@@ -840,11 +942,7 @@ impl State {
         if scene.show != Show::Values || scene.classes.is_some() {
             return;
         }
-        let values = match scene.of {
-            Quantity::Value => self.cube_values(ui.ctx(), scene),
-            _ => scene.sample.clone(),
-        };
-        let Some(values) = values else {
+        let Some(values) = self.cube_filter_values(ui.ctx(), scene) else {
             ui.weak("Counting the values...");
             return;
         };
@@ -871,8 +969,8 @@ impl State {
         let spectral = scene.is_some_and(|s| s.info.spectral);
         let shown = scene.map_or(self.cube_view.view, |s| s.view);
         let no_differences = scene.and_then(|s| s.no_differences);
-        let view = &mut self.cube_view;
         crate::figure::controls_wrapped(ui, |ui| {
+            let view = &mut self.cube_view;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             // (four views in the narrow column beside the block)
             let spacing = (ui.spacing().item_spacing.x, ui.spacing().button_padding.x);
@@ -931,6 +1029,9 @@ impl State {
                  Dim on top: an older {what}, seen through its gaps.",
                 what = what
             ));
+            if let Some(scene) = scene {
+                self.cube_place_controls(ui, scene);
+            }
         });
         if !column {
             self.cube_camera_controls(ui, false);
@@ -1030,6 +1131,8 @@ impl State {
     fn cube_time_profile(&mut self, ui: &mut Ui, size: egui::Vec2, scene: &Scene) {
         let Some(s) = &self.session else { return };
         let input = cube_profile::Input {
+            area: scene.place.area(scene.voxels),
+            slots_shown: scene.place.crop.lo[2] as usize..scene.place.crop.hi[2] as usize,
             info: &scene.info,
             overview: &s.s.overview,
             complete: scene.complete,
@@ -1058,21 +1161,26 @@ impl State {
             return;
         };
         let key = s.stats_gen.wrapping_mul(1000003).wrapping_add(scene.info.id);
-        if self.cube_view.gaps.is_none_or(|g| g.0 != key) {
+        let area = scene.place.area(scene.voxels);
+        if self.cube_view.gaps.is_none_or(|g| (g.0, g.1) != (key, area)) {
             let info = &scene.info;
             let dates = (0..info.t()).filter(|&t| self.display.season.contains(info, t)).count() as f64;
             let (mut with, mut missing) = (0u64, 0.0f64);
-            for p in &stats.s0 {
-                if p[3] > 0.0 {
-                    with += 1;
-                    missing += dates - f64::from(p[3]);
+            let (w, h) = (scene.voxels[0] as usize, scene.voxels[1] as usize);
+            let [x0, y0, x1, y1] = area.unwrap_or([0, 0, w, h]);
+            for row in (y0..y1).filter_map(|y| stats.s0.get(y * w + x0..y * w + x1)) {
+                for p in row {
+                    if p[3] > 0.0 {
+                        with += 1;
+                        missing += dates - f64::from(p[3]);
+                    }
                 }
             }
             let share = missing / (with as f64 * dates).max(1.0);
-            let never = 1.0 - with as f64 / stats.s0.len().max(1) as f64;
-            self.cube_view.gaps = Some((key, share, never));
+            let never = 1.0 - with as f64 / ((x1 - x0) * (y1 - y0)).max(1) as f64;
+            self.cube_view.gaps = Some((key, area, share, never));
         }
-        let Some((_, share, never)) = self.cube_view.gaps else { return };
+        let Some((_, _, share, never)) = self.cube_view.gaps else { return };
         ui.horizontal_wrapped(|ui| {
             let h = ui.text_style_height(&egui::TextStyle::Body) * 0.75;
             let (r, _) = ui.allocate_exact_size(vec2(h, h), Sense::hover());
@@ -1101,7 +1209,6 @@ impl State {
         ];
         let image = pixels.map(|v| v as f32);
         let k = vec2(image[0] / rect.width().max(1.0), image[1] / rect.height().max(1.0));
-        let shape = cube3d::Shape::new(scene.voxels, scene.ground, self.cube_view.height);
         self.cube_prepare(ui.ctx());
         if self.cube_view.renderer.is_none() {
             ui.painter().text(
@@ -1125,11 +1232,14 @@ impl State {
             );
             return;
         }
-        self.cube_input(ui, &resp, rect, &shape, image, k, scene);
-        let projection = Projection::new(&self.cube_view.camera, &shape, image);
+        let on_handle = self.cube_input(ui, &resp, rect, image, k, scene);
+        let projection = scene.projection(&self.cube_view.camera, self.cube_view.height, image);
 
-        // (the date dragged changes the block only when it is cut there)
-        let dragged = resp.dragged() && (self.cube_view.date_drag.is_none() || scene.cut.is_some());
+        // (the date dragged changes the block only when it is cut there; a handle held still is no movement: the box
+        // it changes is, cube_handle_input)
+        let dragged = resp.dragged()
+            && !self.cube_view.place.dragging()
+            && (self.cube_view.date_drag.is_none() || scene.cut.is_some());
         let moving = dragged || self.cube_view.moved.is_some_and(|m| m.elapsed() < MOVING);
         if moving {
             ui.ctx().request_repaint_after(MOVING);
@@ -1148,6 +1258,7 @@ impl State {
             scene.rgb.map(|(b, r)| (b, r.map(f32::to_bits))).hash(&mut h);
             let filter = scene.filter.map(|r| (r.map(f32::to_bits), scene.dim));
             (scene.cut, filter, scene.span.map(f32::to_bits)).hash(&mut h);
+            (scene.place.crop, scene.place.frame).hash(&mut h);
             if let Some(s) = &self.session {
                 (s.stats_gen, s.stats.is_some(), s.cube.as_ref().is_some_and(|c| c.is_half())).hash(&mut h);
             }
@@ -1176,8 +1287,10 @@ impl State {
         let mark = self.date_mark(&painter, scene, &projection, rect);
         draw_marks(&painter, scene, &projection, show, &at, mark.as_ref().map(Mark::label));
         draw_caption(&painter, scene, rect, &at);
+        place::draw_pins(&painter, &self.cube_pin_marks(scene, &projection, rect));
+        self.cube_menu(&resp, scene, &projection, rect, k);
         let dragging = self.cube_view.date_drag.is_some();
-        let on_mark = resp.hover_pos().filter(|p| mark.as_ref().is_some_and(|m| m.takes(*p))).is_some();
+        let on_mark = !on_handle && resp.hover_pos().filter(|p| mark.as_ref().is_some_and(|m| m.takes(*p))).is_some();
         if let Some(m) = &mark {
             m.draw(&painter, dragging || (on_mark && !resp.dragged()));
         }
@@ -1188,8 +1301,13 @@ impl State {
         } else if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
+        // (the handles over the mark's outline)
+        if self.cube_handles(ui, &resp, scene, &projection, &painter, rect) {
+            return;
+        }
         if let Some(p) = resp.hover_pos()
             && !resp.dragged()
+            && !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp))
         {
             if on_mark {
                 let what = if scene.info.spectral { "band" } else { "date" };
@@ -1216,8 +1334,10 @@ impl State {
 
     /// The mark of the date shown, over the picture of `projection` in `rect`.
     fn date_mark(&self, painter: &egui::Painter, scene: &Scene, projection: &Projection, rect: Rect) -> Option<Mark> {
-        let slot = scene.mark?;
-        Some(cube_date::mark(painter, &scene.info, scene.date, slot, scene.cut.is_some(), projection, rect))
+        let c = scene.place.crop;
+        // (a date outside the crop has no mark)
+        let slot = scene.mark.filter(|&m| (c.lo[2] as usize..c.hi[2] as usize).contains(&m))?;
+        Some(cube_date::mark(painter, &scene.info, scene.date, slot, scene.cut.is_some(), &c, projection, rect))
     }
 
     /// The pipelines, made in a thread of their own: compiling them takes most of a second on some backends.
@@ -1315,6 +1435,7 @@ impl State {
             rgb: scene.rgb,
             bg: theme::map_background(),
             cut: scene.cut,
+            crop: Some(scene.place.crop),
             filter: scene.filter,
             dim: scene.dim,
             span: scene.span,
@@ -1358,12 +1479,7 @@ impl State {
         } else {
             (pixels, 2, wgpu::FilterMode::Nearest)
         };
-        let picture = Picture {
-            projection: Projection::new(&projection.camera, &projection.shape, size.map(|v| v as f32)),
-            rays,
-            bricks: ready,
-            ..still
-        };
+        let picture = Picture { projection: projection.resized(size.map(|v| v as f32)), rays, bricks: ready, ..still };
         let band = (!preview).then(|| {
             if view.refine.as_ref().is_none_or(|r| r.key != key) {
                 view.refine = Some(Refine {
@@ -1429,23 +1545,24 @@ impl State {
 
     /// Left drag turns (on the date's mark: changes the date), middle or Shift + left drag moves, the wheel zooms at
     /// the pointer, a click goes to the voxel's date, a double click resets the view.
-    #[allow(clippy::too_many_arguments)]
     fn cube_input(
         &mut self,
         ui: &Ui,
         resp: &Response,
         rect: Rect,
-        shape: &cube3d::Shape,
         image: [f32; 2],
         k: egui::Vec2,
         scene: &Scene,
-    ) {
-        let projection = Projection::new(&self.cube_view.camera, shape, image);
+    ) -> bool {
+        let projection = scene.projection(&self.cube_view.camera, self.cube_view.height, image);
         let shift = ui.input(|i| i.modifiers.shift);
         let painter = ui.painter_at(rect);
         let mark = self.date_mark(&painter, scene, &projection, rect);
+        let label = mark.as_ref().map(Mark::label);
+        let on_handle = self.cube_handle_input(ui, resp, scene, &projection, rect, label);
         if resp.drag_started_by(PointerButton::Primary)
             && !shift
+            && !on_handle
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
             && let (Some(m), Some(slot)) = (&mark, scene.mark)
             && m.per_slot > 0.0
@@ -1458,8 +1575,9 @@ impl State {
                 && resp.dragged()
                 && m.per_slot > 0.0
             {
+                let (lo, hi) = (scene.place.crop.lo[2] as usize, scene.place.crop.hi[2] as usize);
                 let z = drag.z + (drag.y - p.y) / m.per_slot;
-                if let Some(date) = nearest_date(&scene.slots, z) {
+                if let Some(date) = nearest_date(&scene.slots[lo..hi], z - lo as f32) {
                     self.cube_go_to(ui.ctx(), date);
                 }
             }
@@ -1479,7 +1597,7 @@ impl State {
             && let Some(p) = resp.interact_pointer_pos()
         {
             self.cube_view.clicked = Some((now, self.display.t));
-            if !mark.as_ref().is_some_and(|m| m.takes(p)) {
+            if !on_handle && !mark.as_ref().is_some_and(|m| m.takes(p)) {
                 let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
                 if let Some(hit) = self.cube_pick(scene, &projection, pixel) {
                     self.cube_go_to(ui.ctx(), hit.date);
@@ -1489,9 +1607,9 @@ impl State {
         let view = &mut self.cube_view;
         let before = view.camera;
         let d = resp.drag_delta();
-        if d != egui::Vec2::ZERO && view.date_drag.is_none() {
+        if d != egui::Vec2::ZERO && view.date_drag.is_none() && !view.place.dragging() {
             if resp.dragged_by(PointerButton::Middle) || (shift && resp.dragged_by(PointerButton::Primary)) {
-                view.camera = Projection::new(&view.camera, shape, image).panned([d.x * k.x, d.y * k.y]);
+                view.camera = projection.panned([d.x * k.x, d.y * k.y]);
             } else if resp.dragged_by(PointerButton::Primary) {
                 view.camera.turn(d.x * 0.4, d.y * 0.4);
             }
@@ -1501,18 +1619,19 @@ impl State {
             let factor = (wheel / 250.0).exp() * pinch;
             if factor != 1.0 {
                 let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
-                view.camera = Projection::new(&view.camera, shape, image).zoomed_at(factor, pixel);
+                view.camera = scene.projection(&view.camera, view.height, image).zoomed_at(factor, pixel);
             }
             if wheel != 0.0 {
                 // (the panel does not scroll under it)
                 ui.ctx().input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
-        if resp.double_clicked() {
+        if resp.double_clicked() && !on_handle {
             view.camera = Camera::isometric();
         } else if view.camera != before {
             view.moved = Some(Instant::now());
         }
+        on_handle
     }
 
     /// The voxel under image pixel `at`, by the CPU's walk over the overview with the shader's rules.
@@ -1538,6 +1657,7 @@ impl State {
             rgb: scene.rgb,
             bg: [0.0; 4],
             cut: scene.cut,
+            crop: Some(scene.place.crop),
             filter: scene.filter,
             dim: scene.dim,
         };
@@ -1638,7 +1758,7 @@ impl State {
         let s = self.session.as_ref()?;
         let overview = &s.s.overview;
         let dates: Vec<usize> = scene.slots.iter().filter_map(|&t| usize::try_from(t).ok()).collect();
-        let top = Values::of(overview, &dates, scene.span).quantile(0.95);
+        let top = Values::of(overview, &dates, None, scene.span).quantile(0.95);
         let case = |name, show, cut, filter| Case {
             name,
             show,
@@ -1650,13 +1770,18 @@ impl State {
             cut,
             filter,
             dim: false,
+            crop: None,
         };
+        // the middle half of the columns and rows
+        let [w, h, n] = scene.voxels;
+        let middle = Crop { lo: [w / 4, h / 4, 0], hi: [w - w / 4, h - h / 4, n] };
         let mut cases = vec![
             case("Values", Show::Values, None, None),
             case("Top 5 %", Show::Values, None, Some([top, scene.span[1]])),
             Case { dim: true, ..case("Dimmed", Show::Values, None, Some([top, scene.span[1]])) },
             case("Cut", Show::Values, Some(scene.voxels[2].div_ceil(2)), None),
             case("Gaps", Show::Gaps, None, None),
+            Case { crop: Some(middle), ..case("Cropped", Show::Values, None, None) },
         ];
         if scene.no_differences.is_some() {
             return Some(cases);
@@ -1676,7 +1801,8 @@ impl State {
         let layers: Vec<&[f32]> = (0..overview.t).map(|t| overview.layer(t).unwrap_or(&[])).collect();
         let most = scene.span[1] - scene.span[0];
         for (of, refs, whole, low) in [anomaly, change] {
-            let sorted = cube_quantity::sample([overview.w, overview.h], &layers, &scene.slots, &refs, of, SAMPLE);
+            let all = [0, 0, overview.w, overview.h];
+            let sorted = cube_quantity::sample([overview.w, overview.h], &layers, &scene.slots, &refs, of, all, SAMPLE);
             let values = Values::from_sorted(sorted, [-most, most]);
             let reach = values.domain()[0].abs().max(values.domain()[1].abs());
             let m = values.quantile(COLOUR_TAIL).abs().max(values.quantile(1.0 - COLOUR_TAIL).abs());
@@ -1693,6 +1819,7 @@ impl State {
                     cut: None,
                     filter,
                     dim: false,
+                    crop: None,
                 });
             }
         }
@@ -1764,11 +1891,11 @@ impl State {
         let cube = self.session.as_ref()?.cube.as_ref()?;
         let size = [1920u32, 1080];
         let image = size.map(|v| v as f32);
-        let shape = cube3d::Shape::new(scene.voxels, scene.ground, self.cube_view.height);
+        let height = self.cube_view.height;
         let mut renderer = Renderer::new(gpu);
         let draw = |renderer: &mut Renderer, gpu: &mut janus_gpu::Gpu, camera: Camera, case: &Case, rays, bricks| {
             let start = Instant::now();
-            let picture = case.picture(&scene, Projection::new(&camera, &shape, image), rays, bricks);
+            let picture = case.picture(&scene, case.projection(&scene, &camera, height, image), rays, bricks);
             renderer.draw(gpu, CUBE_SLOTS[0], size, cube, &picture);
             let done = gpu.device().poll(wgpu::PollType::wait_indefinitely()).is_ok();
             if done { start.elapsed().as_secs_f64() * 1000.0 } else { f64::NAN }
@@ -1840,7 +1967,7 @@ impl State {
         let gpu = self.gpu.as_mut()?;
         let cube = self.session.as_ref()?.cube.as_ref()?;
         let slowdown = self.cube_view.slowdown;
-        let shape = cube3d::Shape::new(scene.voxels, scene.ground, self.cube_view.height);
+        let height = self.cube_view.height;
         let size = [1920u32, 1080];
         let wait = |gpu: &janus_gpu::Gpu, start: Instant| {
             let done = gpu.device().poll(wgpu::PollType::wait_indefinitely()).is_ok();
@@ -1858,7 +1985,7 @@ impl State {
             let name = case.name;
             let kind = cube_quality::view(case.show == Show::Gaps, case.filter.is_some() && !case.dim, true);
             renderer.drop_bricks();
-            let first = case.picture(scene, Projection::new(&Camera::isometric(), &shape, [1.0; 2]), 1, true);
+            let first = case.picture(scene, case.projection(scene, &Camera::isometric(), height, [1.0; 2]), 1, true);
             if case.of == Quantity::FromMonth {
                 renderer.drop_means();
                 let mut means = Quality::default();
@@ -1893,7 +2020,7 @@ impl State {
             }
             println!("{name} bricks: {slabs} slabs, {slab_all:.1} ms, longest {slab_ms:.1} ms");
             let picture = |camera: Camera, size: [u32; 2], rays| {
-                case.picture(scene, Projection::new(&camera, &shape, size.map(|v| v as f32)), rays, true)
+                case.picture(scene, case.projection(scene, &camera, height, size.map(|v| v as f32)), rays, true)
             };
             let pixels = f64::from(size[0]) * f64::from(size[1]);
             let mut ms: Vec<f64> = (0..120)
@@ -1974,6 +2101,11 @@ fn reference_choice(ui: &mut Ui, view: &mut CubeView, scene: &Scene) {
     }
 }
 
+/// Corner `c` of a box (bit 0 east, bit 1 south, bit 2 top), in voxels.
+fn box_corner(b: &Crop, c: usize) -> [f32; 3] {
+    std::array::from_fn(|a| if c & (1 << a) == 0 { b.lo[a] } else { b.hi[a] } as f32)
+}
+
 /// What an anomaly's or a change's numbers are, at the top left of the block's room (the date's grip moves along the
 /// right). In a small room it is said on more lines or in fewer words, and where nothing stays off the block, not at
 /// all: the choice beside the block says it too.
@@ -1998,10 +2130,8 @@ fn draw_caption(painter: &egui::Painter, scene: &Scene, rect: Rect, at: &dyn Fn(
         painter.layout_job(egui::text::LayoutJob::simple(words.to_string(), font.clone(), color, width))
     };
     let corner = rect.min + vec2(4.0, 2.0);
-    let [w, h, n] = scene.voxels.map(|v| v as f32);
-    let point = |c: usize| {
-        at([if c & 1 == 1 { w } else { 0.0 }, if c & 2 == 2 { h } else { 0.0 }, if c & 4 == 4 { n } else { 0.0 }])
-    };
+    let shown = scene.place.crop;
+    let point = |c: usize| at(box_corner(&shown, c));
     // (the dates' labels begin at the leftmost upper corner, and go down)
     let labels = [4, 5, 6, 7].map(point).into_iter().min_by(|a, b| a.x.total_cmp(&b.x));
     let floor = labels.map_or(rect.max.y, |p| p.y - 0.5 * font.size);
@@ -2020,8 +2150,8 @@ fn draw_caption(painter: &egui::Painter, scene: &Scene, rect: Rect, at: &dyn Fn(
     painter.galley(corner, text(words, Color32::from_gray(235), width), Color32::WHITE);
 }
 
-/// The edges (those behind only in Gaps, faint), the vertical axis' ticks and labels on the leftmost edge, the
-/// marks of long intervals, north on the ground.
+/// The edges of the block (those behind only in Gaps, faint), those of the whole box where it is cropped in its
+/// place, the vertical axis' ticks and labels on the leftmost edge, the marks of long intervals, north on the ground.
 fn draw_marks(
     painter: &egui::Painter,
     scene: &Scene,
@@ -2030,23 +2160,29 @@ fn draw_marks(
     at: &dyn Fn([f32; 3]) -> Pos2,
     taken: Option<Rect>,
 ) {
+    let shown = scene.place.crop;
+    let (lo, hi) = (shown.lo.map(|v| v as usize), shown.hi.map(|v| v as usize));
     let [w, h, n] = scene.voxels.map(|v| v as f32);
-    let corner = |c: usize| {
-        [if c & 1 == 1 { w } else { 0.0 }, if c & 2 == 2 { h } else { 0.0 }, if c & 4 == 4 { n } else { 0.0 }]
-    };
+    let corner = |c: usize| box_corner(&shown, c);
     let (_, _, forward) = projection.camera.basis();
     let front: [bool; 6] = NORMALS.map(|m| m[0] * forward[0] + m[1] * forward[1] + m[2] * forward[2] < -1e-4);
     let line = |a: Pos2, b: Pos2, width: f32, color: Color32| {
         painter.line_segment([a, b], Stroke::new(width + 1.5, Color32::from_black_alpha(color.a() / 2)));
         painter.line_segment([a, b], Stroke::new(width, color));
     };
+    let whole = Crop::whole(scene.voxels);
+    if shown != whole && scene.place.frame.is_none() {
+        for (a, b, _) in EDGES {
+            line(at(box_corner(&whole, a)), at(box_corner(&whole, b)), 0.5, LINE.gamma_multiply(0.3));
+        }
+    }
     for (a, b, faces) in EDGES {
         let seen = faces.iter().any(|&f| front[f]);
         if seen {
             line(at(corner(a)), at(corner(b)), 1.0, LINE.gamma_multiply(0.7));
         } else if show == Show::Gaps {
             line(at(corner(a)), at(corner(b)), 1.0, LINE.gamma_multiply(0.25));
-        } else if let Some(cut) = scene.cut.filter(|_| a & 4 == 4 || b & 4 == 4) {
+        } else if let Some(cut) = scene.cut.map(|_| scene.top()).filter(|_| a & 4 == 4 || b & 4 == 4) {
             // the whole box stays outlined above the cut
             let mut from = corner(a);
             if a & 4 == 0 {
@@ -2075,18 +2211,23 @@ fn draw_marks(
     let length = (top - bottom).length();
     // (seen from straight above the edge is a point)
     if length >= 24.0 {
-        let along = |z: f64| bottom + (top - bottom) * (z as f32 / n);
+        // (z: slots from the crop's bottom)
+        let slots = hi[2] - lo[2];
+        let along = |z: f64| bottom + (top - bottom) * (z as f32 / slots as f32);
         let row = painter.fonts_mut(|f| f.row_height(&font));
-        let least = f64::from((row + 2.0) / length * n);
-        for (z, label) in ticks(&scene.info, &scene.axis, least) {
+        let least = f64::from((row + 2.0) / length) * slots as f64;
+        for (z, label) in ticks(&scene.info, &scene.axis[lo[2]..hi[2]], least) {
             let p = along(z);
             line(p, p - vec2(6.0, 0.0), 1.0, LINE);
-            text(p - vec2(9.0, 0.0), Align2::RIGHT_CENTER, &label);
+            // (over its tick rather than cut where the room ends)
+            let width = painter.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size().x;
+            let end = (p.x - 9.0).max(painter.clip_rect().min.x + width + 1.0);
+            text(pos2(end, p.y), Align2::RIGHT_CENTER, &label);
         }
         if !scene.info.spectral && scene.info.time_is_date {
             let times: Vec<f64> = scene.info.layers.iter().map(|l| l.time).collect();
-            for z in long_intervals(&times) {
-                let p = along(z as f64);
+            for z in long_intervals(&times).into_iter().filter(|&z| z > lo[2] && z < hi[2]) {
+                let p = along((z - lo[2]) as f64);
                 line(p - vec2(5.0, 0.0), p + vec2(5.0, 0.0), 2.0, LONG);
             }
         }
@@ -2097,8 +2238,9 @@ fn draw_marks(
         let c = projection.shape.world(corner(right));
         let voxel = projection.shape.voxel_size();
         let half = [w / 2.0, h / 2.0, n / 2.0];
-        let ground = |x: f32, y: f32| at([x / voxel[0] + half[0], half[1] - y / voxel[1], 0.0]);
-        let (x, y) = (c[0] + 0.09 * c[0].signum(), c[1] + 0.03 * c[1].signum());
+        let ground = |x: f32, y: f32| at([x / voxel[0] + half[0], half[1] - y / voxel[1], lo[2] as f32]);
+        let middle = projection.shape.world(std::array::from_fn(|a| (lo[a] + hi[a]) as f32 / 2.0));
+        let (x, y) = (c[0] + 0.09 * (c[0] - middle[0]).signum(), c[1] + 0.03 * (c[1] - middle[1]).signum());
         let (mut a, mut b) = (ground(x, y - 0.06), ground(x, y + 0.06));
         // (under or over the date's label where that stands there)
         let letter = (b - a).normalized() * 11.0;

@@ -3,7 +3,7 @@
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use janus_cube::CubeInfo;
-use janus_gpu::cube3d::Projection;
+use janus_gpu::cube3d::{Crop, Projection};
 
 use crate::theme;
 
@@ -26,13 +26,15 @@ pub struct Mark {
     pub per_slot: f32,
 }
 
-/// The mark of the date in slot `slot` of the box, `cut`: the block is cut at it (the outline is its top).
+/// The mark of the date in slot `slot` of the box `crop`, `cut`: the block is cut at it (the outline is its top).
+#[allow(clippy::too_many_arguments)]
 pub fn mark(
     painter: &Painter,
     info: &CubeInfo,
     date: usize,
     slot: usize,
     cut: bool,
+    crop: &Crop,
     projection: &Projection,
     rect: Rect,
 ) -> Mark {
@@ -41,10 +43,10 @@ pub fn mark(
         let p = projection.project(v);
         pos2(rect.min.x + p[0] / k.x, rect.min.y + p[1] / k.y)
     };
-    let [w, h, n] = projection.shape.voxels.map(|v| v as f32);
+    let (lo, hi) = (crop.lo.map(|v| v as f32), crop.hi.map(|v| v as f32));
     let (_, _, forward) = projection.camera.basis();
     // the ground's corners (bit 0 east, bit 1 south); the rightmost, of two in line the nearer
-    let corner = |c: usize| [if c & 1 == 1 { w } else { 0.0 }, if c & 2 == 2 { h } else { 0.0 }];
+    let corner = |c: usize| [if c & 1 == 1 { hi[0] } else { lo[0] }, if c & 2 == 2 { hi[1] } else { lo[1] }];
     let depth = |c: usize| {
         let p = projection.shape.world([corner(c)[0], corner(c)[1], 0.0]);
         p[0] * forward[0] + p[1] * forward[1] + p[2] * forward[2]
@@ -52,7 +54,7 @@ pub fn mark(
     let x_of = |c: usize| at([corner(c)[0], corner(c)[1], 0.0]).x.round();
     let right = (0..4).max_by(|&a, &b| x_of(a).total_cmp(&x_of(b)).then(depth(b).total_cmp(&depth(a)))).unwrap_or(1);
     let on_edge = |z: f32| at([corner(right)[0], corner(right)[1], z]);
-    let per_slot = (on_edge(0.0).y - on_edge(n).y) / n.max(1.0);
+    let per_slot = (on_edge(lo[2]).y - on_edge(hi[2]).y) / (hi[2] - lo[2]).max(1.0);
     let s = slot as f32;
     let heights: &[f32] = if per_slot >= THICK {
         &[s, s + 1.0]

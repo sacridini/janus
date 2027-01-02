@@ -32,15 +32,19 @@ pub struct Values {
 }
 
 impl Values {
-    /// From the overview's dates in `dates`, whose values run over `span`.
-    pub fn of(overview: &Overview, dates: &[usize], span: [f32; 2]) -> Values {
-        let total = overview.w * overview.h * dates.len();
+    /// From the overview's dates in `dates`, whose values run over `span`: of the columns and rows of `area` (from,
+    /// from, to, to; None: all).
+    pub fn of(overview: &Overview, dates: &[usize], area: Option<[usize; 4]>, span: [f32; 2]) -> Values {
+        let (w, [x0, y0, x1, y1]) = (overview.w, area.unwrap_or([0, 0, overview.w, overview.h]));
+        let pixels = (x1 - x0) * (y1 - y0);
+        let total = pixels * dates.len();
         let step = total.div_ceil(SAMPLE).max(1);
         let mut sorted = Vec::with_capacity((total / step).min(SAMPLE) + dates.len());
         for (k, layer) in dates.iter().filter_map(|&t| overview.layer(t)).enumerate() {
             // (another start at each date, so the same pixels are not taken at every one)
             let start = k.wrapping_mul(7919) % step;
-            sorted.extend(layer.iter().skip(start).step_by(step).copied().filter(|v| v.is_finite()));
+            let taken = (start..pixels).step_by(step).map(|p| layer[(y0 + p / (x1 - x0)) * w + x0 + p % (x1 - x0)]);
+            sorted.extend(taken.filter(|v| v.is_finite()));
         }
         sorted.sort_unstable_by(f32::total_cmp);
         Values::from_sorted(sorted, span)
@@ -101,6 +105,11 @@ impl Values {
     /// The value `q` of the way up the sorted sample (0 the least).
     pub fn quantile(&self, q: f64) -> f32 {
         self.sorted.get(((self.sorted.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(0.0)
+    }
+
+    /// The least and largest value there can be.
+    pub fn span(&self) -> [f32; 2] {
+        self.span
     }
 
     /// The ends of the plot: the values', without the far tails.
@@ -166,6 +175,11 @@ pub struct ValuesJob {
 }
 
 impl ValuesJob {
+    /// Values are being taken.
+    pub fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+
     /// The values that `take` takes, taken again when `key` changes (in a thread; the old ones stay until then).
     pub fn get<F: FnOnce() -> Values + Send + 'static>(
         &mut self,

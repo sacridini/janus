@@ -120,6 +120,14 @@ pub fn with_voxels<R>(
     f(&Voxels { w, h, slots, layers, refs, base: &base })
 }
 
+/// About `pixels` of the pixels of `area` (columns and rows: from, from, to, to) of an image `w` wide, spread as
+/// `spread` does.
+pub fn spread_in(w: usize, area: [usize; 4], pixels: usize) -> impl Iterator<Item = usize> {
+    let [x0, y0, x1, y1] = area;
+    let (aw, ah) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    spread(aw * ah, pixels).map(move |p| (y0 + p / aw) * w + x0 + p % aw)
+}
+
 /// About `pixels` of `all` pixels spread over the image: one in each step, at another place in each, so that they are
 /// not all of a few columns.
 pub fn spread(all: usize, pixels: usize) -> impl Iterator<Item = usize> {
@@ -128,20 +136,22 @@ pub fn spread(all: usize, pixels: usize) -> impl Iterator<Item = usize> {
     (0..pixels).map(move |k| k * step + (k * 7919) % step).take_while(move |&p| p < all)
 }
 
-/// The quantity `of` at every date of some pixels spread over the image, about `most` values of them, sorted.
+/// The quantity `of` at every date of some pixels spread over the image's `area` (spread_in), about `most` values of
+/// them, sorted.
 pub fn sample(
     [w, h]: [usize; 2],
     layers: &[&[f32]],
     slots: &[i32],
     refs: &[i32],
     of: Quantity,
+    area: [usize; 4],
     most: usize,
 ) -> Vec<f32> {
     let dates = slots.iter().filter(|&&t| t >= 0).count().max(1);
     let pixels = (most / dates).clamp(1, (w * h).max(1));
     let mut out = Vec::with_capacity(pixels * dates);
     with_voxels([w, h], layers, slots, refs, of, |voxels| {
-        for p in spread(w * h, pixels) {
+        for p in spread_in(w, area, pixels) {
             let values = (0..slots.len()).map(|z| voxels.quantity(of, p % w, p / w, z));
             out.extend(values.filter(|v| v.is_finite()));
         }
@@ -208,12 +218,15 @@ mod tests {
         assert_eq!((means[0], means[6], means[12]), (2.0, 6.0, 4.0));
         assert!(means[1].is_nan());
         assert_eq!(pixel_means(&refs, &slots, &by_month, 1)[6], 13.0);
-        let anomalies = sample([2, 1], &refs, &slots, &by_month, Quantity::FromMonth, 100);
+        let anomalies = sample([2, 1], &refs, &slots, &by_month, Quantity::FromMonth, [0, 0, 2, 1], 100);
         assert_eq!(anomalies, [-2.0, -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0]);
-        let changes = sample([2, 1], &refs, &slots, &year_before(&times, &slots), Quantity::SinceSlot, 100);
+        let changes =
+            sample([2, 1], &refs, &slots, &year_before(&times, &slots), Quantity::SinceSlot, [0, 0, 2, 1], 100);
         // (the second pixel's July of 2002 has none a year before)
         assert_eq!(changes, [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
-        let before = sample([2, 1], &refs, &slots, &[], Quantity::SinceBefore, 100);
+        let before = sample([2, 1], &refs, &slots, &[], Quantity::SinceBefore, [0, 0, 2, 1], 100);
         assert_eq!((before.len(), before[0]), (9, -6.0));
+        // of the second column alone
+        assert_eq!(sample([2, 1], &refs, &slots, &[], Quantity::Value, [1, 0, 2, 1], 100), [2.0, 4.0, 6.0, 12.0, 14.0]);
     }
 }

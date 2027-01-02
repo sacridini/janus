@@ -1,8 +1,8 @@
 //! The 3D cube without a window: the shader's picture against the CPU's walk from several angles, with and without
-//! bricks, cut at a date and filtered by value (the others hidden or dimmed), its anomalies and changes, and its
+//! bricks, cropped, cut at a date and filtered by value (the others hidden or dimmed), its anomalies and changes, and its
 //! colours against the map's.
 
-use janus_gpu::cube3d::{self, Camera, Paint, Picture, Projection, Quantity, Renderer, Shape, Show, Voxels};
+use janus_gpu::cube3d::{self, Camera, Crop, Paint, Picture, Projection, Quantity, Renderer, Shape, Show, Voxels};
 use janus_gpu::{CLASS_LUT_SIZE, Gpu, GpuCube, LayerParams, Mode, colormaps};
 
 /// One test on the GPU at a time (as tests/gpu.rs).
@@ -136,7 +136,19 @@ fn the_shader_draws_what_the_cpu_walks() {
             for show in [Show::Values, Show::Gaps] {
                 let classes_table = categorical.then_some(table.as_slice());
                 let of = Quantity::Value;
-                let paint = Paint { show, of, range, lut: &lut, classes: classes_table, rgb, bg: BG, cut, filter, dim };
+                let paint = Paint {
+                    show,
+                    of,
+                    range,
+                    lut: &lut,
+                    classes: classes_table,
+                    rgb,
+                    bg: BG,
+                    cut,
+                    crop: None,
+                    filter,
+                    dim,
+                };
                 for (az, el) in ANGLES {
                     for rays in [1, 2] {
                         let camera = Camera::looking_from(az, el);
@@ -153,6 +165,7 @@ fn the_shader_draws_what_the_cpu_walks() {
                             rgb,
                             bg: BG,
                             cut,
+                            crop: None,
                             filter,
                             dim,
                             span,
@@ -221,6 +234,7 @@ fn the_top_has_the_map_colours() {
             rgb: None,
             bg: BG,
             cut,
+            crop: None,
             filter: None,
             dim: false,
             span: [0.0, 1.0],
@@ -276,6 +290,7 @@ fn bands_and_slabs_give_the_same_picture() {
             rgb: None,
             bg: BG,
             cut,
+            crop: None,
             filter,
             dim,
             span,
@@ -380,6 +395,7 @@ fn anomalies_and_changes_are_the_same_on_both() {
                     rgb: None,
                     bg: BG,
                     cut,
+                    crop: None,
                     filter,
                     dim,
                 };
@@ -399,6 +415,7 @@ fn anomalies_and_changes_are_the_same_on_both() {
                             rgb: None,
                             bg: BG,
                             cut,
+                            crop: None,
                             filter,
                             dim,
                             span: [-0.6, 0.6],
@@ -455,6 +472,7 @@ fn means_in_bands_give_the_same_picture() {
         rgb: None,
         bg: BG,
         cut: None,
+        crop: None,
         filter: Some([-1.0, -0.1]),
         dim: false,
         span: [-0.6, 0.6],
@@ -482,4 +500,141 @@ fn means_in_bands_give_the_same_picture() {
     assert!(want == got, "{} of the pixels differ", differing(&want, &got));
     pieces.drop_means();
     assert!(!pieces.means_ready(&c, &picture));
+}
+
+/// A cropped box: along each axis, a voxel thick, with the cut (above, inside and under the box), with values left
+/// out, and with an anomaly and a change whose references lie outside it; framed on the box and in its place.
+#[test]
+fn a_cropped_box_is_the_same_on_both() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let mut renderer = Renderer::new(&gpu);
+    let lut = colormaps::all()[colormaps::BRBG].lut();
+    let (w, h, t) = (2 * W, 2 * H, 48);
+    let (c, layers) = cube(&gpu, [w, h, t], seasonal);
+    let slots = slots(&[(0, 20), (20, t)], false);
+    let n = slots.len() as u32;
+    let voxels_of = [w as u32, h as u32, n];
+    let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
+    let (w, h) = (w as u32, h as u32);
+    let boxes = [
+        Crop { lo: [7, 0, 0], hi: [30, h, n] },
+        Crop { lo: [0, 9, 0], hi: [w, 23, n] },
+        Crop { lo: [0, 0, 25], hi: [w, h, 41] },
+        Crop { lo: [11, 0, 0], hi: [12, h, n] },
+        Crop { lo: [0, 17, 0], hi: [w, 18, n] },
+        Crop { lo: [0, 0, 30], hi: [w, h, 31] },
+        Crop { lo: [13, 6, 28], hi: [35, 27, 44] },
+        Crop { lo: [13, 6, 16], hi: [14, 7, 17] },
+    ];
+    let image = [160u32, 120];
+    let ground = [240.0, 180.0];
+    let mut drawn = 0;
+    for of in [Quantity::Value, Quantity::FromMonth, Quantity::FromMean, Quantity::SinceSlot, Quantity::SinceBefore] {
+        let needed = needs(of, &slots);
+        let base =
+            |p: usize, month: usize| mean_of(&layers, &slots, p, |t| of == Quantity::FromMean || t % 12 == month);
+        let voxels = Voxels { w: w as usize, h: h as usize, slots: &slots, layers: &refs, refs: &needed, base: &base };
+        let (range, span, filter) = if of == Quantity::Value {
+            ([0.0, 1.2], span_of(&layers), Some([0.75, 1.5]))
+        } else {
+            ([-0.3, 0.3], [-0.6, 0.6], Some([-1.0, -0.1]))
+        };
+        for (k, crop) in boxes.into_iter().enumerate() {
+            let cuts = [None, Some(crop.hi[2] + 3), Some((crop.lo[2] + crop.hi[2]).div_ceil(2)), Some(1)];
+            for (cut, filter, dim) in [
+                (cuts[0], None, false),
+                (cuts[1], None, false),
+                (cuts[2], None, false),
+                (cuts[3], None, false),
+                (None, filter, false),
+                (cuts[2], filter, true),
+            ] {
+                for show in [Show::Values, Show::Gaps] {
+                    // (the gaps take no notice of the quantity nor the filter)
+                    if show == Show::Gaps && (of != Quantity::Value || filter.is_some()) {
+                        continue;
+                    }
+                    let paint = Paint {
+                        show,
+                        of,
+                        range,
+                        lut: &lut,
+                        classes: None,
+                        rgb: None,
+                        bg: BG,
+                        cut,
+                        crop: Some(crop),
+                        filter,
+                        dim,
+                    };
+                    // in the whole box's place, and framed on the cropped one
+                    for framed in [false, true] {
+                        for (az, el) in ANGLES {
+                            let camera = Camera::looking_from(az, el);
+                            let size = image.map(|v| v as f32);
+                            let projection = if framed {
+                                let shape = Shape::framing(voxels_of, ground, 0.7, &crop);
+                                Projection::framed(&camera, &shape, size, crop)
+                            } else {
+                                Projection::new(&camera, &Shape::new(voxels_of, ground, 0.7), size)
+                            };
+                            let rays = if (k + az as usize).is_multiple_of(2) { 1 } else { 2 };
+                            let mut picture = Picture {
+                                projection,
+                                slots: &slots,
+                                show,
+                                of,
+                                refs: &needed,
+                                range,
+                                cmap: colormaps::BRBG,
+                                classes: None,
+                                rgb: None,
+                                bg: BG,
+                                cut,
+                                crop: Some(crop),
+                                filter,
+                                dim,
+                                span,
+                                rays,
+                                bricks: false,
+                            };
+                            renderer.draw(&mut gpu, 0, image, &c, &picture);
+                            let (_, _, plain) = gpu.read_target(0).unwrap();
+                            picture.bricks = true;
+                            renderer.draw(&mut gpu, 0, image, &c, &picture);
+                            let (_, _, skipped) = gpu.read_target(0).unwrap();
+                            let what = format!(
+                                "{of:?}, {crop:?}, cut {cut:?}, filter {filter:?}, dim {dim}, {show:?}, framed \
+                                 {framed}, {az}/{el}, {rays}"
+                            );
+                            assert!(
+                                plain == skipped,
+                                "bricks changed the picture: {what}, {}",
+                                differing(&plain, &skipped)
+                            );
+                            let cpu = cube3d::render(&voxels, &paint, &projection, rays);
+                            let share = differing(&plain, &cpu);
+                            assert!(share < 0.01, "GPU and CPU differ in {:.2} % of the pixels: {what}", share * 100.0);
+                            drawn += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(drawn > 1000, "{drawn}");
+}
+
+#[test]
+fn a_crop_within_the_data() {
+    let voxels = [10, 8, 5];
+    assert_eq!(Crop::whole(voxels).clamped(voxels), Crop::whole(voxels));
+    let c = Crop { lo: [3, 9, 2], hi: [99, 99, 2] }.clamped(voxels);
+    assert_eq!(c, Crop { lo: [3, 7, 2], hi: [10, 8, 3] });
+    assert_eq!(c.size(), [7, 1, 1]);
 }

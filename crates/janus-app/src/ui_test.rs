@@ -548,6 +548,12 @@ impl State {
                 if self.classes.state != ClassState::Off {
                     return fail("A (continuous) must not be categorical");
                 }
+                // (for work on one stage that opens its own data: the test from there on)
+                if let Some(stage) = std::env::var("JANUS_SELFTEST_STAGE").ok().and_then(|v| v.parse().ok()) {
+                    println!("from stage {stage} on: not the whole test");
+                    st.stage = stage;
+                    return None;
+                }
                 next(st, "A loaded (continuous)");
                 self.open_inputs(vec![input(0)?], true, ctx);
                 next(st, "add B as a layer");

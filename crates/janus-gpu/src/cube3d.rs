@@ -76,6 +76,19 @@ impl Shape {
         Shape { voxels, size: [x, y, height * x.min(y)] }
     }
 
+    /// The box of `voxels` on `ground` with the sizes of its voxels such that `frame` is the block a picture is
+    /// framed on (Projection::framed): the longer side of its ground 1, `height` a share of the shorter one.
+    pub fn framing(voxels: [u32; 3], ground: [f64; 2], height: f32, frame: &Crop) -> Shape {
+        let of = frame.size();
+        let share = |a: usize| ground[a] * f64::from(of[a]) / f64::from(voxels[a].max(1));
+        let long = share(0).max(share(1)).max(1e-30);
+        let x = (share(0) / long).max(0.02) as f32;
+        let y = (share(1) / long).max(0.02) as f32;
+        // (a thin slab keeps a height to be seen)
+        let size = [x, y, height * x.min(y).max(0.35 * x.max(y))];
+        Shape { voxels, size: std::array::from_fn(|a| size[a] / of[a].max(1) as f32 * voxels[a] as f32) }
+    }
+
     /// The size of a voxel in the world.
     pub fn voxel_size(&self) -> [f32; 3] {
         std::array::from_fn(|a| self.size[a] / self.voxels[a].max(1) as f32)
@@ -91,6 +104,40 @@ impl Shape {
     /// The radius of the sphere around the box.
     pub fn radius(&self) -> f32 {
         0.5 * self.size.iter().map(|v| v * v).sum::<f32>().sqrt()
+    }
+}
+
+/// A part of the box: from `lo` to `hi` (excluded) along each axis (columns, rows, slots).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Crop {
+    pub lo: [u32; 3],
+    pub hi: [u32; 3],
+}
+
+impl Crop {
+    pub fn whole(voxels: [u32; 3]) -> Crop {
+        Crop { lo: [0; 3], hi: voxels }
+    }
+
+    /// Within `voxels`, at least a voxel along each axis.
+    pub fn clamped(&self, voxels: [u32; 3]) -> Crop {
+        let lo: [u32; 3] = std::array::from_fn(|a| self.lo[a].min(voxels[a].saturating_sub(1)));
+        Crop { lo, hi: std::array::from_fn(|a| self.hi[a].clamp(lo[a] + 1, voxels[a].max(lo[a] + 1))) }
+    }
+
+    /// The box as a picture of `voxels` draws it: clamped, its top no higher than the date it is cut at (a voxel
+    /// stays where the date is under the box).
+    fn shown(crop: Option<Crop>, cut: Option<u32>, voxels: [u32; 3]) -> Crop {
+        let mut c = crop.map_or_else(|| Crop::whole(voxels), |c| c.clamped(voxels));
+        if let Some(cut) = cut {
+            c.hi[2] = cut.clamp(c.lo[2] + 1, c.hi[2]);
+        }
+        c
+    }
+
+    /// Its voxels along each axis.
+    pub fn size(&self) -> [u32; 3] {
+        std::array::from_fn(|a| self.hi[a] - self.lo[a])
     }
 }
 
@@ -165,6 +212,9 @@ pub struct Projection {
     pub ppu: f32,
     right: [f32; 3],
     up: [f32; 3],
+    /// the part of the box the picture is fitted to and centred on, and its centre in the world
+    frame: Crop,
+    centre: [f32; 3],
     /// the ray of pixel (0, 0): its origin (outside the box), what a pixel right and down add, its direction
     pub o: [f32; 3],
     pub dx: [f32; 3],
@@ -174,13 +224,21 @@ pub struct Projection {
 
 impl Projection {
     pub fn new(camera: &Camera, shape: &Shape, image: [f32; 2]) -> Projection {
+        Projection::framed(camera, shape, image, Crop::whole(shape.voxels))
+    }
+
+    /// The camera on the part `frame` of the box: at zoom 1 it fills the target.
+    pub fn framed(camera: &Camera, shape: &Shape, image: [f32; 2], frame: Crop) -> Projection {
         let (right, up, forward) = camera.basis();
         let radius = shape.radius().max(1e-6);
         // the same whatever the azimuth (turning does not change the size): the ground's half diagonal across, and
         // what it and the height take up the screen at this elevation
-        let across = 0.5 * shape.size[0].hypot(shape.size[1]).max(1e-6);
+        let voxel = shape.voxel_size();
+        let size: [f32; 3] = std::array::from_fn(|k| frame.size()[k] as f32 * voxel[k]);
+        let centre = shape.world(std::array::from_fn(|k| (frame.lo[k] + frame.hi[k]) as f32 / 2.0));
+        let across = 0.5 * size[0].hypot(size[1]).max(1e-6);
         let (se, ce) = camera.elevation.to_radians().sin_cos();
-        let up_half = (across * se.abs() + 0.5 * shape.size[2] * ce.abs()).max(1e-6);
+        let up_half = (across * se.abs() + 0.5 * size[2] * ce.abs()).max(1e-6);
         let fit = (FILL[0] * image[0].max(1.0) / (2.0 * across)).min(FILL[1] * image[1].max(1.0) / (2.0 * up_half));
         let ppu = fit * camera.zoom.max(1e-3);
         let s = shape.voxel_size();
@@ -191,7 +249,7 @@ impl Projection {
         let b = camera.pan[1] + image[1] / 2.0 / ppu;
         // back along the view, past the box wherever the camera is panned to
         let back = 2.0 * radius + 1.0;
-        let p: [f32; 3] = std::array::from_fn(|k| right[k] * a + up[k] * b - forward[k] * back);
+        let p: [f32; 3] = std::array::from_fn(|k| centre[k] + right[k] * a + up[k] * b - forward[k] * back);
         let at = lin(p);
         let o = [at[0] + half[0], at[1] + half[1], at[2] + half[2]];
         let dx = lin(right.map(|v| v / ppu));
@@ -204,12 +262,18 @@ impl Projection {
                 *v = least;
             }
         }
-        Projection { shape: *shape, camera: *camera, image, ppu, right, up, o, dx, dy, d }
+        Projection { shape: *shape, camera: *camera, image, ppu, right, up, frame, centre, o, dx, dy, d }
+    }
+
+    /// The same view in a target of `image` pixels.
+    pub fn resized(&self, image: [f32; 2]) -> Projection {
+        Projection::framed(&self.camera, &self.shape, image, self.frame)
     }
 
     /// Where a point in voxels falls in the target (pixels).
     pub fn project(&self, v: [f32; 3]) -> [f32; 2] {
-        let w = self.shape.world(v);
+        let at = self.shape.world(v);
+        let w: [f32; 3] = std::array::from_fn(|k| at[k] - self.centre[k]);
         [
             self.image[0] / 2.0 + (dot(w, self.right) - self.camera.pan[0]) * self.ppu,
             self.image[1] / 2.0 - (dot(w, self.up) - self.camera.pan[1]) * self.ppu,
@@ -327,6 +391,8 @@ pub struct Paint<'a> {
     pub bg: [f32; 4],
     /// only the slots under this many are there (None: all): the block cut at a date, which is its top face then
     pub cut: Option<u32>,
+    /// only this part of the box is there (None: all)
+    pub crop: Option<Crop>,
     /// in Values, the values from the first to the second are the ones asked for (not for classes)
     pub filter: Option<[f32; 2]>,
     /// the others then drawn dimmed, as the map draws them, the block staying whole; else they are see-through
@@ -334,9 +400,9 @@ pub struct Paint<'a> {
 }
 
 impl Paint<'_> {
-    /// The slots of the box as it is cut.
-    fn top(&self, slots: usize) -> usize {
-        self.cut.map_or(slots, |c| (c as usize).clamp(1.min(slots), slots))
+    /// The box as it is cropped and cut.
+    fn shown(&self, v: &Voxels) -> Crop {
+        Crop::shown(self.crop, self.cut, [v.w as u32, v.h as u32, v.slots.len() as u32])
     }
 
     /// The filter that applies.
@@ -392,13 +458,14 @@ fn class_color(table: &[u8], v: f32) -> [f32; 4] {
 
 /// The first voxel shown along the ray from `o` (in voxels, Projection::origin).
 pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> {
-    let dims = [v.w as i32, v.h as i32, paint.top(v.slots.len()) as i32];
-    if dims[2] == 0 {
+    if v.slots.is_empty() {
         return None;
     }
+    let shown = paint.shown(v);
+    let (lo, hi) = (shown.lo.map(|n| n as i32), shown.hi.map(|n| n as i32));
     let inv = d.map(|x| 1.0 / x);
-    let tn: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { 0.0 } else { dims[a] as f32 }) - o[a]) * inv[a]);
-    let tf: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { dims[a] as f32 } else { 0.0 }) - o[a]) * inv[a]);
+    let tn: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { lo[a] } else { hi[a] }) as f32 - o[a]) * inv[a]);
+    let tf: [f32; 3] = std::array::from_fn(|a| ((if d[a] > 0.0 { hi[a] } else { lo[a] }) as f32 - o[a]) * inv[a]);
     let t0 = tn[0].max(tn[1]).max(tn[2].max(0.0));
     let t1 = tf[0].min(tf[1]).min(tf[2]);
     if t0.partial_cmp(&t1) != Some(std::cmp::Ordering::Less) {
@@ -411,8 +478,8 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
     } else {
         2
     };
-    let mut cell: [i32; 3] = std::array::from_fn(|a| ((o[a] + d[a] * t0).floor() as i32).clamp(0, dims[a] - 1));
-    cell[axis] = if d[axis] > 0.0 { 0 } else { dims[axis] - 1 };
+    let mut cell: [i32; 3] = std::array::from_fn(|a| ((o[a] + d[a] * t0).floor() as i32).clamp(lo[a], hi[a] - 1));
+    cell[axis] = if d[axis] > 0.0 { lo[axis] } else { hi[axis] - 1 };
     if let Some((dates, _)) = paint.rgb
         && paint.show == Show::Values
         && axis == 2
@@ -424,7 +491,7 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
             let z = cell[2] as usize;
             let date = usize::try_from(v.slots[z]).unwrap_or(dates[2]);
             let value = v.at(date, x, y);
-            return Some(Hit { x, y, z, date, value, axis, rgb: Some(rgb), depth: 0.0, at: dims[2] as f32 });
+            return Some(Hit { x, y, z, date, value, axis, rgb: Some(rgb), depth: 0.0, at: hi[2] as f32 });
         }
     }
     loop {
@@ -460,7 +527,7 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
             2
         };
         cell[a] += if d[a] > 0.0 { 1 } else { -1 };
-        if cell[a] < 0 || cell[a] >= dims[a] {
+        if cell[a] < lo[a] || cell[a] >= hi[a] {
             return None;
         }
         axis = a;
@@ -509,7 +576,9 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     if let (Some(rgb), Some((_, range))) = (hit.rgb, paint.rgb) {
         return rgb.map(|x| norm(x, range));
     }
-    let top = paint.top(v.slots.len());
+    let shown = paint.shown(v);
+    let (lo, hi) = (shown.lo.map(|n| n as usize), shown.hi.map(|n| n as usize));
+    let top = hi[2];
     let mut shade = match hit.axis {
         2 if p.d[2] < 0.0 => 1.0,
         2 => 0.70,
@@ -524,9 +593,9 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
         let along = |step: [f32; 3], a: usize| (step[a] - p.d[a] * step[n] / p.d[n]).abs();
         tall = along(p.dx, 2).max(along(p.dy, 2));
         wide = along(p.dx, m).max(along(p.dy, m));
-        if v.slots.len() <= LINE_SLOTS && tall < 0.25 {
+        if top - lo[2] <= LINE_SLOTS && tall < 0.25 {
             let line = (hit.at + 0.5).floor();
-            if line >= 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+            if line >= lo[2] as f32 + 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
                 shade *= LINE_LIGHT;
             }
         }
@@ -542,7 +611,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
         shade * SHADOW
     } else if paint.hides() && hit.depth > 1e-4 {
         shade * filtered_light(hit.depth, paint.of)
-    } else if inside && paint.cut.is_some() {
+    } else if inside && paint.cut.is_some_and(|c| c <= paint.crop.map_or(u32::MAX, |b| b.hi[2])) {
         shade * CUT_SHADOW
     } else {
         shade
@@ -563,14 +632,16 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     if hit.axis != 2 && (count >= 2 || cols >= 2) {
         let count = count.max(1);
         let first = hit.z as i32 - count / 2;
-        let (column, columns) = if hit.axis == 0 { (hit.y, v.h) } else { (hit.x, v.w) };
+        let m = usize::from(hit.axis == 0);
+        let column = if hit.axis == 0 { hit.y } else { hit.x };
         let left = column as i32 - cols / 2;
         let (mut sum, mut k, mut sum_all, mut k_all) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for z in (first..first + count).filter(|&z| z >= 0 && (z as usize) < top) {
+        // (within the box: the side of a cropped one averages nothing outside it)
+        for z in (first..first + count).filter(|&z| z >= lo[2] as i32 && (z as usize) < top) {
             if v.slots[z as usize] < 0 {
                 continue;
             }
-            for i in (left..left + cols).filter(|&i| i >= 0 && (i as usize) < columns) {
+            for i in (left..left + cols).filter(|&i| i >= lo[m] as i32 && (i as usize) < hi[m]) {
                 let (px, py) = if hit.axis == 0 { (hit.x, i as usize) } else { (i as usize, hit.y) };
                 let x = v.quantity(paint.of, px, py, z as usize);
                 if x.is_nan() {
@@ -654,9 +725,11 @@ struct Params {
     flags: [u32; 4],
     /// the values shown (lo, hi), and the same in the bricks' steps
     filter: [f32; 4],
-    /// the slots of the box as it is cut, whether it is; the filter: 0 none, 1 the others hidden, 2 dimmed; the
-    /// quantity
+    /// whether the block is cut at a date; the filter: 0 none, 1 the others hidden, 2 dimmed; the quantity
     more: [u32; 4],
+    /// the box as it is cropped and cut: from the first voxels to the second (excluded)
+    lo: [u32; 4],
+    hi: [u32; 4],
 }
 
 /// One picture of the cube.
@@ -676,6 +749,8 @@ pub struct Picture<'a> {
     pub bg: [f32; 4],
     /// only the slots under this many are there (None: all)
     pub cut: Option<u32>,
+    /// only this part of the box is there (None: all)
+    pub crop: Option<Crop>,
     /// in Values, the values from the first to the second are the ones asked for (not for classes)
     pub filter: Option<[f32; 2]>,
     /// the others then drawn dimmed, the block staying whole; else they are see-through
@@ -1271,7 +1346,8 @@ impl Renderer {
         let [lo, hi] = shown.unwrap_or([0.0; 2]);
         let span = widened(p.span);
         let step = |v: f32| (v - span[0]) / (span[1] - span[0]) * 255.0;
-        let top = p.cut.map_or(voxels[2], |c| c.clamp(1, voxels[2]));
+        let part = Crop::shown(p.crop, p.cut, voxels);
+        let cut = p.cut.is_some_and(|c| c <= p.crop.map_or(u32::MAX, |b| b.hi[2]));
         let (rgb, rgb_range) = match p.rgb {
             Some((t, r)) if t.iter().all(|&t| t < cube.t as usize) => {
                 ([t[0] as i32, t[1] as i32, t[2] as i32, 1], fix(r))
@@ -1294,7 +1370,9 @@ impl Renderer {
                 p.rays.clamp(1, 4),
             ],
             filter: [lo, hi, step(lo), step(hi)],
-            more: [top, u32::from(p.cut.is_some()), shown.map_or(0, |_| 1 + u32::from(p.dim)), p.of as u32],
+            more: [u32::from(cut), shown.map_or(0, |_| 1 + u32::from(p.dim)), p.of as u32, 0],
+            lo: [part.lo[0], part.lo[1], part.lo[2], 0],
+            hi: [part.hi[0], part.hi[1], part.hi[2], 0],
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
         let bricks_view = bricks.map_or(&self.no_bricks, |b| &b.view);

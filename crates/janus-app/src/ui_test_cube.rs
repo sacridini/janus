@@ -4,7 +4,9 @@
 //! tab's histogram is the map's highlight (its middle dragged moves both ends; the gaps take no notice of it), the
 //! wheel zooms at the pointer and scrolls nothing. Then the anomaly from the mean, its filter the map's highlight, the
 //! anomaly from the same time of year, the change since the date before and its "Falls" button (a filter of its own),
-//! and the values again with theirs; a click on the time profile beside the block goes to its date.
+//! and the values again with theirs; a click on the time profile beside the block goes to its date. Then the crop:
+//! the east and the bottom faces dragged by their handles (the camera still), "To ROI", "Whole", "From ROI", a pin
+//! from a voxel's menu, "Whole" again.
 //! 449 puts things back, and the test ends (299).
 
 use std::sync::Mutex;
@@ -21,6 +23,14 @@ use crate::cube_quantity::View;
 /// A point a share `f` of the way along the filter's histogram.
 fn along(r: egui::Rect, f: f32) -> Pos2 {
     pos2(r.left() + f * r.width(), r.center().y)
+}
+
+/// The crop's columns and rows, the image's pixels of them.
+static ROI: Mutex<[usize; 4]> = Mutex::new([0; 4]);
+
+/// A press and a release of the primary button at `p`, the pointer moved there first.
+fn click(p: Pos2) -> Vec<Event> {
+    vec![Event::PointerMoved(p), press(p, true), press(p, false)]
 }
 
 /// The step of stage 448, the frames to wait, and what is expected.
@@ -376,15 +386,136 @@ impl State {
                         go(vec![press(point, false)], self);
                         *at = (50, 4, expected, [point.x, point.y]);
                     }
-                    _ => {
+                    50 => {
                         if t != expected {
                             return fail(&format!("a click on the time profile: date {t}, expected {expected}"));
                         }
                         println!("    a click on the time profile: date {}", t + 1);
+                        self.display.highlight = None;
+                        self.cube_view.filters = [None; 5];
+                        self.cube_view.camera = Camera::isometric();
+                        self.cube_view.place.handles = true;
+                        // (the low panel's column scrolled down for the histogram: up again, the crop's buttons there)
+                        let (column, block) = (self.cube_view.seen_values, self.cube_view.seen_canvas);
+                        let wheel = Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, 300.0),
+                            phase: egui::TouchPhase::Move,
+                            modifiers: egui::Modifiers::NONE,
+                        };
+                        go(vec![Event::PointerMoved(pos2(column.center().x, block.center().y)), wheel], self);
+                        st.since = Some(Instant::now());
+                        *at = (51, 0, 0, [point.x, point.y]);
+                    }
+                    // (the scrolling is smooth: over before the pointer is on the block, where it would zoom)
+                    51 => {
+                        if st.since.is_some_and(|s| s.elapsed().as_secs_f64() < 1.0) {
+                            return None;
+                        }
+                        *at = (60, 0, 0, [point.x, point.y]);
+                    }
+                    // a face dragged by its handle: the east one in (60), the bottom one up (63)
+                    60 | 63 => {
+                        let (axis, high) = if step == 60 { (0, true) } else { (2, false) };
+                        let (Some((p, per)), Some((_, whole))) =
+                            (self.cube_test_handle(ctx, axis, high), self.cube_test_crop(ctx))
+                        else {
+                            return fail("no handle on the block");
+                        };
+                        let by = (whole.hi[axis] / 4).max(1);
+                        let to = p + per * by as f32 * if high { -1.0 } else { 1.0 };
+                        let expected = if high { whole.hi[axis] - by } else { by };
+                        go(vec![Event::PointerMoved(p), press(p, true)], self);
+                        *at = (step + 1, 2, expected as usize, [to.x, to.y]);
+                    }
+                    61 | 64 => {
+                        go(vec![Event::PointerMoved(point)], self);
+                        *at = (if step == 61 { 62 } else { 65 }, 3, expected, [point.x, point.y]);
+                    }
+                    62 | 65 => {
+                        go(vec![press(point, false)], self);
+                        *at = (if step == 62 { 66 } else { 67 }, 6, expected, [point.x, point.y]);
+                    }
+                    66 | 67 => {
+                        let Some((crop, _)) = self.cube_test_crop(ctx) else { return fail("no block") };
+                        let (what, got) = if step == 66 { ("east", crop.hi[0]) } else { ("bottom", crop.lo[2]) };
+                        if (got as i64 - expected as i64).abs() > 1 {
+                            return fail(&format!("the {what} face dragged: {got}, expected {expected}"));
+                        }
+                        if self.cube_view.camera != Camera::isometric() {
+                            return fail("a handle dragged turned the block");
+                        }
+                        println!("    the {what} face dragged by its handle: {got}");
+                        if step == 66 {
+                            *at = (63, 40, 0, [point.x, point.y]);
+                        } else {
+                            go(click(self.cube_view.place.seen_to_roi.center()), self);
+                            *at = (68, 6, 0, [point.x, point.y]);
+                        }
+                    }
+                    68 => {
+                        let (Some(r), Some((crop, whole))) = (self.series.roi_rect, self.cube_test_crop(ctx)) else {
+                            return fail("\"To ROI\" made no ROI");
+                        };
+                        if r[2] - r[0] >= self.session.as_ref()?.info.width || crop.lo[2] == 0 || crop == whole {
+                            return fail(&format!("\"To ROI\": {r:?}, of {crop:?}"));
+                        }
+                        println!("    To ROI: {r:?}");
+                        *ROI.lock().unwrap() = r;
+                        go(click(self.cube_view.place.seen_whole.center()), self);
+                        *at = (69, 40, crop.hi[0] as usize, [point.x, point.y]);
+                    }
+                    69 => {
+                        let (crop, whole) = self.cube_test_crop(ctx)?;
+                        if crop != whole {
+                            return fail(&format!("\"Whole\" left {crop:?}"));
+                        }
+                        go(click(self.cube_view.place.seen_from_roi.center()), self);
+                        *at = (70, 40, expected, [point.x, point.y]);
+                    }
+                    70 => {
+                        let (crop, whole) = self.cube_test_crop(ctx)?;
+                        if crop.hi[0] as usize != expected || crop.lo[2] != 0 || crop.hi[2] != whole.hi[2] {
+                            return fail(&format!("\"From ROI\": {crop:?}, columns to {expected} and every date"));
+                        }
+                        println!("    Whole, then From ROI: columns to {}", crop.hi[0]);
+                        let p = self.cube_test_top(ctx)?;
+                        let secondary = |pressed| Event::PointerButton {
+                            pos: p,
+                            button: PointerButton::Secondary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        };
+                        self.clear_pins();
+                        go(vec![Event::PointerMoved(p), secondary(true), secondary(false)], self);
+                        *at = (71, 8, 0, [point.x, point.y]);
+                    }
+                    71 => {
+                        go(click(self.cube_view.place.seen_pin.center()), self);
+                        *at = (72, 6, 0, [point.x, point.y]);
+                    }
+                    72 => {
+                        let [x0, y0, x1, y1] = *ROI.lock().unwrap();
+                        let [pin] = self.series.pins.as_slice() else {
+                            return fail(&format!("the menu's pin: {} pins", self.series.pins.len()));
+                        };
+                        if !(x0..x1).contains(&pin.x) || !(y0..y1).contains(&pin.y) {
+                            return fail(&format!("the pin at {}, {} is outside the crop", pin.x, pin.y));
+                        }
+                        println!("    a pin from a voxel's menu: col {} row {}", pin.x, pin.y);
+                        go(click(self.cube_view.place.seen_whole.center()), self);
+                        *at = (73, 40, 0, [point.x, point.y]);
+                    }
+                    _ => {
+                        let (crop, whole) = self.cube_test_crop(ctx)?;
+                        if crop != whole || self.series.roi_rect.is_none() {
+                            return fail(&format!("\"Whole\" at the end: {crop:?}, or the ROI gone"));
+                        }
                         drop(at);
                         next(
                             st,
-                            "a click, the grip, the filter, the gaps, the wheel, anomalies, changes and the time profile",
+                            "a click, the grip, the filter, the gaps, the wheel, anomalies, changes, the time \
+                             profile, the crop, the ROI both ways and a pin",
                         );
                     }
                 }
@@ -394,6 +525,9 @@ impl State {
                 (self.cube_view.view, self.cube_view.filters) = (View::Values, [None; 5]);
                 (self.cube_view.from_mean, self.cube_view.since_before) = (None, None);
                 self.cube_view.camera = Camera::isometric();
+                self.cube_view.place = Default::default();
+                self.clear_pins();
+                self.clear_roi();
                 self.analysis.show = false;
                 self.roi_edit.test_pointer = false;
                 self.map.dirty = true;
