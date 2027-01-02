@@ -187,6 +187,7 @@ mod tests {
             dim: false,
             wall: Some(&wall),
             floor: Some(2),
+            first: None,
         };
         // from the south, level: the point at column 6, slot 2
         let hit = cube3d::walk(&voxels, &paint, [6.25, 20.0, 2.5], [1e-6, -1.0, 1e-6]).unwrap();

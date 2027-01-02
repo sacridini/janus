@@ -449,6 +449,186 @@ impl Voxels<'_> {
     }
 }
 
+/// A pixel of FirstTimes without a voxel.
+pub const NO_FIRST: u32 = u32::MAX;
+
+/// "First time only": of each pixel, the voxel of the first date where what is asked for holds (first_rows), the
+/// only one shown then, coloured by its date.
+pub struct FirstTimes {
+    id: u64,
+    /// by row and column of the data: NO_FIRST, or the slot, its date's place in the colormap in bits 16 to 23, and
+    /// bit 24 where it already held at the pixel's first date
+    pub map: Vec<u32>,
+    /// the pixels with a value at some date of the part looked at
+    pub pixels: u64,
+}
+
+impl FirstTimes {
+    pub fn new(map: Vec<u32>, pixels: u64) -> FirstTimes {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        FirstTimes { id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), map, pixels }
+    }
+
+    /// Which finding these are: another for each.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Of pixel `p`: the slot, and whether it was already there.
+    pub fn at(&self, p: usize) -> Option<(usize, bool)> {
+        let word = *self.map.get(p)?;
+        (word != NO_FIRST).then_some(((word & 0xffff) as usize, word >> 24 != 0))
+    }
+
+    /// The pixels that got there, those already there, and the middle slot of the first ones.
+    pub fn tally(&self) -> (u64, u64, Option<usize>) {
+        let mut by_slot = Vec::new();
+        let (mut arrived, mut already) = (0u64, 0u64);
+        for (z, was) in (0..self.map.len()).filter_map(|p| self.at(p)) {
+            if was {
+                already += 1;
+                continue;
+            }
+            arrived += 1;
+            if by_slot.len() <= z {
+                by_slot.resize(z + 1, 0u64);
+            }
+            by_slot[z] += 1;
+        }
+        let mut met = 0;
+        let middle = by_slot.iter().position(|&n| {
+            met += n;
+            met * 2 >= arrived && n > 0
+        });
+        (arrived, already, middle)
+    }
+}
+
+/// The first slot of `shown` where pixel (x, y) changes class for good: from a class it had for `run` valid dates in a
+/// row to another it has for as long (Voxels::pair, the new one shown by the table). A class of fewer dates is passed
+/// over, so that a date classified wrongly is neither a change nor, the next date, a change back. The dates under
+/// `shown` say what the class was.
+fn lasting_change(
+    v: &Voxels,
+    classes: Option<&[u8]>,
+    [x, y]: [usize; 2],
+    shown: std::ops::Range<usize>,
+    run: usize,
+) -> Option<usize> {
+    let mut lasting = None;
+    let (mut class, mut start, mut dates) = (0, 0, 0);
+    for z in 0..shown.end {
+        let Ok(date) = usize::try_from(v.slots[z]) else { continue };
+        let value = v.at(date, x, y);
+        if value.is_nan() {
+            continue;
+        }
+        if dates == 0 || code(value) != class {
+            (class, start, dates) = (code(value), z, 0);
+        }
+        dates += 1;
+        if dates != run {
+            continue;
+        }
+        let was = lasting.replace(class);
+        let [from, to] = v.pair;
+        if was.is_some_and(|was| was != class && (from < 0 || from == was))
+            && (to < 0 || to == class)
+            && start >= shown.start
+            && classes.is_none_or(|table| class_color(table, value)[3] != 0.0)
+        {
+            return Some(start);
+        }
+    }
+    None
+}
+
+/// Of the pixels of the rows `rows` of `part`, into `out` (those rows whole, NO_FIRST before): the first voxel of
+/// `part` whose quantity `of` is in `range` (None: any), or of a class the table shows, and stays so for `run` of the
+/// pixel's valid dates (gaps neither count nor break it; one cut short by the end of `part` does not count). A change
+/// of class holds while the pixel stays in the new class; since the date before, from a class that lasted as long
+/// (lasting_change). `hue` has each slot's place in the colormap. A state (a
+/// value, an anomaly, a class) that holds from a pixel's first date was already there; a change has its date. Returns
+/// the pixels with a value.
+#[allow(clippy::too_many_arguments)]
+pub fn first_rows(
+    v: &Voxels,
+    of: Quantity,
+    range: Option<[f32; 2]>,
+    classes: Option<&[u8]>,
+    part: Crop,
+    hue: &[u8],
+    run: usize,
+    rows: std::ops::Range<usize>,
+    out: &mut [u32],
+) -> u64 {
+    let state = matches!(of, Quantity::Value | Quantity::FromMonth | Quantity::FromMean);
+    let (lo, hi) = (part.lo.map(|n| n as usize), part.hi.map(|n| n as usize));
+    let mut pixels = 0;
+    for y in rows.start.max(lo[1])..rows.end.min(hi[1]) {
+        for x in lo[0]..hi[0] {
+            if of == Quantity::ClassBefore && run > 1 {
+                if let Some(z) = lasting_change(v, classes, [x, y], lo[2]..hi[2], run) {
+                    out[(y - rows.start) * v.w + x] = z as u32 | u32::from(hue[z]) << 16;
+                }
+                let has_value = |&t: &i32| usize::try_from(t).is_ok_and(|date| !v.at(date, x, y).is_nan());
+                pixels += u64::from(v.slots[lo[2]..hi[2]].iter().any(has_value));
+                continue;
+            }
+            // the first slot with a quantity; the run under way: where it began, its dates, the class changed to
+            let (mut valid, mut first, mut start, mut dates, mut class) = (false, None, 0, 0, 0);
+            for z in lo[2]..hi[2] {
+                let Ok(date) = usize::try_from(v.slots[z]) else { continue };
+                let raw = v.at(date, x, y);
+                if raw.is_nan() {
+                    continue;
+                }
+                valid = true;
+                if of.is_change() && dates > 0 && code(raw) == class {
+                    dates += 1;
+                } else {
+                    let q = v.quantity(of, x, y, z);
+                    if q.is_nan() {
+                        // (a class not changed to breaks the run; a date with nothing to compare with does not)
+                        if of.is_change() {
+                            dates = 0;
+                        }
+                        continue;
+                    }
+                    first.get_or_insert(z);
+                    let holds = match classes {
+                        Some(table) => class_color(table, q)[3] != 0.0,
+                        None => range.is_none_or(|[a, b]| q >= a && q <= b),
+                    };
+                    if !holds {
+                        dates = 0;
+                        continue;
+                    }
+                    if dates == 0 || of.is_change() {
+                        (start, dates, class) = (z, 0, code(q));
+                    }
+                    dates += 1;
+                }
+                if dates >= run {
+                    let already = u32::from(state && first == Some(start));
+                    out[(y - rows.start) * v.w + x] = start as u32 | u32::from(hue[start]) << 16 | already << 24;
+                    break;
+                }
+            }
+            pixels += u64::from(valid);
+        }
+    }
+    pixels
+}
+
+/// The light grey of a pixel already there at its first date.
+const ALREADY: f32 = 0.55;
+
+/// The colour of a voxel of FirstTimes: its date's in the colormap.
+fn first_color(lut: &[[u8; 4]; 256], word: u32) -> [f32; 3] {
+    if word >> 24 != 0 { [ALREADY; 3] } else { lut_color(lut, ((word >> 16) & 0xff) as f32 / 255.0) }
+}
+
 /// How the voxels are coloured (the map's).
 pub struct Paint<'a> {
     pub show: Show,
@@ -475,6 +655,8 @@ pub struct Paint<'a> {
     pub wall: Option<&'a [[f32; 2]]>,
     /// with a curtain: the image of this date on the floor of the box, seen from above
     pub floor: Option<usize>,
+    /// in Values, each pixel's voxel of the first time alone, coloured by its date
+    pub first: Option<&'a FirstTimes>,
 }
 
 impl Paint<'_> {
@@ -557,6 +739,12 @@ fn solid(v: &Voxels, paint: &Paint, x: usize, y: usize, z: usize) -> Option<(usi
     };
     if value.is_nan() && paint.show == Show::Values && paint.of.is_change() && paint.dim {
         value = v.at(date, x, y);
+    }
+    if let Some(f) = paint.first.filter(|_| paint.show == Show::Values) {
+        // (a lasting change may come after a class of a date or two: not the change from the date before)
+        let value = if value.is_nan() { v.at(date, x, y) } else { value };
+        let there = f.at(y * v.w + x).is_some_and(|(slot, _)| slot == z);
+        return (there && !value.is_nan()).then_some((date, value));
     }
     let solid = match paint.show {
         Show::Gaps => value.is_nan() && v.ever_valid(x, y),
@@ -795,6 +983,9 @@ fn wall_color(
     if paint.show == Show::Gaps {
         return WARM.map(|c| f32::from(c) / 255.0 * shade);
     }
+    if let Some(f) = paint.first {
+        return first_color(paint.lut, f.map[hit.y * v.w + hit.x]).map(|c| c * shade);
+    }
     let mut value = hit.value;
     if let Some(table) = paint.classes {
         return class_light(table, value, v.changed(paint.of, hit.x, hit.y, hit.z), shade);
@@ -900,6 +1091,10 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     if paint.show == Show::Gaps {
         let shade = shade * gap_light(depth);
         return WARM.map(|c| f32::from(c) / 255.0 * shade);
+    }
+    // (the first times: the date's colour in the face's light alone, so that from above they are a map of when)
+    if let Some(f) = paint.first {
+        return first_color(paint.lut, f.map[hit.y * v.w + hit.x]).map(|c| c * shade);
     }
     // the top of the slab under a break (an empty slot), seen through it: in its shadow, so the break reads as a
     // gap and not as a bright line (nodata's holes are left lit: a rotated footprint is seen inside the box too)
@@ -1058,6 +1253,8 @@ pub struct Picture<'a> {
     pub wall: Option<&'a [[f32; 2]]>,
     /// with a curtain: the date whose image is on the floor
     pub floor: Option<usize>,
+    /// in Values, each pixel's voxel of the first time alone (Paint::first)
+    pub first: Option<&'a FirstTimes>,
     /// the values' range over every date, by which the bricks keep theirs (a value outside it is never skipped)
     pub span: [f32; 2],
     /// rays along each side of a pixel (1 while the camera moves, 2 when still)
@@ -1203,6 +1400,9 @@ pub struct Renderer {
     brick_layout: wgpu::BindGroupLayout,
     means_pipeline: wgpu::ComputePipeline,
     means_layout: wgpu::BindGroupLayout,
+    no_first: wgpu::TextureView,
+    /// the first times on the GPU, by their id
+    firsts: Option<(u64, wgpu::TextureView)>,
     uniform: wgpu::Buffer,
     no_bricks: wgpu::TextureView,
     no_means: wgpu::TextureView,
@@ -1225,6 +1425,19 @@ fn means_texture(d: &wgpu::Device, [w, h]: [u32; 2], layers: u32) -> wgpu::Textu
     .create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
+    })
+}
+
+fn first_texture(d: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Texture {
+    d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cube first times"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
     })
 }
 
@@ -1271,6 +1484,16 @@ impl Renderer {
                 },
                 tex_entry(7, frag, d2, false),
                 tex_entry(8, frag, array, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: frag,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: d2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1387,6 +1610,8 @@ impl Renderer {
         });
         let no_bricks = brick_texture(d, [1, 1, 1]).create_view(&Default::default());
         let no_means = means_texture(d, [1, 1], 1);
+        let one = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
+        let no_first = first_texture(d, one).create_view(&Default::default());
         Renderer {
             pipeline,
             layout,
@@ -1397,6 +1622,8 @@ impl Renderer {
             uniform,
             no_bricks,
             no_means,
+            no_first,
+            firsts: None,
             bricks: None,
             means: None,
             slots: None,
@@ -1676,6 +1903,17 @@ impl Renderer {
         }
         let floor = p.floor.and_then(|date| p.slots.iter().position(|&t| t == date as i32));
         let floor = floor.map_or(0, |z| z as u32 + 1);
+        if let Some(f) = p.first.filter(|f| self.firsts.as_ref().is_none_or(|t| t.0 != f.id)) {
+            if f.map.len() != (cube.w * cube.h) as usize {
+                return false;
+            }
+            let size = wgpu::Extent3d { width: cube.w, height: cube.h, depth_or_array_layers: 1 };
+            let texture = first_texture(d, size);
+            let layout =
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(cube.w * 4), rows_per_image: None };
+            gpu.queue.write_texture(texture.as_image_copy(), bytemuck::cast_slice(&f.map), layout, size);
+            self.firsts = Some((f.id, texture.create_view(&Default::default())));
+        }
         let voxel = pr.shape.voxel_size();
         let params = Params {
             o: wide(pr.o),
@@ -1696,7 +1934,7 @@ impl Renderer {
             more: [u32::from(cut), shown.map_or(0, |_| 1 + u32::from(p.dim)), p.of as u32, 0],
             lo: [part.lo[0], part.lo[1], part.lo[2], 0],
             hi: [part.hi[0], part.hi[1], part.hi[2], 0],
-            wall: [count, u32::from(p.wall.is_some()), floor, 0],
+            wall: [count, u32::from(p.wall.is_some()), floor, u32::from(p.first.is_some())],
             ground: [voxel[0], voxel[1], 0.0, 0.0],
             pair: [p.pair[0], p.pair[1], if p.of.is_change() { 1 + i32::from(p.dim) } else { 0 }, 0],
             stretches,
@@ -1718,6 +1956,10 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&gpu.linear_sampler) },
                 wgpu::BindGroupEntry { binding: 7, resource: tv(&p.classes.unwrap_or(&gpu.dummy_rgba).view) },
                 wgpu::BindGroupEntry { binding: 8, resource: tv(means) },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: tv(self.firsts.as_ref().filter(|_| p.first.is_some()).map_or(&self.no_first, |t| &t.1)),
+                },
             ],
         });
         {
@@ -1818,6 +2060,90 @@ mod tests {
         assert_eq!(axis_slots(&[(0, 3)], false, 2), [Some(0), Some(1), Some(2)]);
         // the shortest wavelength (the first band) on top, the break between the runs
         assert_eq!(axis_slots(&[(0, 2), (2, 3)], true, 1), [Some(2), None, Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn the_first_time_of_each_pixel() {
+        // 4 pixels, 4 dates: a value reached at the third date; there from the start, past a gap; never; no value
+        let dates: [[f32; 4]; 4] = [
+            [1.0, f32::NAN, 1.0, f32::NAN],
+            [2.0, 5.0, 1.0, f32::NAN],
+            [6.0, 5.0, f32::NAN, f32::NAN],
+            [7.0, 1.0, 2.0, f32::NAN],
+        ];
+        let layers: Vec<&[f32]> = dates.iter().map(|d| d.as_slice()).collect();
+        let slots = [0, 1, 2, 3];
+        let v = Voxels { w: 4, h: 1, slots: &slots, layers: &layers, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
+        let run = |of, range, lo| {
+            let mut map = vec![NO_FIRST; 4];
+            let part = Crop { lo: [0, 0, lo], hi: [4, 1, 4] };
+            let pixels = first_rows(&v, of, range, None, part, &[0, 85, 170, 255], 1, 0..1, &mut map);
+            FirstTimes::new(map, pixels)
+        };
+        let first = run(Quantity::Value, Some([4.0, 9.0]), 0);
+        assert_eq!((first.pixels, first.at(0), first.at(1)), (3, Some((2, false)), Some((1, true))));
+        assert_eq!((first.at(2), first.at(3), first.tally()), (None, None, (1, 1, Some(2))));
+        assert_eq!(first.map[0] >> 16 & 0xff, 170);
+        // cropped from the third date: pixel 0 is there at the start
+        assert_eq!(run(Quantity::Value, Some([4.0, 9.0]), 2).at(0), Some((2, true)));
+        // a change has its date, never "already there"
+        let changed = run(Quantity::SinceBefore, Some([1.0, 9.0]), 0);
+        assert_eq!((changed.at(0), changed.at(2), changed.tally().1), (Some((1, false)), Some((3, false)), 0));
+    }
+
+    #[test]
+    fn the_first_time_of_dates_in_a_row() {
+        // a pixel a column, 6 dates: a gap inside the run; broken, then a run; a run cut short by the end; from the
+        // first date
+        let n = f32::NAN;
+        let pixels = [
+            [1.0, 5.0, n, 5.0, 5.0, 1.0],
+            [5.0, 1.0, 5.0, 5.0, 5.0, 1.0],
+            [1.0, 1.0, 1.0, 1.0, 5.0, 5.0],
+            [5.0, 5.0, 5.0, 1.0, 1.0, 1.0],
+        ];
+        let dates: Vec<[f32; 4]> = (0..6).map(|t| std::array::from_fn(|p| pixels[p][t])).collect();
+        let layers: Vec<&[f32]> = dates.iter().map(|d| d.as_slice()).collect();
+        let slots = [0, 1, 2, 3, 4, 5];
+        let v = Voxels { w: 4, h: 1, slots: &slots, layers: &layers, refs: &[0; 6], pair: [-1; 2], base: &|_, _| n };
+        let found = |of, range, run| {
+            let mut map = vec![NO_FIRST; 4];
+            let part = Crop { lo: [0, 0, 0], hi: [4, 1, 6] };
+            first_rows(&v, of, range, None, part, &[0; 6], run, 0..1, &mut map);
+            let f = FirstTimes::new(map, 4);
+            [f.at(0), f.at(1), f.at(2), f.at(3)]
+        };
+        let (new, was) = (|z| Some((z, false)), |z| Some((z, true)));
+        let high = Some([4.0, 9.0]);
+        assert_eq!(found(Quantity::Value, high, 1), [new(1), was(0), new(4), was(0)]);
+        // the gap neither counts nor breaks it; two dates at the end are not three
+        assert_eq!(found(Quantity::Value, high, 3), [new(1), new(2), None, was(0)]);
+        assert_eq!(found(Quantity::Value, high, 4), [None; 4]);
+        // classes changed to: from one that lasted as long to one that does (not pixel 1's date away and back)
+        assert_eq!(found(Quantity::ClassBefore, None, 1), [new(1), new(1), new(4), new(3)]);
+        assert_eq!(found(Quantity::ClassBefore, None, 2), [None, None, new(4), new(3)]);
+        assert_eq!(found(Quantity::ClassBefore, None, 3), [None, None, None, new(3)]);
+        // since the first date, pixel 1 is back to its class after one date
+        assert_eq!(found(Quantity::ClassFirst, None, 3), [new(1), None, None, new(3)]);
+    }
+
+    #[test]
+    fn a_lasting_change_passes_over_a_wrong_date() {
+        // 3 3 24 15 15 3 3: a wrong date at the change, then the change back
+        let dates: Vec<[f32; 1]> = [3.0, 3.0, 24.0, 15.0, 15.0, 3.0, 3.0].map(|v| [v]).to_vec();
+        let layers: Vec<&[f32]> = dates.iter().map(|d| d.as_slice()).collect();
+        let slots = [0, 1, 2, 3, 4, 5, 6];
+        let found = |pair, shown, run| {
+            let v = Voxels { w: 1, h: 1, slots: &slots, layers: &layers, refs: &[], pair, base: &|_, _| f32::NAN };
+            lasting_change(&v, None, [0, 0], shown, run)
+        };
+        assert_eq!(found([-1; 2], 0..7, 2), Some(3));
+        assert_eq!(found([3, 15], 0..7, 2), Some(3));
+        assert_eq!(found([24, 15], 0..7, 2), None);
+        assert_eq!(found([15, 3], 0..7, 2), Some(5));
+        // cropped from the change up: what the class was is under the crop
+        assert_eq!((found([-1; 2], 3..7, 2), found([-1; 2], 4..7, 2)), (Some(3), Some(5)));
+        assert_eq!(found([-1; 2], 0..7, 3), None);
     }
 
     #[test]

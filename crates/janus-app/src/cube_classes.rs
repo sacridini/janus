@@ -280,11 +280,10 @@ impl State {
         ui.set_max_width(width.max(100.0));
         ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap());
         let mut alone = !scene.dim;
-        if ui
-            .checkbox(&mut alone, "Hide the others")
-            .on_hover_text("Else the voxels that did not change grey")
-            .changed()
-        {
+        // (the first times are shown alone)
+        let choose = egui::Checkbox::new(&mut alone, "Hide the others");
+        let resp = ui.add_enabled(scene.first.is_none(), choose);
+        if resp.on_hover_text("Else the voxels that did not change grey").changed() {
             self.cube_view.hide[scene.of as usize] = Some(alone);
             ui.ctx().request_repaint();
         }

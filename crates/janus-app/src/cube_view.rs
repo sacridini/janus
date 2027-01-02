@@ -36,7 +36,8 @@ use janus_cube::CubeInfo;
 use janus_cube::multidim::format_g;
 use janus_gpu::cube_quality::{self, BUDGET_MS, Quality};
 use janus_gpu::cube3d::{
-    self, Camera, Crop, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Surface, Timing, WARM,
+    self, Camera, Crop, FirstTimes, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Surface, Timing,
+    WARM,
 };
 use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
@@ -58,6 +59,8 @@ mod classes;
 mod curtain;
 #[path = "cube_detail.rs"]
 mod detail;
+#[path = "cube_first.rs"]
+mod first;
 #[path = "cube_place.rs"]
 mod place;
 #[path = "cube_summary_ui.rs"]
@@ -119,6 +122,12 @@ pub struct CubeView {
     pub since_first: bool,
     /// of classes' changes, the ones shown: from this class to that one (-1: any), and the series they were chosen on
     pub pair: [i32; 2],
+    /// of each pixel, the first time alone (cube_first.rs), and where its box was drawn last (the self-test's)
+    pub first: bool,
+    /// the dates in a row each quantity's first time is asked to hold for (None: its usual number, first::run_of)
+    pub runs: [Option<usize>; 7],
+    firsts: ValuesJob<first::Found>,
+    pub seen_first: Rect,
     /// where the area by class was drawn last (the self-test's pointer)
     pub seen_areas: Rect,
     /// where From, To and the first suggested change were drawn last (the same)
@@ -271,6 +280,10 @@ impl Default for CubeView {
             since_first: false,
             pair: [-1; 2],
             seen_areas: Rect::NOTHING,
+            first: false,
+            runs: [None; 7],
+            firsts: Default::default(),
+            seen_first: Rect::NOTHING,
             seen_pair: [Rect::NOTHING; 3],
             classes: Default::default(),
             summary: Default::default(),
@@ -329,6 +342,7 @@ impl CubeView {
     /// crop=X0:X1:Y0:Y1[:T0:T1] (overview voxels from 1, both ends shown), roi (cropped to the ROI), fill, nofill,
     /// handles, full (the crop's columns and rows at full resolution). Returns the date and the range of values
     /// asked for, the program's to set. Of classes: change,first (since the first date), from=CODE, to=CODE.
+    /// firsttime: of each pixel, the first time alone; firsttime=N: once it holds for N dates in a row.
     pub fn apply(&mut self, spec: &str) -> (Option<usize>, Option<[f32; 2]>) {
         let (mut date, mut range) = (None, None);
         for part in spec.split(',').map(str::trim) {
@@ -344,6 +358,12 @@ impl CubeView {
                 ("year", _) => self.since_before = Some(false),
                 ("before", _) => (self.since_before, self.since_first) = (Some(true), false),
                 ("first", _) => self.since_first = true,
+                ("firsttime", n) => {
+                    self.first = true;
+                    if let Some(n) = n {
+                        self.runs = [Some(n.clamp(1.0, 12.0) as usize); 7];
+                    }
+                }
                 ("from", Some(v)) => self.pair[0] = v as i32,
                 ("to", Some(v)) => self.pair[1] = v as i32,
                 ("falls" | "low", _) => self.wanted = Some(Wanted::Tail(false)),
@@ -416,6 +436,15 @@ struct Scene {
     /// why there is no anomaly, and no change
     no_differences: Option<&'static str>,
     no_change: Option<&'static str>,
+    /// why there is no "First time only"; where it is on, the first times once found, their colormap and the times
+    /// of its ends
+    no_first: Option<&'static str>,
+    first: Option<Arc<first::Found>>,
+    first_cmap: Option<usize>,
+    first_ends: [f64; 2],
+    /// the dates in a row it has to hold for, and whether that can be chosen
+    run: usize,
+    run_field: bool,
     /// an anomaly's or a change's sample, once taken (without it nothing is drawn)
     sample: Option<Arc<Values>>,
     ready: bool,
@@ -630,6 +659,8 @@ struct Case {
     crop: Option<Crop>,
     /// the curtain along this line, instead of the block
     wall: Option<Vec<[f32; 2]>>,
+    /// the first times alone
+    first: Option<Arc<FirstTimes>>,
 }
 
 impl Case {
@@ -663,6 +694,7 @@ impl Case {
             dim: self.dim,
             wall: self.wall.as_deref(),
             floor: self.wall.as_ref().map(|_| scene.date),
+            first: self.first.as_deref(),
             span: self.span,
             rays,
             bricks,
@@ -731,6 +763,7 @@ impl State {
         }
         let Some(src) = self.cube_source() else { return true };
         self.cube_view.settled
+            && !self.cube_view.firsts.busy()
             && self.cube_full_settled()
             && src.uploaded.iter().all(|&u| u)
             && !self.cube_view.profile.busy()
@@ -741,6 +774,7 @@ impl State {
     }
 
     fn cube_scene(&mut self, ctx: &egui::Context) -> Option<Scene> {
+        let class_table = self.cube_class_table();
         let s = self.session.as_ref()?;
         let src = detail::source(s, &self.cube_full);
         src.cube?;
@@ -934,6 +968,20 @@ impl State {
             }
         };
         let filter = view.filters[of as usize].filter(|_| show == Show::Values && !classes_on);
+        // "First time only": what there is to find the first of
+        let hidden = classes_on && self.classes.list.iter().any(|c| !c.visible);
+        let no_first = if info.spectral {
+            Some("A spectrum's bands are not dates")
+        } else if t < 2 {
+            Some("Needs two dates")
+        } else if classes_on && !of.is_change() && !hidden {
+            Some("Hide a class in the legend, or choose Change: with all shown it is every pixel's first date")
+        } else if !classes_on && filter.is_none() {
+            Some("Choose a range first (drag on the histogram)")
+        } else {
+            None
+        };
+        let first_on = view.first && no_first.is_none() && show == Show::Values;
         // a spectrum's top: the Display panel's composite (true colour unless chosen otherwise)
         let bands = self.display.rgb;
         let mut rgb = None;
@@ -973,9 +1021,40 @@ impl State {
         // (of plates, their dates: the spaces between them are not data)
         let axis_len = if plates { axis.iter().flatten().count() } else { axis.len() };
         // (changes of class are few: alone unless the rest is asked for)
-        let dim = !view.hide[of as usize].unwrap_or(of.is_change() || axis_len <= FEW_SLOTS);
-        let ready = !numbers || sample.is_some();
+        // (the first times: the rest is hidden)
+        let dim = !first_on && !view.hide[of as usize].unwrap_or(of.is_change() || axis_len <= FEW_SLOTS);
+        let mut ready = !numbers || sample.is_some();
         let pair = if of.is_change() { view.pair } else { [-1; 2] };
+        let (mut first, mut first_ends) = (None, [0.0; 2]);
+        let (run_field, usual) = first::run_of(of, classes_on);
+        let run = view.runs[of as usize].filter(|_| run_field).unwrap_or(usual);
+        if first_on {
+            let (lo, hi) = (place.crop.lo[2] as usize, place.crop.hi[2] as usize);
+            let (hue, ends) = first::hues(&times, &axis, lo..hi);
+            first_ends = ends;
+            let mut part = place.crop;
+            part.hi[2] = part.hi[2].min(cut.unwrap_or(u32::MAX));
+            if complete {
+                let search = first::Search {
+                    of,
+                    slots: slots.clone(),
+                    refs: refs.clone(),
+                    pair,
+                    range: filter,
+                    classes: class_table.clone(),
+                    part,
+                    hue,
+                    run,
+                };
+                let key = (info.id, src.stats_gen, ov.layers_done());
+                first = first::found(&mut view.firsts, ctx, ov, search, src.id, key);
+            }
+            ready &= first.is_some();
+        } else {
+            view.firsts = Default::default();
+        }
+        let first_cmap = first_on.then(|| self.display.cmap[Mode::Value as usize]);
+        let rgb = rgb.filter(|_| !first_on);
         Some(Scene {
             plates,
             height,
@@ -995,6 +1074,12 @@ impl State {
             pair,
             no_differences,
             no_change,
+            no_first,
+            first,
+            first_cmap,
+            first_ends,
+            run,
+            run_field,
             sample,
             ready,
             ground,
@@ -1130,6 +1215,7 @@ impl State {
             if scene.of.is_change() {
                 self.cube_changes_ui(ui, scene, width);
             }
+            self.cube_first_ui(ui, scene);
             self.cube_classes_ui(ui, scene, width);
             return;
         }
@@ -1144,6 +1230,7 @@ impl State {
         };
         let style = FilterStyle { what, tails, signed: scene.of != Quantity::Value, cmap: scene.cmap };
         let asked = self.cube_values_ui(ui, &values, scene.filter, !scene.dim, scene.range, width, &style);
+        self.cube_first_ui(ui, scene);
         if let Asked::Hide(hide) = asked {
             self.cube_view.hide[scene.of as usize] = Some(hide);
             ui.ctx().request_repaint();
@@ -1311,16 +1398,22 @@ impl State {
             ui.weak(format!("Reading the {}...", info.steps_noun()));
             return;
         };
-        let scale = scene.show == Show::Values && scene.classes.is_none() && scene.ready;
+        // (the first times: a scale of dates in place of the values')
+        let dated = scene.first.is_some();
+        let scale = scene.show == Show::Values && (scene.classes.is_none() || dated) && scene.ready;
         let label = {
             let info = scene.info.clone();
             let of = scene.of;
             move |v: f64| match of {
+                _ if dated => {
+                    let nearest = info.layers.iter().min_by(|a, b| (a.time - v).abs().total_cmp(&(b.time - v).abs()));
+                    nearest.map_or_else(String::new, |l| l.label.clone())
+                }
                 Quantity::Value => range_label(Mode::Value, v as f32, &info),
                 _ => format!("{}{}", signed(v), unit(&info)),
             }
         };
-        let [lo, hi] = scene.range.map(f64::from);
+        let [lo, hi] = if dated { scene.first_ends } else { scene.range.map(f64::from) };
         let scale_w =
             if scale { colour_scale_width(ui, &label(hi), &label(lo)) + ui.spacing().item_spacing.x } else { 0.0 };
         let avail = ui.available_size();
@@ -1336,11 +1429,12 @@ impl State {
         let profile = card.is_none() && scene.classes.is_none() && room >= 300.0 * crate::fit::scale_of(ui.ctx());
         // classes have no numbers to profile: their areas take its place
         let areas_w = areas::width(ui);
-        let areas_room = avail.x - areas_w - ui.spacing().item_spacing.x;
+        let areas_room = avail.x - areas_w - ui.spacing().item_spacing.x - scale_w;
         let chart = card.is_none()
             && scene.classes.is_some()
             && scene.show == Show::Values
-            && areas_room >= 300.0 * crate::fit::scale_of(ui.ctx());
+            // (beside the scale of dates the block does with a little less)
+            && areas_room >= if dated { 240.0 } else { 300.0 } * crate::fit::scale_of(ui.ctx());
         let width = if let Some(card) = card {
             avail.x - scale_w - card - ui.spacing().item_spacing.x
         } else if profile {
@@ -1369,7 +1463,7 @@ impl State {
                 self.cube_summary_beside(ui, vec2(card, size.y), scene);
             }
             if scale {
-                colour_scale(ui, size.y, scene.cmap, lo, hi, &label);
+                colour_scale(ui, size.y, scene.first_cmap.unwrap_or(scene.cmap), lo, hi, &label);
             }
         });
     }
@@ -1504,6 +1598,8 @@ impl State {
             [c.azimuth, c.elevation, c.zoom, c.pan[0], c.pan[1], scene.height].map(f32::to_bits).hash(&mut h);
             (pixels, show, scene.cmap, &scene.slots, scene.complete, scene.info.id).hash(&mut h);
             (scene.of, &scene.refs).hash(&mut h);
+            // (of classes' changes: which, and the rest grey or hidden; of the first times: which were found)
+            (scene.pair, scene.dim, scene.first.as_ref().map(|f| f.times.id()), scene.first_cmap).hash(&mut h);
             scene.range.map(f32::to_bits).hash(&mut h);
             bg.map(f32::to_bits).hash(&mut h);
             scene.classes.as_ref().map(|c| Arc::as_ptr(c) as usize).hash(&mut h);
@@ -1686,7 +1782,7 @@ impl State {
             refs: &scene.refs,
             pair: scene.pair,
             range: scene.range,
-            cmap: scene.cmap,
+            cmap: scene.first_cmap.unwrap_or(scene.cmap),
             classes: scene.classes.as_ref(),
             rgb: scene.rgb,
             bg: theme::map_background(),
@@ -1696,6 +1792,7 @@ impl State {
             dim: scene.dim,
             wall: scene.wall.as_deref(),
             floor: scene.floor,
+            first: scene.first.as_ref().map(|f| &f.times),
             span: scene.span,
             rays: 2,
             bricks: true,
@@ -1714,7 +1811,7 @@ impl State {
         let gaps = show == Show::Gaps;
         let whole = f64::from(pixels[0]) * f64::from(pixels[1]);
         // (dimmed, the walk is the plain one)
-        let filtered = (scene.filter.is_some() || scene.of.is_change()) && !scene.dim;
+        let filtered = (scene.filter.is_some() || scene.of.is_change() || scene.first.is_some()) && !scene.dim;
         let kind = |bricks: bool| match &scene.wall {
             Some(_) => cube_quality::CURTAIN,
             None => cube_quality::view(gaps, filtered, bricks),
@@ -1900,15 +1997,8 @@ impl State {
     fn cube_pick(&self, scene: &Scene, projection: &Projection, at: [f32; 2]) -> Option<cube3d::Hit> {
         let (info, ov) = (&scene.info, self.cube_source()?.overview);
         let layers: Vec<&[f32]> = (0..info.t()).map(|t| ov.layer(t).unwrap_or(&[])).collect();
-        // the map's class table: a hidden class is see-through
-        let table = self.classes.on().then(|| {
-            let mut table = [128u8, 128, 128, 255].repeat(CLASS_LUT_SIZE as usize);
-            for c in self.classes.list.iter().filter(|c| c.value >= 0 && (c.value as u32) < CLASS_LUT_SIZE) {
-                table[c.value as usize * 4 + 3] = if c.visible { 255 } else { 0 };
-            }
-            table
-        });
-        let lut = colormaps::all()[scene.cmap].lut();
+        let table = self.cube_class_table();
+        let lut = colormaps::all()[scene.first_cmap.unwrap_or(scene.cmap)].lut();
         let paint = Paint {
             show: scene.show,
             of: scene.of,
@@ -1923,10 +2013,22 @@ impl State {
             dim: scene.dim,
             wall: scene.wall.as_deref(),
             floor: scene.floor,
+            first: scene.first.as_ref().map(|f| &f.times),
         };
         let (size, slots, refs) = ([ov.w, ov.h], &scene.slots, &scene.refs);
         cube_quantity::with_voxels(size, &layers, slots, refs, scene.of, scene.pair, |voxels| {
             cube3d::walk(voxels, &paint, projection.origin(at), projection.d)
+        })
+    }
+
+    /// The map's class table as the CPU reads it: a hidden class is see-through.
+    fn cube_class_table(&self) -> Option<Vec<u8>> {
+        self.classes.on().then(|| {
+            let mut table = [128u8, 128, 128, 255].repeat(CLASS_LUT_SIZE as usize);
+            for c in self.classes.list.iter().filter(|c| c.value >= 0 && (c.value as u32) < CLASS_LUT_SIZE) {
+                table[c.value as usize * 4 + 3] = if c.visible { 255 } else { 0 };
+            }
+            table
         })
     }
 
@@ -1985,6 +2087,24 @@ impl State {
 
     /// The voxel's pixel, date and value, as the tooltip says them.
     fn cube_describe(&self, scene: &Scene, hit: &cube3d::Hit) -> Vec<String> {
+        let mut lines = self.cube_describe_voxel(scene, hit);
+        if let Some(f) = scene.first.as_ref().filter(|_| hit.surface != Surface::Floor) {
+            let [w, ..] = scene.voxels.map(|v| v as usize);
+            match f.times.at(hit.y * w + hit.x) {
+                Some((z, already)) if z == hit.z => {
+                    let mut line = if already { "already there at its first date" } else { "first time" }.to_string();
+                    if scene.run > 1 {
+                        line += &format!(", {} dates in a row", scene.run);
+                    }
+                    lines.push(line);
+                }
+                _ => {}
+            }
+        }
+        lines
+    }
+
+    fn cube_describe_voxel(&self, scene: &Scene, hit: &cube3d::Hit) -> Vec<String> {
         let info = &scene.info;
         let (col, row) = self.cube_pixel(scene, hit);
         let [w, h, _] = scene.voxels.map(|v| v as usize);
@@ -2040,6 +2160,7 @@ impl State {
             dim: false,
             crop: None,
             wall: None,
+            first: None,
         };
         // the middle half of the columns and rows
         let [w, h, n] = scene.voxels;
@@ -2055,6 +2176,39 @@ impl State {
         // (with --transect)
         if let Some(wall) = curtain::line(&self.transect, &scene.info, scene.grid) {
             cases.push(Case { wall: Some(wall), ..case("Curtain", Show::Values, None, None) });
+        }
+        // "First time only": of the values past the top 5 %, or of the classes' changes
+        let first = |of, range, classes: Option<Vec<u8>>, run| {
+            let times: Vec<f64> = scene.info.layers.iter().map(|l| l.time).collect();
+            let (hue, _) = first::hues(&times, &scene.axis, 0..scene.slots.len());
+            let search = first::Search {
+                of,
+                slots: scene.slots.clone(),
+                refs: Vec::new(),
+                pair: [-1; 2],
+                range,
+                classes,
+                part: Crop::whole(scene.voxels),
+                hue,
+                run,
+            };
+            let start = Instant::now();
+            let found = first::first_times(overview, &search);
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            println!("First times of {of:?}, {run} in a row, found in {ms:.0} ms");
+            Some(Arc::new(found))
+        };
+        if scene.classes.is_none() {
+            let filter = Some([top, f32::MAX]);
+            first(Quantity::Value, filter, None, 3);
+            let found = first(Quantity::Value, filter, None, 1);
+            // (second, after the values it is compared with)
+            cases.insert(1, Case { first: found, dim: false, ..case("First time", Show::Values, None, filter) });
+        } else if scene.no_change.is_none() {
+            first(Quantity::ClassBefore, None, self.cube_class_table(), 2);
+            let found = first(Quantity::ClassBefore, None, self.cube_class_table(), 1);
+            let change = case("First change", Show::Values, None, None);
+            cases.insert(1, Case { of: Quantity::ClassBefore, first: found, dim: false, ..change });
         }
         if scene.classes.is_some() && scene.no_change.is_none() {
             let first = vec![0; scene.slots.len()];
@@ -2105,6 +2259,7 @@ impl State {
                     dim: false,
                     crop: None,
                     wall: None,
+                    first: None,
                 });
             }
         }
@@ -2180,6 +2335,14 @@ impl State {
             let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
             self.cube_pick(&scene, &projection, pixel).filter(|h| h.date != t).map(|h| (p, h.date))
         })
+    }
+
+    /// For the self-test: once "First time only" is found, the pixels that got there, those already there, and the
+    /// middle date.
+    pub(crate) fn cube_test_first(&mut self, ctx: &egui::Context) -> Option<(u64, u64, Option<usize>)> {
+        let scene = self.cube_scene(ctx)?;
+        let (arrived, already, middle) = scene.first.as_ref()?.times.tally();
+        Some((arrived, already, middle.and_then(|z| scene.axis.get(z).copied().flatten())))
     }
 
     /// For the self-test: the filter the block is drawn with.
