@@ -23,7 +23,8 @@ struct Params {
     more: vec4<u32>,
     lo: vec4<u32>,     // the box as it is cropped and cut: its first voxel
     hi: vec4<u32>,     // and the one past its last
-    wall: vec4<u32>,   // the curtain: x its stretches, y 1: on; z the floor's slot from 1 (0: no floor)
+    // the curtain: x its stretches, y 1: on; z the floor's slot from 1 (0: no floor); w 1: the first times alone
+    wall: vec4<u32>,
     ground: vec4<f32>, // x, y a voxel's size on the ground
     // the changes of class: x from, y to (-1: any); z 0: not changes, 1: the changes alone, 2: the rest grey
     pair: vec4<i32>,
@@ -45,6 +46,9 @@ struct Params {
 @group(0) @binding(7) var class_lut: texture_2d<f32>;
 // per pixel, the mean of each calendar month's values (a layer each): cube3d_means.wgsl
 @group(0) @binding(8) var means: texture_2d_array<f32>;
+// "First time only", per pixel: all bits set for none, else the slot, its date's place in the colormap in bits 16
+// to 23 and bit 24 where it was already there (FirstTimes)
+@group(0) @binding(9) var firsts: texture_2d<u32>;
 
 const BRICK: vec3<i32> = vec3<i32>(4, 4, 4);
 // the light of a slab's top seen through the break above it
@@ -56,6 +60,8 @@ const LINE_SLOTS: u32 = 12u;
 const LINE_LIGHT: f32 = 0.55;
 // the light of the image on the floor under a curtain
 const FLOOR_LIGHT: f32 = 0.55;
+// the light grey of a pixel already there at its first date
+const ALREADY: f32 = 0.55;
 const WARM: vec3<f32> = vec3<f32>(0.90980392, 0.50196078, 0.17254902);
 
 @vertex
@@ -171,6 +177,10 @@ fn solid(cell: vec3<i32>) -> bool {
         // a gap of a pixel that has a value at some date
         return is_nan(value_at(cell.xy, lay)) && textureLoad(stats0, cell.xy, 0).w > 0.0;
     }
+    // (the map says which: a lasting change may not be one from the date before)
+    if (u.wall.w == 1u) {
+        return (textureLoad(firsts, cell.xy, 0).x & 0xffffu) == u32(cell.z) && !is_nan(value_at(cell.xy, lay));
+    }
     var v = quantity_at(cell.xy, cell.z);
     if (is_nan(v) && u.pair.z == 2) {
         v = value_at(cell.xy, lay);
@@ -240,6 +250,16 @@ fn class_light(v: f32, cell: vec3<i32>, light: f32) -> vec3<f32> {
     return class_color(v).rgb * light;
 }
 
+// The colour of a voxel of the first times: its date's in the colormap.
+fn first_color(p: vec2<i32>) -> vec3<f32> {
+    let word = textureLoad(firsts, p, 0).x;
+    if ((word >> 24u) != 0u) {
+        return vec3<f32>(ALREADY);
+    }
+    let t = f32((word >> 16u) & 0xffu) / 255.0;
+    return textureSampleLevel(cmap, cmap_sampler, vec2<f32>(t * (255.0 / 256.0) + 0.5 / 256.0, 0.5), 0.0).rgb;
+}
+
 // The colour of a shown voxel entered through a face across `axis`, `inward` inside the box, at the height `at`
 // (slots from the bottom).
 fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
@@ -274,6 +294,10 @@ fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
     }
     if (u.flags.x == 1u) {
         return WARM * shade * gap_light(depth);
+    }
+    // (the first times: the date's colour in the face's light alone, so that from above they are a map of when)
+    if (u.wall.w == 1u) {
+        return first_color(cell.xy) * shade;
     }
     // the top of the slab under a break (an empty slot), or what the holes of the date cut at show: in shadow
     var light = shade;
@@ -417,6 +441,9 @@ fn wall_color(cell: vec3<i32>, k: i32, along: f32, at: f32) -> vec3<f32> {
     if (u.flags.x == 1u) {
         return WARM * shade;
     }
+    if (u.wall.w == 1u) {
+        return first_color(cell.xy) * shade;
+    }
     var v = quantity_at(cell.xy, cell.z);
     if (u.flags.y == 1u) {
         return class_light(v, cell, shade);
@@ -540,6 +567,55 @@ fn curtain(o: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(map_color(v) * FLOOR_LIGHT, 1.0);
 }
 
+// The first times: a pixel has one voxel at most, so the ray goes column by column (a series of hundreds of dates
+// would take hundreds of steps down each one) and looks only at that voxel: the walk's own, met at the same face.
+// `t0` to `t1` is the ray inside the box, `start` its first voxel.
+fn first_trace(o: vec3<f32>, t0: f32, t1: f32, start: vec2<i32>) -> vec4<f32> {
+    let d = u.d.xyz;
+    let inv = vec3<f32>(1.0) / d;
+    let first = vec3<i32>(u.lo.xyz);
+    let last = vec3<i32>(u.hi.xyz);
+    let forward = d > vec3<f32>(0.0);
+    let stp = select(vec3<i32>(-1), vec3<i32>(1), forward);
+    let off = select(vec3<f32>(0.0), vec3<f32>(1.0), forward);
+    let back = select(vec3<f32>(1.0), vec3<f32>(0.0), forward);
+    var column = start;
+    let limit = last.x - first.x + last.y - first.y + 3;
+    for (var it = 0; it < limit; it++) {
+        let z = i32(textureLoad(firsts, column, 0).x & 0xffffu);
+        if (z >= first.z && z < last.z) {
+            let cell = vec3<i32>(column, z);
+            let tin = (vec3<f32>(cell) + back - o) * inv;
+            let tout = (vec3<f32>(cell) + off - o) * inv;
+            let into = max(max(tin.x, tin.y), tin.z);
+            if (max(into, t0) < min(min(tout.x, tout.y), min(tout.z, t1)) && solid(cell)) {
+                // (the walk's order at a tie: the higher axis is crossed last)
+                var axis = 0;
+                if (tin.y >= tin.x) {
+                    axis = 1;
+                }
+                if (tin.z >= max(tin.x, tin.y)) {
+                    axis = 2;
+                }
+                return vec4<f32>(voxel_color(cell, axis, max(into - t0, 0.0), o.z + d.z * into), 1.0);
+            }
+        }
+        let t = (vec2<f32>(column) + off.xy - o.xy) * inv.xy;
+        if (min(t.x, t.y) >= t1) {
+            break;
+        }
+        if (t.x <= t.y) {
+            column.x += stp.x;
+        } else {
+            column.y += stp.y;
+        }
+        if (any(column < first.xy) || any(column >= last.xy)) {
+            break;
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
 // The colour the ray from `o` meets (a: 1), or nothing (a: 0).
 fn trace(o: vec3<f32>) -> vec4<f32> {
     if (u.wall.y == 1u) {
@@ -565,6 +641,9 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
     }
     var cell = clamp(vec3<i32>(floor(o + d * t0)), first, last - 1);
     cell = select(cell, select(last - 1, first, forward), one_axis(axis));
+    if (u.wall.w == 1u && u.flags.x == 0u) {
+        return first_trace(o, t0, t1, cell.xy);
+    }
     // the top face of a spectrum: its composite
     if (u.rgb.w == 1 && u.flags.x == 0u && axis == 2 && d.z < 0.0) {
         let r = value_at(cell.xy, u.rgb.x);

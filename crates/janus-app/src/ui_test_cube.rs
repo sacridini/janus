@@ -786,6 +786,8 @@ impl State {
     /// shares; one hidden from the list is hidden on the map; a name clicked leaves that class alone, and again all.
     /// 452: D's changes of class, as counted from the overview; the first suggested is chosen by its button; the ends
     /// of the area chart go to the ends of the series; a changed voxel's tooltip.
+    /// 453: "First time only" of the changes and of a class, as counted from the overview; a voxel's tooltip; off with
+    /// every class shown, and by its box; dates in a row; and of B's values with a filter, by its box.
     /// The changes from `pair[0]` to `pair[1]` counted from the overview, date by date, gaps skipped: how many, the
     /// share of the pixels with one, and the most common with its number.
     fn cube_test_changes(&self, pair: [i32; 2]) -> Option<(u64, f64, ([i32; 2], u64))> {
@@ -813,6 +815,57 @@ impl State {
         // (ties: the smallest pair, as the list ranks them)
         let top = of.into_iter().fold(([0; 2], 0), |best, x| if x.1 > best.1 { x } else { best });
         Some((events, changed as f64 / pixels.max(1) as f64, top))
+    }
+
+    /// Of the pixels of the overview, `first` of its dates with a value (index, and whether it was already there):
+    /// how many got there, how many were there, the middle date.
+    fn cube_test_tally(
+        &self,
+        first: impl Fn(&[(usize, f32)]) -> Option<(usize, bool)>,
+    ) -> Option<(u64, u64, Option<usize>)> {
+        let s = self.session.as_ref()?;
+        let ov = &s.s.overview;
+        let (mut dates, mut already) = (Vec::new(), 0);
+        for p in 0..ov.w * ov.h {
+            let seen: Vec<(usize, f32)> = (0..s.info.t())
+                .filter_map(|t| Some((t, ov.layer(t)?.get(p).copied().filter(|v| !v.is_nan())?)))
+                .collect();
+            match first(&seen) {
+                Some((_, true)) => already += 1,
+                Some((i, false)) => dates.push(seen[i].0),
+                None => {}
+            }
+        }
+        dates.sort_unstable();
+        let middle = dates.get(dates.len().saturating_sub(1) / 2).copied();
+        Some((dates.len() as u64, already, middle))
+    }
+
+    /// The first times of classes: as `class`, else (None) a change of class, for `run` dates in a row.
+    fn cube_test_firsts(&self, class: Option<i32>, run: usize) -> Option<(u64, u64, Option<usize>)> {
+        self.cube_test_tally(|seen| {
+            let holds = |i: usize| {
+                let as_long = || (i..i + run).all(|k| seen.get(k).is_some_and(|d| d.1 == seen[i].1));
+                match class {
+                    Some(c) => seen[i].1 == c as f32 && as_long(),
+                    // (from a class that lasted as long)
+                    None => {
+                        let was = || (i - run..i).all(|k| seen[k].1 == seen[i - 1].1);
+                        i >= run && seen[i - 1].1 != seen[i].1 && was() && as_long()
+                    }
+                }
+            };
+            (0..seen.len()).find(|&i| holds(i)).map(|i| (i, i == 0))
+        })
+    }
+
+    /// The first times of values from `lo` to `hi` for `run` dates in a row.
+    fn cube_test_values(&self, [lo, hi]: [f32; 2], run: usize) -> Option<(u64, u64, Option<usize>)> {
+        self.cube_test_tally(|seen| {
+            let inside = |d: &(usize, f32)| d.1 >= lo && d.1 <= hi;
+            let i = seen.windows(run).position(|w| w.iter().all(inside))?;
+            Some((i, i == 0))
+        })
     }
 
     pub(super) fn test_cube_data(
@@ -1086,7 +1139,126 @@ impl State {
                     return fail(&format!("the tooltip of a change: {lines:?}"));
                 }
                 println!("    the tooltip of a change: {}", lines.join(" | "));
-                *at = (530, 0, 0, [0.0; 2]);
+                *at = (550, 8, 0, [0.0; 2]);
+            }
+            // stage 453: "First time only", of the changes and of a class
+            550 => {
+                drop(at);
+                println!("[{:5.1} s] the cube's changes of class", t0.elapsed().as_secs_f64());
+                st.stage = 453;
+                st.since = Some(Instant::now());
+                self.cube_view.first = true;
+                *AT.lock().unwrap() = (551, 8, 0, [0.0; 2]);
+            }
+            551 => {
+                let got = self.cube_test_first(ctx)?;
+                let want = self.cube_test_firsts(None, 1)?;
+                if got != want || got.0 == 0 {
+                    return fail(&format!("the first changes: {got:?}, counted {want:?}"));
+                }
+                println!("    the first change of each pixel: {} pixels, middle date {:?}", got.0, got.2);
+                let rect = self.cube_view.seen_canvas;
+                let found = (1..80).flat_map(|i| (1..80).map(move |j| (i, j))).find_map(|(i, j)| {
+                    let p = rect.min + egui::vec2(rect.width() * i as f32 / 80.0, rect.height() * j as f32 / 80.0);
+                    let (_, _, lines) = self.cube_test_voxel(ctx, p)?;
+                    lines.iter().any(|l| l == "first time").then_some(lines)
+                });
+                let Some(lines) = found else { return fail("no voxel of a first time on the block") };
+                println!("    its tooltip: {}", lines.join(" | "));
+                self.cube_view.view = View::Values;
+                *at = (552, 8, 0, [0.0; 2]);
+            }
+            552 => {
+                // every class shown: nothing to ask for
+                if self.cube_test_first(ctx).is_some() || self.cube_view.seen_first == egui::Rect::NOTHING {
+                    return fail("\"First time only\" with every class shown");
+                }
+                for value in [3, 24, 33] {
+                    self.classes.set_visible(value, false);
+                }
+                *at = (553, 10, 0, [0.0; 2]);
+            }
+            553 => {
+                let got = self.cube_test_first(ctx)?;
+                let want = self.cube_test_firsts(Some(15), 1)?;
+                if got != want || got.0 == 0 {
+                    return fail(&format!("the first time as class 15: {got:?}, counted {want:?}"));
+                }
+                println!("    class 15: {} pixels got there, {} were there", got.0, got.1);
+                self.roi_edit.events.extend(click(self.cube_view.seen_first.center()));
+                *at = (554, 10, 0, [0.0; 2]);
+            }
+            554 => {
+                if self.cube_view.first || self.cube_test_first(ctx).is_some() {
+                    return fail("the box \"First time only\" clicked: still on");
+                }
+                for value in [3, 24, 33] {
+                    self.classes.set_visible(value, true);
+                }
+                // the changes again, two dates in a row and then more than D's last class has
+                (self.cube_view.view, self.cube_view.first) = (View::Change, true);
+                self.cube_view.runs = [Some(2); 7];
+                *at = (555, 10, 0, [0.0; 2]);
+            }
+            555 | 556 => {
+                let run = if step == 555 { 2 } else { 5 };
+                let got = self.cube_test_first(ctx)?;
+                let want = self.cube_test_firsts(None, run)?;
+                // (D's change is at its fifth date of eight: four dates in the new class)
+                if got != want || (got.0 == 0) != (run > 4) {
+                    return fail(&format!("{run} dates in a row: {got:?}, counted {want:?}"));
+                }
+                println!("    {run} dates in a row: {} pixels got there", got.0);
+                if step == 555 {
+                    self.cube_view.runs = [Some(5); 7];
+                    *at = (556, 10, 0, [0.0; 2]);
+                } else {
+                    // B's values, with a filter
+                    self.cube_view.runs = [None; 7];
+                    (self.cube_view.view, self.cube_view.first) = (View::Values, false);
+                    let dir = std::path::PathBuf::from(input(0)?);
+                    let files =
+                        (2000..2005).map(|y| dir.join(format!("v_{y}.tif")).to_string_lossy().into_owned()).collect();
+                    drop(at);
+                    self.open_inputs(files, false, ctx);
+                    *AT.lock().unwrap() = (557, 20, 0, [0.0; 2]);
+                }
+            }
+            557 => {
+                // (the filter: the upper half of the values of the overview)
+                let ov = &self.session.as_ref()?.s.overview;
+                let mut all: Vec<f32> = (0..ov.t).filter_map(|t| ov.layer(t)).flatten().copied().collect();
+                all.retain(|v| !v.is_nan());
+                all.sort_by(f32::total_cmp);
+                let (middle, most) = (*all.get(all.len() / 2)?, *all.last()?);
+                self.display.highlight = Some((Mode::Value, middle, most));
+                *at = (558, 10, 0, [0.0; 2]);
+            }
+            558 => {
+                if !self.cube_view.seen_first.is_positive() || self.cube_test_first(ctx).is_some() {
+                    return fail("\"First time only\" of values before its box is clicked");
+                }
+                self.roi_edit.events.extend(click(self.cube_view.seen_first.center()));
+                *at = (559, 10, 0, [0.0; 2]);
+            }
+            559 | 560 => {
+                // two dates in a row of values unless asked otherwise
+                let run = if step == 559 { 2 } else { 1 };
+                let got = self.cube_test_first(ctx)?;
+                let (_, lo, hi) = self.display.highlight?;
+                let want = self.cube_test_values([lo, hi], run)?;
+                if !self.cube_view.first || got != want || got.0 + got.1 == 0 {
+                    return fail(&format!("values, {run} in a row: {got:?}, counted {want:?}"));
+                }
+                println!("    values, {run} in a row: {} pixels got there, {} were there", got.0, got.1);
+                if step == 559 {
+                    self.cube_view.runs = [Some(1); 7];
+                    *at = (560, 10, 0, [0.0; 2]);
+                } else {
+                    (self.cube_view.first, self.cube_view.runs) = (false, [None; 7]);
+                    self.display.highlight = None;
+                    *at = (570, 0, 0, [0.0; 2]);
+                }
             }
             _ => {
                 drop(at);
@@ -1095,7 +1267,7 @@ impl State {
                 self.analysis.show = false;
                 self.roi_edit.test_pointer = false;
                 self.map.dirty = true;
-                println!("[{:5.1} s] the cube's changes of class", t0.elapsed().as_secs_f64());
+                println!("[{:5.1} s] the cube's first times", t0.elapsed().as_secs_f64());
                 st.stage = 299;
             }
         }
