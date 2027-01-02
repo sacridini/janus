@@ -26,8 +26,7 @@ struct Params {
     // the curtain: x its stretches, y 1: on; z the floor's slot from 1 (0: no floor); w 1: the first times alone
     wall: vec4<u32>,
     ground: vec4<f32>, // x, y a voxel's size on the ground
-    // the changes of class: x from, y to (-1: any); z 0: not changes, 1: the changes alone, 2: the rest grey; w 1:
-    // each slot's values are coloured by the slot's own range
+    // the changes of class: x from, y to (-1: any); z 0: not changes, 1: the changes alone, 2: the rest grey
     pair: vec4<i32>,
     stretches: array<vec4<f32>, 64>, // the ends of the curtain's stretches, in voxels
 };
@@ -38,7 +37,7 @@ struct Params {
 // per slot, bottom to top: x its date (-1: nothing there, a break of the spectrum, a date not read or out of the
 // season; -2: the space between two plates, not counted in looking back and casting no shadow); y what the
 // quantity needs: the calendar month (0 to 11), the date compared with (-1: none) or the lowest slot looked at; z, w
-// the bits of its date's own range, where each date has one (pair.w)
+// the bits of its date's own range, where each date has one (OWN_RANGES)
 @group(0) @binding(3) var<storage, read> slots: array<vec4<i32>>;
 // per brick of 4 x 4 x 4 voxels: x, y its least and largest value in 255 steps of the cube's range (rounded
 // outwards); z has nodata, w has a value
@@ -51,6 +50,17 @@ struct Params {
 // "First time only", per pixel: all bits set for none, else the slot, its date's place in the colormap in bits 16
 // to 23 and bit 24 where it was already there (FirstTimes)
 @group(0) @binding(9) var firsts: texture_2d<u32>;
+
+// What the picture is of, fixed when the pipeline is made (Variant in cube3d.rs): Direct3D's FXC compiler writes every
+// function out at each of its calls, and one program for all of it took it 12 s; what a variant does not use is left
+// out of it.
+override CURTAIN: bool = false;
+override FIRST: bool = false;
+override GAPS: bool = false;
+override CLASSES: bool = false;
+// each slot's values are coloured by the slot's own range
+override OWN_RANGES: bool = false;
+override QUANTITY: u32 = 0u;
 
 const BRICK: vec3<i32> = vec3<i32>(4, 4, 4);
 // the light of a slab's top seen through the break above it
@@ -98,7 +108,7 @@ fn quantity_at(p: vec2<i32>, z: i32) -> f32 {
         return bitcast<f32>(u.size.w);
     }
     let v = value_at(p, s.x);
-    let what = u.more.z;
+    let what = QUANTITY;
     if (what == 0u || is_nan(v)) {
         return v;
     }
@@ -167,7 +177,7 @@ fn dimmed(c: vec3<f32>) -> vec3<f32> {
 // A value of slot `z` put where the colormap's range (u.range) has it: as it is, unless each date has a range of its
 // own. The filter looks at the value before this.
 fn scaled(v: f32, z: i32) -> f32 {
-    if (u.pair.w == 0) {
+    if (!OWN_RANGES) {
         return v;
     }
     let s = slots[z];
@@ -187,12 +197,12 @@ fn solid(cell: vec3<i32>) -> bool {
     if (lay < 0) {
         return false;
     }
-    if (u.flags.x == 1u) {
+    if (GAPS) {
         // a gap of a pixel that has a value at some date
         return is_nan(value_at(cell.xy, lay)) && textureLoad(stats0, cell.xy, 0).w > 0.0;
     }
     // (the map says which: a lasting change may not be one from the date before)
-    if (u.wall.w == 1u) {
+    if (FIRST) {
         return (textureLoad(firsts, cell.xy, 0).x & 0xffffu) == u32(cell.z) && !is_nan(value_at(cell.xy, lay));
     }
     var v = quantity_at(cell.xy, cell.z);
@@ -202,7 +212,7 @@ fn solid(cell: vec3<i32>) -> bool {
     if (is_nan(v)) {
         return false;
     }
-    if (u.flags.y == 1u) {
+    if (CLASSES) {
         return class_color(v).a != 0.0;
     }
     return u.more.y != 1u || passes(v);
@@ -235,7 +245,7 @@ fn gap_light(depth: f32) -> f32 {
 // The light of a value shown inside a filtered block, `depth` in; more of it for anomalies and changes, whose
 // colormap's ends are dark themselves.
 fn filtered_light(depth: f32) -> f32 {
-    if (u.more.z == 0u) {
+    if (QUANTITY == 0u) {
         return 0.45 + 0.40 * exp(-depth * 8.0);
     }
     return 0.75 + 0.25 * exp(-depth * 8.0);
@@ -306,11 +316,11 @@ fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
             }
         }
     }
-    if (u.flags.x == 1u) {
+    if (GAPS) {
         return WARM * shade * gap_light(depth);
     }
     // (the first times: the date's colour in the face's light alone, so that from above they are a map of when)
-    if (u.wall.w == 1u) {
+    if (FIRST) {
         return first_color(cell.xy) * shade;
     }
     // the top of the slab under a break (an empty slot), or what the holes of the date cut at show: in shadow
@@ -329,7 +339,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
         }
     }
     var v = quantity_at(cell.xy, cell.z);
-    if (u.flags.y == 1u) {
+    if (CLASSES) {
         return class_light(v, cell, light);
     }
     // where the others are dimmed: how much of what the pixel covers is in the range, and the mean of all of it
@@ -454,14 +464,14 @@ fn wall_color(cell: vec3<i32>, k: i32, along: f32, at: f32) -> vec3<f32> {
             }
         }
     }
-    if (u.flags.x == 1u) {
+    if (GAPS) {
         return WARM * shade;
     }
-    if (u.wall.w == 1u) {
+    if (FIRST) {
         return first_color(cell.xy) * shade;
     }
     var v = quantity_at(cell.xy, cell.z);
-    if (u.flags.y == 1u) {
+    if (CLASSES) {
         return class_light(v, cell, shade);
     }
     // the mean of the dates within the pixel, and once still of the voxels along the stretch (as on a side face)
@@ -569,13 +579,13 @@ fn curtain(o: vec3<f32>) -> vec4<f32> {
     }
     // (under the gaps, the image's values)
     var v = value_at(p, lay);
-    if (u.flags.x != 1u && u.pair.z == 0) {
+    if (!GAPS && u.pair.z == 0) {
         v = quantity_at(p, z);
     }
     if (is_nan(v)) {
         return vec4<f32>(0.0);
     }
-    if (u.flags.y == 1u) {
+    if (CLASSES) {
         let c = class_color(v);
         if (c.a == 0.0) {
             return vec4<f32>(0.0);
@@ -636,7 +646,7 @@ fn first_trace(o: vec3<f32>, t0: f32, t1: f32, start: vec2<i32>) -> vec4<f32> {
 
 // The colour the ray from `o` meets (a: 1), or nothing (a: 0).
 fn trace(o: vec3<f32>) -> vec4<f32> {
-    if (u.wall.y == 1u) {
+    if (CURTAIN) {
         return curtain(o);
     }
     let d = u.d.xyz;
@@ -659,11 +669,11 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
     }
     var cell = clamp(vec3<i32>(floor(o + d * t0)), first, last - 1);
     cell = select(cell, select(last - 1, first, forward), one_axis(axis));
-    if (u.wall.w == 1u && u.flags.x == 0u) {
+    if (FIRST && !GAPS) {
         return first_trace(o, t0, t1, cell.xy);
     }
     // the top face of a spectrum: its composite
-    if (u.rgb.w == 1 && u.flags.x == 0u && axis == 2 && d.z < 0.0) {
+    if (u.rgb.w == 1 && !GAPS && axis == 2 && d.z < 0.0) {
         let r = value_at(cell.xy, u.rgb.x);
         let g = value_at(cell.xy, u.rgb.y);
         let b = value_at(cell.xy, u.rgb.z);
@@ -683,7 +693,7 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
             let brick = cell / BRICK;
             if (any(brick != checked)) {
                 let info = textureLoad(bricks, brick, 0);
-                var has = select(info.w, info.z, u.flags.x == 1u);
+                var has = select(info.w, info.z, GAPS);
                 // none of its values in the filter's range (the ends of the steps are open: a value past the
                 // range the bricks were made with is kept there)
                 if (u.more.y == 1u) {

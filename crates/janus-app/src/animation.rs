@@ -79,7 +79,7 @@ pub fn anim_ext(format: usize) -> &'static str {
     }
 }
 
-fn time_dependent(m: Mode) -> bool {
+pub(crate) fn time_dependent(m: Mode) -> bool {
     matches!(m, Mode::Value | Mode::Anomaly | Mode::Rgb | Mode::Diff | Mode::Composite)
 }
 
@@ -93,7 +93,7 @@ struct Queue {
 
 /// Frames from the main thread to the encoder: at most MAX wait in memory.
 #[derive(Default)]
-struct FrameQueue {
+pub(crate) struct FrameQueue {
     m: Mutex<Queue>,
     cv: Condvar,
 }
@@ -101,16 +101,16 @@ struct FrameQueue {
 impl FrameQueue {
     const MAX: usize = 3;
 
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.m.lock().unwrap().frames.len() >= Self::MAX
     }
 
-    fn push(&self, f: Vec<u8>) {
+    pub(crate) fn push(&self, f: Vec<u8>) {
         self.m.lock().unwrap().frames.push_back(f);
         self.cv.notify_all();
     }
 
-    fn close(&self, why: &str) {
+    pub(crate) fn close(&self, why: &str) {
         let mut q = self.m.lock().unwrap();
         q.closed = true;
         if !why.is_empty() {
@@ -159,6 +159,17 @@ impl AnimStats {
     }
 }
 
+/// What is to be encoded: the frames' size, their rate, the format (0 GIF, 1 MP4, 2 WebM, 3 PNG: one frame), and how
+/// many there will be.
+pub(crate) struct Encoding {
+    pub w: usize,
+    pub h: usize,
+    pub fps: f32,
+    pub format: usize,
+    pub dither: bool,
+    pub total: usize,
+}
+
 /// The export being rendered.
 pub(crate) struct AnimRun {
     o: AnimOptions,
@@ -188,6 +199,56 @@ pub struct AnimationUi {
     pub(crate) stats: Arc<AnimStats>,
     /// the ffmpeg found for a setting, and when (asked of the file system at most every 2 s)
     ffmpeg: Mutex<Option<(String, String, Instant)>>,
+}
+
+/// The choice of GIF, MP4 or WebM (the last two with ffmpeg), and which ffmpeg writes them.
+pub(crate) fn format_choice(ui: &mut Ui, format: &mut usize, w: f32, ffmpeg: &str) {
+    const FORMATS: [&str; 3] =
+        ["GIF (any browser, slides; 256 colours a frame)", "MP4 (H.264, ffmpeg)", "WebM (VP9, ffmpeg)"];
+    egui::ComboBox::from_label("Format").width(w).selected_text(FORMATS[(*format).min(2)]).show_ui(ui, |ui| {
+        for (f, text) in FORMATS.iter().enumerate() {
+            let enabled = f == 0 || !ffmpeg.is_empty();
+            ui.add_enabled_ui(enabled, |ui| ui.selectable_value(format, f, *text)).response.on_disabled_hover_text(
+                "Needs ffmpeg: install it (e.g. winget install ffmpeg, apt install ffmpeg,\nbrew install ffmpeg) or set its path in File > Settings.",
+            );
+        }
+    });
+    if *format > 0 && ffmpeg.is_empty() {
+        *format = 0;
+    }
+    if *format > 0 {
+        ui.weak(format!("ffmpeg: {ffmpeg}"));
+    } else if ffmpeg.is_empty() {
+        ui.weak("MP4 and WebM need ffmpeg (not found; see File > Settings).");
+    }
+}
+
+/// The modal progress of frames being rendered: `frames` are the frames drawn, all of them and the ones encoded.
+pub(crate) fn progress_modal(
+    ctx: &egui::Context,
+    heading: &str,
+    text: &str,
+    status: &str,
+    frames: [usize; 3],
+    note: &str,
+    job: &ExportJob,
+) {
+    let [next, n, encoded] = frames;
+    egui::Modal::new(egui::Id::new("animation run")).show(ctx, |ui| {
+        ui.heading(heading);
+        ui.label(text);
+        ui.weak(status);
+        let w = ui.text_style_height(&egui::TextStyle::Body) * 24.0;
+        ui.add(
+            egui::ProgressBar::new(next as f32 / n as f32).desired_width(w).text(format!("{encoded} / {n} encoded")),
+        );
+        ui.weak(note);
+        if ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 0.0))).clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    });
 }
 
 /// The last lines of a log (ffmpeg's errors).
@@ -300,21 +361,9 @@ impl State {
             }
         }
         ui.add_space(4.0);
-        const FORMATS: [&str; 3] =
-            ["GIF (any browser, slides; 256 colours a frame)", "MP4 (H.264, ffmpeg)", "WebM (VP9, ffmpeg)"];
         let old = self.anim.o.format;
+        format_choice(ui, &mut self.anim.o.format, w, &ffmpeg);
         let o = &mut self.anim.o;
-        egui::ComboBox::from_label("Format").width(w).selected_text(FORMATS[o.format.min(2)]).show_ui(ui, |ui| {
-            for (f, text) in FORMATS.iter().enumerate() {
-                let enabled = f == 0 || !ffmpeg.is_empty();
-                ui.add_enabled_ui(enabled, |ui| ui.selectable_value(&mut o.format, f, *text)).response.on_disabled_hover_text(
-                    "Needs ffmpeg: install it (e.g. winget install ffmpeg, apt install ffmpeg,\nbrew install ffmpeg) or set its path in File > Settings.",
-                );
-            }
-        });
-        if o.format > 0 && ffmpeg.is_empty() {
-            o.format = 0;
-        }
         if o.format != old {
             // the file name follows the format
             let p = &mut self.export.path;
@@ -325,11 +374,6 @@ impl State {
                 }
             }
             *p += &format!(".{}", anim_ext(o.format));
-        }
-        if o.format > 0 {
-            ui.weak(format!("ffmpeg: {ffmpeg}"));
-        } else if ffmpeg.is_empty() {
-            ui.weak("MP4 and WebM need ffmpeg (not found; see File > Settings).");
         }
         let bgs = ["Map's (dark)", "White"];
         egui::ComboBox::from_label("Background").width(w).selected_text(bgs[o.background.min(1)]).show_ui(ui, |ui| {
@@ -415,11 +459,40 @@ impl State {
         );
         let cube = s.info.id;
         self.display.playing = false;
-        let queue = Arc::new(FrameQueue::default());
         let names = ["GIF", "MP4", "WebM"];
         let title = format!("Animation as {}, {} frames of {w} x {h} px", names[o.format.min(2)], dates.len());
-        let total = dates.len();
-        let ffmpeg = if o.format > 0 { self.find_ffmpeg() } else { String::new() };
+        let encoding = Encoding { w, h, fps: o.fps, format: o.format, dither: o.dither, total: dates.len() };
+        let (queue, job) = self.start_encoder(title, path, encoding, ctx);
+        self.anim.run = Some(AnimRun {
+            o,
+            dates,
+            next: 0,
+            orig_t: self.display.t,
+            cube,
+            w,
+            h,
+            queue,
+            job: job.clone(),
+            wait_since: Instant::now(),
+            waiting: false,
+            status: String::new(),
+            late_tiles: 0,
+        });
+        Some(job)
+    }
+
+    /// The thread that encodes the frames pushed to the queue into `path` (written as `<path>.part`, then renamed), as
+    /// an export of the Exports window: the map's animation's and the cube's.
+    pub(crate) fn start_encoder(
+        &mut self,
+        title: String,
+        path: String,
+        e: Encoding,
+        ctx: &egui::Context,
+    ) -> (Arc<FrameQueue>, Arc<ExportJob>) {
+        let Encoding { w, h, total, .. } = e;
+        let queue = Arc::new(FrameQueue::default());
+        let ffmpeg = if e.format == 1 || e.format == 2 { self.find_ffmpeg() } else { String::new() };
         let log = crate::settings::app_data_dir().join("ffmpeg.log");
         let threads = self.session_settings().processing_threads().to_string();
         let stats = Arc::new(AnimStats::default());
@@ -430,11 +503,19 @@ impl State {
             let tmp = format!("{p}.part");
             let mut done = 0;
             let r = (|| -> Result<(), String> {
-                if o.format == 0 {
-                    let delay = (100.0 / f64::from(o.fps)).round().max(2.0) as u16;
+                if e.format == 3 {
+                    while let Some(frame) = q.pop(j)? {
+                        let png = crate::figure::png_bytes(&frame, w, h, 96)?;
+                        std::fs::write(&tmp, png).map_err(|e| format!("cannot write {tmp}: {e}"))?;
+                        done += 1;
+                        stats.frames.store(done, Ordering::Relaxed);
+                        j.set_progress(done as f64 / total as f64);
+                    }
+                } else if e.format == 0 {
+                    let delay = (100.0 / f64::from(e.fps)).round().max(2.0) as u16;
                     let mut gif = crate::gif::GifWriter::open(&tmp, w, h, 0)?;
                     while let Some(frame) = q.pop(j)? {
-                        gif.add_frame(&frame, delay, o.dither)?;
+                        gif.add_frame(&frame, delay, e.dither)?;
                         AnimStats::add(&stats.quantize, gif.last_quantize_ms);
                         AnimStats::add(&stats.encode, gif.last_encode_ms);
                         done += 1;
@@ -452,11 +533,11 @@ impl State {
                     args.push(format!("{vw}x{vh}"));
                     args.extend([
                         "-framerate".to_string(),
-                        janus_validation::fmt_g(f64::from(o.fps), 6),
+                        janus_validation::fmt_g(f64::from(e.fps), 6),
                         "-i".into(),
                         "-".into(),
                     ]);
-                    let tail: &[&str] = if o.format == 1 {
+                    let tail: &[&str] = if e.format == 1 {
                         &[
                             "-c:v",
                             "libx264",
@@ -493,7 +574,7 @@ impl State {
                     args.extend([
                         threads.clone(),
                         "-f".into(),
-                        if o.format == 1 { "mp4" } else { "webm" }.into(),
+                        if e.format == 1 { "mp4" } else { "webm" }.into(),
                         tmp.clone(),
                     ]);
                     let logf =
@@ -570,24 +651,9 @@ impl State {
             }
             r
         });
-        self.anim.run = Some(AnimRun {
-            o,
-            dates,
-            next: 0,
-            orig_t: self.display.t,
-            cube,
-            w,
-            h,
-            queue,
-            job: job.clone(),
-            wait_since: Instant::now(),
-            waiting: false,
-            status: String::new(),
-            late_tiles: 0,
-        });
         self.exports.push(job.clone());
         self.show_exports = true;
-        Some(job)
+        (queue, job)
     }
 
     /// Once a frame: the next date set, waited for (its data, detail tiles and basemap on the GPU), rendered and
@@ -723,23 +789,8 @@ impl State {
         let encoded = self.anim.stats.frames.load(Ordering::Relaxed);
         let (n, next) = (r.dates.len(), r.next);
         let job = r.job.clone();
-        egui::Modal::new(egui::Id::new("animation run")).show(ctx, |ui| {
-            ui.heading("Exporting animation");
-            ui.label(text);
-            ui.weak(status);
-            let w = ui.text_style_height(&egui::TextStyle::Body) * 24.0;
-            ui.add(
-                egui::ProgressBar::new(next as f32 / n as f32)
-                    .desired_width(w)
-                    .text(format!("{encoded} / {n} encoded")),
-            );
-            ui.weak("The map stays as it is until the last frame is drawn.");
-            if ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 0.0))).clicked()
-                || ui.input(|i| i.key_pressed(egui::Key::Escape))
-            {
-                job.cancel.store(true, Ordering::Relaxed);
-            }
-        });
+        let note = "The map stays as it is until the last frame is drawn.";
+        progress_modal(ctx, "Exporting animation", &text, &status, [next, n, encoded], note, &job);
     }
 
     /// Settings: the ffmpeg used for MP4 and WebM.

@@ -302,7 +302,7 @@ impl State {
                 return;
             }
             // (above the block in a tall panel, it leaves it most of the room)
-            let most = (ui.available_height() * 0.4).max(120.0);
+            let most = (ui.available_height() * 0.3).max(120.0);
             egui::ScrollArea::vertical()
                 .id_salt("cube summary above")
                 .max_height(most)

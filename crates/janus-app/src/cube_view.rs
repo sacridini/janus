@@ -37,7 +37,7 @@ use janus_cube::multidim::format_g;
 use janus_gpu::cube_quality::{self, BUDGET_MS, Quality};
 use janus_gpu::cube3d::{
     self, Camera, Crop, FirstTimes, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Surface, Timing,
-    WARM,
+    Variant, WARM,
 };
 use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
@@ -50,6 +50,7 @@ use crate::cube_values::{Asked, FilterStyle, SAMPLE, Values, ValuesJob, signed, 
 use crate::display::{range_label, stretch_range};
 use crate::map::body_font;
 use crate::theme;
+use export::Ink;
 
 #[path = "cube_areas.rs"]
 mod areas;
@@ -61,6 +62,8 @@ mod classes;
 mod curtain;
 #[path = "cube_detail.rs"]
 mod detail;
+#[path = "cube_export.rs"]
+pub(crate) mod export;
 #[path = "cube_first.rs"]
 mod first;
 #[path = "cube_place.rs"]
@@ -76,7 +79,6 @@ pub const TAB: usize = 13;
 pub const CUBE_SLOTS: [i32; 2] = [97, 95];
 /// The camera is taken for moving this long after its last change: one ray a pixel meanwhile.
 const MOVING: Duration = Duration::from_millis(200);
-const LINE: Color32 = Color32::from_gray(215);
 const LONG: Color32 = Color32::from_rgb(255, 153, 51);
 /// With this many dates or fewer each one is labelled, where the labels fit.
 const FEW_DATES: usize = 12;
@@ -146,6 +148,8 @@ pub struct CubeView {
     pub classes: classes::Classes,
     /// the card of what the series is (cube_summary_ui.rs)
     pub summary: summary_ui::Summary,
+    /// the steps already said (trace)
+    traced: Vec<&'static str>,
     pub camera: Camera,
     /// the slices above the date shown hidden
     pub cut: bool,
@@ -177,6 +181,8 @@ pub struct CubeView {
     /// the pipelines, made in a thread of their own when the tab is first opened, and that thread's answer
     renderer: Option<Renderer>,
     renderer_rx: Option<Receiver<Renderer>>,
+    /// the pipeline of a view being compiled in a thread
+    compiling: Option<Receiver<(Variant, wgpu::RenderPipeline)>>,
     /// the values' least and largest over every date (by the statistics they were taken from)
     span: Option<((u64, u64), [f32; 2])>,
     /// the date's mark being dragged
@@ -291,6 +297,7 @@ impl Default for CubeView {
             seen_pair: [Rect::NOTHING; 3],
             classes: Default::default(),
             summary: Default::default(),
+            traced: Vec::new(),
             camera: Camera::isometric(),
             cut: false,
             hide: [None; 7],
@@ -308,6 +315,7 @@ impl Default for CubeView {
             means_quality: Quality::default(),
             renderer: None,
             renderer_rx: None,
+            compiling: None,
             span: None,
             date_drag: None,
             clicked: None,
@@ -510,6 +518,57 @@ impl Scene {
             None => Projection::new(camera, &cube3d::Shape::new(self.voxels, self.ground, height), image),
         }
     }
+}
+
+impl Scene {
+    /// The pipeline that draws it.
+    fn variant(&self) -> Variant {
+        let own = self.own.is_some();
+        Variant::new(self.show, self.of, self.classes.is_some(), own, self.wall.is_some(), self.first.is_some())
+    }
+}
+
+/// The block's picture in full, as it stays.
+fn still_picture(scene: &Scene, projection: Projection, bg: [f32; 4]) -> Picture<'_> {
+    Picture {
+        projection,
+        slots: &scene.slots,
+        show: scene.show,
+        of: scene.of,
+        refs: &scene.refs,
+        pair: scene.pair,
+        range: scene.range,
+        cmap: scene.first_cmap.unwrap_or(scene.cmap),
+        classes: scene.classes.as_ref(),
+        rgb: scene.rgb,
+        bg,
+        cut: scene.cut,
+        crop: Some(scene.place.crop),
+        filter: scene.filter,
+        dim: scene.dim,
+        wall: scene.wall.as_deref(),
+        floor: scene.floor,
+        first: scene.first.as_ref().map(|f| &f.times),
+        ranges: scene.ranges(),
+        span: scene.span,
+        rays: 2,
+        bricks: true,
+    }
+}
+
+/// The ends of the scale beside the block and how its numbers are written (dates, of the first times).
+fn scale_of(scene: &Scene) -> ([f64; 2], impl Fn(f64) -> String + use<>) {
+    let dated = scene.first.is_some();
+    let (info, of) = (scene.info.clone(), scene.of);
+    let label = move |v: f64| match of {
+        _ if dated => {
+            let nearest = info.layers.iter().min_by(|a, b| (a.time - v).abs().total_cmp(&(b.time - v).abs()));
+            nearest.map_or_else(String::new, |l| l.label.clone())
+        }
+        Quantity::Value => range_label(Mode::Value, v as f32, &info),
+        _ => format!("{}{}", signed(v), unit(&info)),
+    };
+    (if dated { scene.first_ends } else { scene.range.map(f64::from) }, label)
 }
 
 /// A sample of the anomalies or changes `of` in the overview's columns and rows of `area` (None: all), over `span`.
@@ -744,16 +803,68 @@ const EDGES: [(usize, usize, [usize; 2]); 12] = [
 const NORMALS: [[f32; 3]; 6] =
     [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, 1.0]];
 
+/// JANUS_CUBE_TRACE=1: when each step to the block's picture is first through, in ms since the series was opened.
+fn trace(seen: &mut Vec<&'static str>, opened: Instant, what: &'static str, done: bool) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if done && *ON.get_or_init(|| std::env::var_os("JANUS_CUBE_TRACE").is_some()) && !seen.contains(&what) {
+        seen.push(what);
+        eprintln!("cube: {:6.0} ms  {what}", opened.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 impl State {
+    /// The pipelines of the block's views of this series, the one it opens in first.
+    fn cube_views(&self) -> Vec<Variant> {
+        let stack = self.session.as_ref().is_some_and(|s| s.info.stack);
+        let typed = self.display.ranges[Mode::Value as usize].manual;
+        let own = stack || self.display.per_date_range && !typed;
+        let mut views = Variant::views(self.classes.on() && !stack, own);
+        if stack {
+            views.truncate(2);
+        }
+        views
+    }
+
+    fn cube_trace(&mut self, what: &'static str, done: bool) {
+        if let Some(s) = &self.session {
+            trace(&mut self.cube_view.traced, s.opened, what, done);
+        }
+    }
+
     /// Each frame: the window at full resolution taken further while the tab is shown (cube_detail.rs); once it
     /// is closed (the panel closed, another tab, another data), the tab's targets, bricks and textures released.
     pub(crate) fn pump_cube(&mut self, ctx: &egui::Context) {
         let shown = self.analysis.show && self.session.is_some() && self.shown_analysis_tab() == TAB;
         if shown {
+            self.cube_trace("tab shown", true);
+            let read = self.session.as_ref().is_some_and(|s| s.s.overview.complete());
+            self.cube_trace("dates read", read);
+            let up = self.session.as_ref().is_some_and(|s| s.uploaded.iter().all(|&u| u));
+            self.cube_trace("dates on the GPU", up);
+            let counted = self.session.as_ref().is_some_and(|s| s.stats.is_some());
+            self.cube_trace("statistics", counted);
+            let views = self.cube_views();
+            let guess = views[0];
+            // (the first picture's pipeline while the dates are read, the other views' once it is there)
+            let next = match &self.cube_view.renderer {
+                Some(r) if self.cube_view.settled && !self.cube_export.running(export::Of::Cube) => {
+                    views.into_iter().find(|&v| !r.has(v))
+                }
+                _ => self.cube_view.front.is_none().then_some(guess),
+            };
+            self.cube_prepare(ctx, next);
+            self.cube_trace("pipelines", self.cube_view.renderer.as_ref().is_some_and(|r| r.has(guess)));
+            self.cube_trace("first picture", self.cube_view.front.is_some());
+            self.cube_trace("settled", self.cube_settled());
             self.cube_full_pump(ctx);
             return;
         }
         self.cube_full_rest();
+        // a series read: what the cube's first picture needs, so that the tab opens with it
+        if self.session.as_ref().is_some_and(|s| s.stats.is_some()) && self.analysis_tab_unavailable(TAB).is_none() {
+            let first = self.cube_views()[0];
+            self.cube_prepare(ctx, Some(first));
+        }
         if self.cube_view.front.is_none() && self.cube_view.job.is_none() {
             return;
         }
@@ -765,6 +876,7 @@ impl State {
         self.cube_view.job = None;
         self.cube_view.refine = None;
         self.cube_view.settled = false;
+        self.cube_view.traced.clear();
         if let Some(r) = &mut self.cube_view.renderer {
             r.drop_bricks();
             r.drop_means();
@@ -1430,6 +1542,10 @@ impl State {
                 view.own_window = true;
                 ui.ctx().request_repaint();
             }
+            let ready = scene.is_some_and(|s| s.ready && s.complete);
+            if self.cube_export.button(ui, export::Of::Cube, ready) {
+                ui.ctx().request_repaint();
+            }
             let bands = scene.is_some_and(|s| s.info.stack);
             ui.weak("(?)").on_hover_text(if bands {
                 "Left drag: turn. Middle drag or Shift + drag: move. Wheel: zoom at the pointer.\n\
@@ -1466,19 +1582,7 @@ impl State {
         // (with a range a date there is no one scale of the colours)
         let one_scale = scene.show == Show::Values && scene.own.is_none();
         let scale = one_scale && (scene.classes.is_none() || dated) && scene.ready;
-        let label = {
-            let info = scene.info.clone();
-            let of = scene.of;
-            move |v: f64| match of {
-                _ if dated => {
-                    let nearest = info.layers.iter().min_by(|a, b| (a.time - v).abs().total_cmp(&(b.time - v).abs()));
-                    nearest.map_or_else(String::new, |l| l.label.clone())
-                }
-                Quantity::Value => range_label(Mode::Value, v as f32, &info),
-                _ => format!("{}{}", signed(v), unit(&info)),
-            }
-        };
-        let [lo, hi] = if dated { scene.first_ends } else { scene.range.map(f64::from) };
+        let ([lo, hi], label) = scale_of(scene);
         let scale_w =
             if scale { colour_scale_width(ui, &label(hi), &label(lo)) + ui.spacing().item_spacing.x } else { 0.0 };
         let avail = ui.available_size();
@@ -1621,8 +1725,9 @@ impl State {
         ];
         let image = pixels.map(|v| v as f32);
         let k = vec2(image[0] / rect.width().max(1.0), image[1] / rect.height().max(1.0));
-        self.cube_prepare(ui.ctx());
-        if self.cube_view.renderer.is_none() {
+        self.cube_prepare(ui.ctx(), Some(scene.variant()));
+        let ready = self.cube_view.renderer.as_ref().is_some_and(|r| r.has(scene.variant()));
+        if self.cube_view.front.is_none() && !ready {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -1681,10 +1786,15 @@ impl State {
             }
             h.finish()
         };
-        self.cube_collect();
-        self.cube_submit(ui.ctx(), scene, projection, key, moving);
+        if !self.cube_export.running(export::Of::Cube) {
+            self.cube_collect();
+            self.cube_submit(ui.ctx(), scene, projection, key, moving);
+        }
         let view = &mut self.cube_view;
         view.settled = view.job.is_none() && view.front.is_some_and(|f| f.full && f.key == key);
+        let full = view.settled && scene.complete && self.session.as_ref().is_some_and(|s| s.stats.is_some());
+        self.cube_trace("picture in full", full);
+        let view = &mut self.cube_view;
 
         let Some(front) = view.front else { return };
         let Some(&texture) = self.map_textures.get(&front.slot) else { return };
@@ -1702,8 +1812,8 @@ impl State {
             return;
         }
         let mark = self.date_mark(&painter, scene, &projection, rect);
-        draw_marks(&painter, scene, &projection, show, &at, mark.as_ref().map(Mark::label));
-        draw_caption(&painter, scene, rect, &at);
+        draw_marks(&painter, scene, &projection, show, &at, mark.as_ref().map(Mark::label), &Ink::SCREEN);
+        draw_caption(&painter, scene, rect, &at, &Ink::SCREEN);
         curtain::draw_line(&painter, scene, &at);
         place::draw_pins(&painter, &self.cube_pin_marks(scene, &projection, rect));
         self.cube_menu(&resp, scene, &projection, rect, k);
@@ -1759,14 +1869,35 @@ impl State {
         Some(if scene.wall.is_some() { mark.quiet() } else { mark })
     }
 
-    /// The pipelines, made in a thread of their own: compiling them takes most of a second on some backends.
-    fn cube_prepare(&mut self, ctx: &egui::Context) {
+    /// The pipelines, made in threads of their own, one at a time: compiling one takes most of a second with
+    /// Direct3D 12's compiler. `wanted`: the view's, if it is not there yet.
+    fn cube_prepare(&mut self, ctx: &egui::Context, wanted: Option<Variant>) {
         let view = &mut self.cube_view;
         if let Some(r) = view.renderer_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             view.renderer = Some(r);
             view.renderer_rx = None;
         }
-        if view.renderer.is_some() || view.renderer_rx.is_some() {
+        if let (Some(r), Some((v, pipeline))) =
+            (&mut view.renderer, view.compiling.as_ref().and_then(|rx| rx.try_recv().ok()))
+        {
+            r.add(v, pipeline);
+            view.compiling = None;
+        }
+        if let Some(r) = &view.renderer {
+            let Some(v) = wanted.filter(|&v| view.compiling.is_none() && !r.has(v)) else { return };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (compiler, ctx, viewport) = (r.compiler(), ctx.clone(), ctx.viewport_id());
+            janus_gdal::thread::Builder::new()
+                .name("cube pipeline".into())
+                .spawn(move || {
+                    let _ = tx.send((v, compiler.compile(v)));
+                    ctx.request_repaint_of(viewport);
+                })
+                .expect("thread");
+            view.compiling = Some(rx);
+            return;
+        }
+        if view.renderer_rx.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1840,31 +1971,7 @@ impl State {
             renderer.drop_bricks();
             view.bricks_stats = stats;
         }
-        // the picture in full, as it stays
-        let still = Picture {
-            projection,
-            slots: &scene.slots,
-            show,
-            of: scene.of,
-            refs: &scene.refs,
-            pair: scene.pair,
-            range: scene.range,
-            cmap: scene.first_cmap.unwrap_or(scene.cmap),
-            classes: scene.classes.as_ref(),
-            rgb: scene.rgb,
-            bg: theme::map_background(),
-            cut: scene.cut,
-            crop: Some(scene.place.crop),
-            filter: scene.filter,
-            dim: scene.dim,
-            wall: scene.wall.as_deref(),
-            floor: scene.floor,
-            first: scene.first.as_ref().map(|f| &f.times),
-            ranges: scene.ranges(),
-            span: scene.span,
-            rays: 2,
-            bricks: true,
-        };
+        let still = still_picture(scene, projection, theme::map_background());
         if scene.complete && !renderer.means_ready(cube, &still) {
             let (start, voxels) = (Started::new(gpu), view.means_quality.slab_voxels());
             let voxels = renderer.make_means(gpu, cube, &scene.slots, &scene.refs, voxels);
@@ -1876,6 +1983,9 @@ impl State {
         }
         let wanted = scene.complete && stats.is_some();
         let ready = wanted && renderer.bricks_ready(gpu, cube, &still);
+        if let Some(s) = &self.session {
+            trace(&mut view.traced, s.opened, "bricks", ready);
+        }
         let gaps = show == Show::Gaps;
         let whole = f64::from(pixels[0]) * f64::from(pixels[1]);
         // (dimmed, the walk is the plain one)
@@ -1884,8 +1994,13 @@ impl State {
             Some(_) => cube_quality::CURTAIN,
             None => cube_quality::view(gaps, filtered, bricks),
         };
+        // (the view's pipeline still being compiled: its bricks meanwhile, the picture before it left as it is)
+        let compiled = renderer.has(scene.variant());
+        if !compiled && (ready || !wanted) {
+            return;
+        }
         let last = view.quality.predict(kind(wanted), whole * 4.0);
-        let preview = !shown && (moving || last.is_none_or(|ms| ms > BUDGET_MS));
+        let preview = compiled && !shown && (moving || last.is_none_or(|ms| ms > BUDGET_MS));
         let kind = kind(ready);
         if preview {
             // (drawn over whatever a still picture had done there)
@@ -2696,7 +2811,7 @@ fn box_corner(b: &Crop, c: usize) -> [f32; 3] {
 /// What an anomaly's or a change's numbers are, at the top left of the block's room (the date's grip moves along the
 /// right). In a small room it is said on more lines or in fewer words, and where nothing stays off the block, not at
 /// all: the choice beside the block says it too.
-fn draw_caption(painter: &egui::Painter, scene: &Scene, rect: Rect, at: &dyn Fn([f32; 3]) -> Pos2) {
+fn draw_caption(painter: &egui::Painter, scene: &Scene, rect: Rect, at: &dyn Fn([f32; 3]) -> Pos2, ink: &Ink) {
     let info = &scene.info;
     let name = if info.multidim {
         Some(&info.md_variable)
@@ -2739,8 +2854,8 @@ fn draw_caption(painter: &egui::Painter, scene: &Scene, rect: Rect, at: &dyn Fn(
     let ways = [(long.as_str(), 0.6), (long.as_str(), 0.4), (short.as_str(), 0.6), (short.as_str(), 0.3)];
     let Some((words, share)) = ways.into_iter().find(|&way| clear(way)) else { return };
     let width = rect.width() * share;
-    painter.galley(corner + vec2(1.0, 1.0), text(words, Color32::from_black_alpha(220), width), Color32::BLACK);
-    painter.galley(corner, text(words, Color32::from_gray(235), width), Color32::WHITE);
+    painter.galley(corner + vec2(1.0, 1.0), text(words, ink.shade(220), width), ink.shadow);
+    painter.galley(corner, text(words, ink.text, width), ink.text);
 }
 
 /// The edges of the block (those behind only in Gaps, faint), those of the whole box where it is cropped in its
@@ -2752,6 +2867,7 @@ fn draw_marks(
     show: Show,
     at: &dyn Fn([f32; 3]) -> Pos2,
     taken: Option<Rect>,
+    ink: &Ink,
 ) {
     let shown = scene.place.crop;
     let (lo, hi) = (shown.lo.map(|v| v as usize), shown.hi.map(|v| v as usize));
@@ -2760,40 +2876,40 @@ fn draw_marks(
     let (_, _, forward) = projection.camera.basis();
     let front: [bool; 6] = NORMALS.map(|m| m[0] * forward[0] + m[1] * forward[1] + m[2] * forward[2] < -1e-4);
     let line = |a: Pos2, b: Pos2, width: f32, color: Color32| {
-        painter.line_segment([a, b], Stroke::new(width + 1.5, Color32::from_black_alpha(color.a() / 2)));
+        painter.line_segment([a, b], Stroke::new(width + 1.5, ink.shade(color.a() / 2)));
         painter.line_segment([a, b], Stroke::new(width, color));
     };
     let whole = Crop::whole(scene.voxels);
     if shown != whole && scene.place.frame.is_none() {
         for (a, b, _) in EDGES {
-            line(at(box_corner(&whole, a)), at(box_corner(&whole, b)), 0.5, LINE.gamma_multiply(0.3));
+            line(at(box_corner(&whole, a)), at(box_corner(&whole, b)), 0.5, ink.line.gamma_multiply(0.3));
         }
     }
     // a curtain stands in an empty box: its 12 edges, thin
     if scene.wall.is_some() {
         for (a, b, _) in EDGES {
-            line(at(corner(a)), at(corner(b)), 0.7, LINE.gamma_multiply(0.5));
+            line(at(corner(a)), at(corner(b)), 0.7, ink.line.gamma_multiply(0.5));
         }
     }
     for (a, b, faces) in EDGES.into_iter().filter(|_| scene.wall.is_none()) {
         let seen = faces.iter().any(|&f| front[f]);
         if seen {
-            line(at(corner(a)), at(corner(b)), 1.0, LINE.gamma_multiply(0.7));
+            line(at(corner(a)), at(corner(b)), 1.0, ink.line.gamma_multiply(0.7));
         } else if show == Show::Gaps {
-            line(at(corner(a)), at(corner(b)), 1.0, LINE.gamma_multiply(0.25));
+            line(at(corner(a)), at(corner(b)), 1.0, ink.line.gamma_multiply(0.25));
         } else if let Some(cut) = scene.cut.map(|_| scene.top()).filter(|_| a & 4 == 4 || b & 4 == 4) {
             // the whole box stays outlined above the cut
             let mut from = corner(a);
             if a & 4 == 0 {
                 from[2] = cut as f32;
             }
-            line(at(from), at(corner(b)), 1.0, LINE.gamma_multiply(0.35));
+            line(at(from), at(corner(b)), 1.0, ink.line.gamma_multiply(0.35));
         }
     }
     let font = body_font(painter);
     let text = |p: Pos2, anchor: Align2, s: &str| {
-        painter.text(p + vec2(1.0, 1.0), anchor, s, font.clone(), Color32::from_black_alpha(220));
-        painter.text(p, anchor, s, font.clone(), Color32::from_gray(235));
+        painter.text(p + vec2(1.0, 1.0), anchor, s, font.clone(), ink.shade(220));
+        painter.text(p, anchor, s, font.clone(), ink.text);
     };
     // the leftmost of the 4 vertical edges stands at the silhouette; of two in line, the nearer
     let depth = |c: usize| {
@@ -2817,7 +2933,7 @@ fn draw_marks(
         let least = f64::from((row + 2.0) / length) * slots as f64;
         for (z, label) in ticks(&scene.info, &scene.axis[lo[2]..hi[2]], least, scene.plates) {
             let p = along(z);
-            line(p, p - vec2(6.0, 0.0), 1.0, LINE);
+            line(p, p - vec2(6.0, 0.0), 1.0, ink.line);
             // (over its tick rather than cut where the room ends)
             let width = painter.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size().x;
             let end = (p.x - 9.0).max(painter.clip_rect().min.x + width + 1.0);
@@ -2865,10 +2981,10 @@ fn draw_marks(
         if d.length() >= 8.0 {
             let u = d.normalized();
             let side = vec2(-u.y, u.x);
-            line(a, b, 1.5, LINE);
+            line(a, b, 1.5, ink.line);
             painter.add(Shape::convex_polygon(
                 vec![b + u * 3.0, b - u * 5.0 + side * 4.0, b - u * 5.0 - side * 4.0],
-                LINE,
+                ink.line,
                 Stroke::NONE,
             ));
             text(b + u * 11.0, Align2::CENTER_CENTER, "N");

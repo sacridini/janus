@@ -1502,3 +1502,22 @@ fn a_range_a_date_is_the_same_on_both() {
     }
     assert!(drawn > 150, "{drawn}");
 }
+
+/// How long the pipelines take to compile, each variant alone: run by hand (--ignored --nocapture).
+#[test]
+#[ignore = "a measure"]
+fn the_time_to_compile() {
+    use janus_gpu::cube3d::{Renderer, Variant};
+    let Some((_guard, device, _queue, backend)) = device() else { return };
+    let start = std::time::Instant::now();
+    let renderer = Renderer::for_device(&device);
+    println!("{backend:?}: the bricks and the means {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
+    let start = std::time::Instant::now();
+    let _ = janus_gpu::terrain::Renderer::for_device(&device);
+    println!("{:6.0} ms  Terrain's", start.elapsed().as_secs_f64() * 1000.0);
+    for v in [Variant::views(false, false), Variant::views(true, false), Variant::views(false, true)].concat() {
+        let start = std::time::Instant::now();
+        let _ = renderer.compiler().compile(v);
+        println!("{:6.0} ms  {v:?}", start.elapsed().as_secs_f64() * 1000.0);
+    }
+}

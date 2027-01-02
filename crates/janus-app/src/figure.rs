@@ -457,6 +457,49 @@ pub fn render_as_shown(
     }
 }
 
+/// Overlays drawn one after another over pictures of `pixels`: as on screen (the interface's fonts and style) in a
+/// context kept between them, at the pixels per point asked for.
+pub struct Overlay {
+    ctx: Context,
+    textures: Textures,
+    size: Vec2,
+    ppp: f32,
+    pixels: [usize; 2],
+}
+
+impl Overlay {
+    pub fn new(main: &Context, size: Vec2, ppp: f32, pixels: [usize; 2]) -> Overlay {
+        let ctx = Context::default();
+        ctx.set_fonts(crate::theme::current_fonts());
+        let theme = main.theme();
+        ctx.set_theme(theme);
+        ctx.set_style_of(theme, main.global_style());
+        ctx.style_mut_of(theme, |s| s.animation_time = 0.0);
+        Overlay { ctx, textures: Textures::default(), size, ppp, pixels }
+    }
+
+    /// What `draw` paints, as RGBA premultiplied over nothing.
+    pub fn draw(&mut self, draw: &mut dyn FnMut(&mut Ui)) -> Vec<u8> {
+        let _active = ActiveGuard::enter(Mode::AsShown);
+        let size = self.size;
+        let (shapes, deltas, _) = run_passes(&self.ctx, size, self.ppp, false, &|_| {}, &mut |ui| {
+            let r = Rect::from_min_size(Pos2::ZERO, size);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| draw(ui));
+        });
+        for (id, d) in &deltas {
+            self.textures.apply(*id, d);
+        }
+        let [w, h] = self.pixels;
+        let mut r = Raster::new(w, h, [0; 4]);
+        for p in &self.ctx.tessellate(shapes, self.ppp) {
+            if let Primitive::Mesh(m) = &p.primitive {
+                r.mesh(m, Pos2::ZERO, self.ppp, p.clip_rect, &self.textures);
+            }
+        }
+        r.px
+    }
+}
+
 impl Rendered {
     /// The figure's size in pixels.
     pub fn pixels(&self) -> [usize; 2] {
