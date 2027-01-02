@@ -469,6 +469,84 @@ impl Overview {
         ov
     }
 
+    /// A window (x, y, w, h) of the source held in memory as an overview of `bw` x `bh` pixels, its dates put one by
+    /// one (put_layer) or read block by block (read_blocks): no cache file, no pool of its own.
+    pub fn window(
+        info: Arc<CubeInfo>,
+        (_, _, w, _): (usize, usize, usize, usize),
+        (bw, bh): (usize, usize),
+    ) -> Arc<Self> {
+        let t = info.t();
+        Arc::new(Overview {
+            factor: w as f64 / bw.max(1) as f64,
+            average: None,
+            info,
+            w: bw,
+            h: bh,
+            t,
+            layers: (0..t).map(|_| OnceLock::new()).collect(),
+            claimed: Mutex::new(vec![true; t]),
+            focus: AtomicUsize::new(0),
+            abandoned: AtomicBool::new(false),
+            ready: Mutex::new(Vec::new()),
+            done: AtomicUsize::new(0),
+            failed: AtomicUsize::new(0),
+            from_cache: AtomicBool::new(false),
+            cached_layers: AtomicUsize::new(0),
+            cache_path: PathBuf::new(),
+            cache_error: Mutex::new(String::new()),
+            cache: Mutex::new(None),
+            full_res: None,
+            started: Instant::now(),
+            build_seconds: Mutex::new(None),
+            on_ready: Box::new(|| {}),
+            first: OnceLock::new(),
+            blocks: OnceLock::new(),
+        })
+    }
+
+    /// Date `t` of a window (`window`), read elsewhere; None: it could not be read.
+    pub fn put_layer(&self, t: usize, values: Option<Vec<f32>>) {
+        match values {
+            Some(v) => {
+                debug_assert_eq!(v.len(), self.w * self.h);
+                let _ = self.layers[t].set(v.into_boxed_slice());
+            }
+            None => {
+                self.failed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.mark_done(t);
+    }
+
+    /// Every date of a window read block by block in `pool` (a pixel-interleaved file: each block decompressed
+    /// once, as the build of the overview does). `rect` is the window given to `window`; abandon() stops it.
+    pub fn read_blocks(
+        self: &Arc<Self>,
+        rect: (usize, usize, usize, usize),
+        block: (usize, usize),
+        block_bytes: u64,
+        pool: &JobPool,
+        priority: i32,
+    ) {
+        let n = self.w * self.h;
+        let sampling = BlockSampling::new(&self.info, rect, (self.w, self.h), block);
+        let dates: Vec<usize> = (0..self.t).collect();
+        let workers = readers_for(block_bytes, pool.threads()).min(sampling.windows.len());
+        let _ = self.blocks.set(BlockPass {
+            bufs: dates.iter().map(|_| Mutex::new(vec![f32::NAN; n])).collect(),
+            dates,
+            left: AtomicUsize::new(sampling.windows.len()),
+            sampling,
+            next: AtomicUsize::new(0),
+            failed: AtomicBool::new(false),
+        });
+        for _ in 0..workers {
+            let o = self.clone();
+            pool.submit(priority, move || o.help_blocks());
+        }
+    }
+
     /// Reads rows of the first date while some are left; whoever reads the last ones makes it ready.
     fn help_first(&self) {
         let Some(f) = self.first.get() else { return };
@@ -713,7 +791,10 @@ impl Overview {
 
 impl Drop for Overview {
     fn drop(&mut self) {
-        disk::release(&self.cache_path);
+        // (a window has no cache file)
+        if !self.cache_path.as_os_str().is_empty() {
+            disk::release(&self.cache_path);
+        }
     }
 }
 

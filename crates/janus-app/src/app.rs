@@ -563,6 +563,8 @@ pub struct State {
     pub(crate) measure_vectors: crate::measure_vectors::MeasureVectors,
     /// the Analysis panel's state
     pub analysis: crate::analysis::AnalysisUi,
+    /// the 3D cube's part of the image read at full resolution (cube_detail.rs)
+    pub cube_full: crate::cube_view::Full,
     /// Analysis > Cube (cube_view.rs)
     pub cube_view: crate::cube_view::CubeView,
     /// the series and dates read the similarity's scale was taken from
@@ -1024,6 +1026,7 @@ impl JanusApp {
                 measure_vectors: Default::default(),
                 // on from the start, a tab next to the time series
                 analysis: crate::analysis::AnalysisUi::shown(),
+                cube_full: Default::default(),
                 cube_view: Default::default(),
                 sim_scale_for: None,
                 bands: Default::default(),
@@ -3152,7 +3155,7 @@ impl eframe::App for JanusApp {
         s.pump_zeit(&ctx);
         s.pump_inbox(&ctx);
         s.pump_transect(&ctx);
-        s.pump_cube();
+        s.pump_cube(&ctx);
         s.pump_vectors(&ctx);
         s.pump_canvas(&ctx);
         s.pump_vector_gpu(&ctx);

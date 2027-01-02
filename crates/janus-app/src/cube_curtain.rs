@@ -8,6 +8,7 @@ use janus_cube::CubeInfo;
 use janus_gpu::cube3d::MAX_WALL;
 
 use super::Scene;
+use super::place::Grid;
 use crate::app::State;
 use crate::map::body_font;
 use crate::transect::{LINE, Transect, clip_segment};
@@ -25,13 +26,12 @@ impl Default for Curtain {
     }
 }
 
-/// The transect of the image `info`, its vertices in voxels of `voxels` and few enough to be drawn; None without one.
-pub fn line(transect: &Transect, info: &CubeInfo, voxels: [u32; 3]) -> Option<Vec<[f32; 2]>> {
+/// The transect of the image `info`, its vertices in the voxels of `grid` and few enough to be drawn; None without one.
+pub fn line(transect: &Transect, info: &CubeInfo, grid: Grid) -> Option<Vec<[f32; 2]>> {
     if !transect.on || transect.cube != info.id || transect.pts.len() < 2 {
         return None;
     }
-    let k = [f64::from(voxels[0]) / info.width.max(1) as f64, f64::from(voxels[1]) / info.height.max(1) as f64];
-    let points: Vec<[f32; 2]> = transect.pts.iter().map(|p| [(p[0] * k[0]) as f32, (p[1] * k[1]) as f32]).collect();
+    let points: Vec<[f32; 2]> = transect.pts.iter().map(|p| grid.point(*p)).collect();
     Some(simplified(points, MAX_WALL))
 }
 
@@ -99,8 +99,11 @@ pub(super) fn draw_line(painter: &egui::Painter, scene: &Scene, at: &dyn Fn([f32
         let p = at([p[0], p[1], lo[2]]);
         painter.circle_filled(p, 3.5, LINE);
         painter.circle_stroke(p, 3.5, Stroke::new(1.0, Color32::from_black_alpha(220)));
-        painter.text(p + vec2(0.0, 6.0), Align2::CENTER_TOP, name, font.clone(), Color32::from_black_alpha(220));
-        painter.text(p + vec2(-1.0, 5.0), Align2::CENTER_TOP, name, font.clone(), LINE);
+        // (under the point, or over it where the room ends)
+        let below = p.y + 6.0 + 1.3 * font.size <= painter.clip_rect().bottom();
+        let (align, by) = if below { (Align2::CENTER_TOP, 6.0) } else { (Align2::CENTER_BOTTOM, -5.0) };
+        painter.text(p + vec2(0.0, by), align, name, font.clone(), Color32::from_black_alpha(220));
+        painter.text(p + vec2(-1.0, by - 1.0), align, name, font.clone(), LINE);
     }
 }
 
@@ -115,7 +118,7 @@ impl State {
 
     /// The curtain's button, among what is shown.
     pub(super) fn cube_curtain_controls(&mut self, ui: &mut Ui, info: Option<&CubeInfo>) {
-        let has = info.is_some_and(|i| line(&self.transect, i, [1; 3]).is_some());
+        let has = info.is_some_and(|i| line(&self.transect, i, Grid::whole(i.width, i.height, [1; 2])).is_some());
         let curtain = &mut self.cube_view.curtain;
         let mut on = curtain.on && has;
         let button = ui

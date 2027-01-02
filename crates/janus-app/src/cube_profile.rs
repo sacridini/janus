@@ -159,6 +159,8 @@ fn scale(rows: &[Row], differences: bool) -> [f64; 2] {
 /// What the chart is drawn from, now.
 pub struct Input<'a> {
     pub info: &'a CubeInfo,
+    /// which of the data the overview is (cube_detail.rs)
+    pub source: u64,
     pub overview: &'a Arc<Overview>,
     /// every date is read: nothing is taken before
     pub complete: bool,
@@ -212,7 +214,8 @@ impl Profile {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (input.info.id, input.overview.layers_done(), input.slots, input.refs, input.of, input.area).hash(&mut h);
+            (input.info.id, input.source, input.overview.layers_done(), input.slots, input.refs, input.of, input.area)
+                .hash(&mut h);
             h.finish()
         };
         // (one at a time: the latest asked for is taken when the one under way has answered)

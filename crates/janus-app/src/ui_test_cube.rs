@@ -8,6 +8,9 @@
 //! the east and the bottom faces dragged by their handles (the camera still), "To ROI", "Whole", "From ROI", a pin
 //! from a voxel's menu, "Whole" again. Then the curtain: a transect made, "Curtain" clicked, a click on the floor
 //! (the date kept) and one on the wall (its voxel's date), "Curtain" off.
+//! Last, "Full resolution" on B opened with an overview at 1:2: turned on over a crop, a voxel's value is the
+//! file's; turned off the crop is as it was; the tab closed and opened again; a season; "From ROI" and "Whole"
+//! leave it; the crop changed and the series opened again while it is read; another series.
 //! 449 puts things back, and the test ends (299).
 
 use std::sync::Mutex;
@@ -15,7 +18,7 @@ use std::time::Instant;
 
 use egui::{Event, PointerButton, Pos2, pos2, vec2};
 use janus_gpu::Mode;
-use janus_gpu::cube3d::{Camera, Quantity};
+use janus_gpu::cube3d::{Camera, Crop, Quantity};
 
 use super::UiTest;
 use crate::app::State;
@@ -25,6 +28,14 @@ use crate::cube_quantity::View;
 fn along(r: egui::Rect, f: f32) -> Pos2 {
     pos2(r.left() + f * r.width(), r.center().y)
 }
+
+/// --budget as it was before the reduced overview of the last part.
+static BUDGET: Mutex<Option<i64>> = Mutex::new(None);
+/// An overview of B at 1:2 (150 x 100, 16 dates).
+const HALF: i64 = 150 * 100 * 4 * (16 + 8);
+/// The crop the last part reads at full resolution (overview voxels) and its pixels (x, y, w, h).
+const CROP: Crop = Crop { lo: [20, 10, 0], hi: [80, 50, 16] };
+const WINDOW: (usize, usize, usize, usize) = (40, 20, 120, 80);
 
 /// The crop's columns and rows, the image's pixels of them.
 static ROI: Mutex<[usize; 4]> = Mutex::new([0; 4]);
@@ -573,16 +584,177 @@ impl State {
                         go(click(self.cube_view.curtain.seen.center()), self);
                         *at = (78, 6, 0, [point.x, point.y]);
                     }
-                    _ => {
+                    78 => {
                         if self.cube_view.curtain.on || self.cube_test_walled(ctx) != Some(false) {
                             return fail("\"Curtain\" clicked again: still a curtain");
                         }
                         self.clear_transect();
+                        self.clear_pins();
+                        self.clear_roi();
+                        // full resolution: B again with an overview at 1:2
+                        let mut budget = BUDGET.lock().unwrap();
+                        *budget = self.opts.budget_bytes;
+                        self.opts.budget_bytes = Some(HALF);
+                        drop(budget);
+                        self.open_inputs(vec![input(0)?], false, ctx);
+                        *at = (80, 8, 0, [0.0; 2]);
+                    }
+                    80 => {
+                        self.opts.budget_bytes = *BUDGET.lock().unwrap();
+                        let Some((_, whole)) = self.cube_test_crop(ctx) else { return fail("no block") };
+                        if whole.hi[..2] != [150, 100] {
+                            return fail(&format!("the reduced overview: {:?}", whole.hi));
+                        }
+                        self.cube_view.camera = Camera::isometric();
+                        self.cube_view.place.crop = Some(CROP);
+                        *at = (81, 8, 0, [0.0; 2]);
+                    }
+                    // the button turns it on (81, and again in 85)
+                    81 | 85 => {
+                        if self.cube_test_window().is_some() {
+                            return fail("full resolution without being asked for");
+                        }
+                        go(click(self.cube_full.seen.center()), self);
+                        *at = (step + 1, 8, 0, [0.0; 2]);
+                    }
+                    82 => {
+                        let (Some(window), Some((crop, whole))) = (self.cube_test_window(), self.cube_test_crop(ctx))
+                        else {
+                            return fail(&format!("\"Full resolution\" at {:?}: no window", self.cube_full.seen));
+                        };
+                        if window != WINDOW || crop != whole || whole.hi != [120, 80, 16] {
+                            return fail(&format!("full resolution: {window:?}, {crop:?} of {whole:?}"));
+                        }
+                        // a voxel of the block: the value of the file at its pixel
+                        let p = self.cube_test_top(ctx)?;
+                        let Some(([col, row, date], value, lines)) = self.cube_test_voxel(ctx, p) else {
+                            return fail("no voxel on the top face");
+                        };
+                        let info = self.session.as_ref()?.info.clone();
+                        let file = janus_cube::CubeReader::new(info).read_pixel(date, col, row)?;
+                        let (x, y, w, h) = WINDOW;
+                        if value != file || !(x..x + w).contains(&col) || !(y..y + h).contains(&row) {
+                            return fail(&format!("full resolution at {col}, {row}, {date}: {value}, file {file}"));
+                        }
+                        if lines[0] != format!("col {col}  row {row}") {
+                            return fail(&format!("the tooltip at full resolution: {lines:?}"));
+                        }
+                        println!("    full resolution, {w} x {h}: col {col} row {row} is {value}, as in the file");
+                        // the tab closed and opened again: made again from memory
+                        self.analysis.show = false;
+                        *at = (83, 8, 0, [0.0; 2]);
+                    }
+                    83 => {
+                        (self.analysis.show, self.analysis.focus) = (true, true);
+                        *at = (84, 8, 0, [0.0; 2]);
+                    }
+                    84 => {
+                        if self.cube_test_window() != Some(WINDOW) {
+                            return fail("the tab closed and opened again: no window");
+                        }
+                        go(click(self.cube_full.seen.center()), self);
+                        *at = (180, 8, 0, [0.0; 2]);
+                    }
+                    180 => {
+                        let (crop, whole) = self.cube_test_crop(ctx)?;
+                        if self.cube_test_window().is_some() || whole.hi[..2] != [150, 100] || crop != CROP {
+                            return fail(&format!("full resolution off: {crop:?} of {whole:?}"));
+                        }
+                        println!("    off: the crop as it was");
+                        *at = (85, 0, 0, [0.0; 2]);
+                    }
+                    86 => {
+                        if self.cube_test_window() != Some(WINDOW) {
+                            return fail("full resolution again: no window");
+                        }
+                        // a season none of the (yearly) dates is in: the window's statistics of none
+                        self.set_test_season(0)?;
+                        *at = (183, 8, self.cube_test_counted()? as usize, [0.0; 2]);
+                    }
+                    183 => {
+                        let n = self.cube_test_counted()? as usize;
+                        if self.cube_test_window() != Some(WINDOW) || n != 0 || expected == 0 {
+                            return fail(&format!("a season at full resolution: {n} dates, {expected} without it"));
+                        }
+                        println!("    a season without dates at full resolution: none counted, {expected} without it");
+                        self.display.season = Default::default();
+                        *at = (184, 8, expected, [0.0; 2]);
+                    }
+                    184 => {
+                        let n = self.cube_test_counted()? as usize;
+                        if n != expected {
+                            return fail(&format!("the season taken off: {n} dates, {expected} before it"));
+                        }
+                        self.set_roi_rect([10, 10, 101, 91]);
+                        *at = (87, 8, 0, [0.0; 2]);
+                    }
+                    87 => {
+                        go(click(self.cube_view.place.seen_from_roi.center()), self);
+                        *at = (181, 8, 0, [0.0; 2]);
+                    }
+                    181 => {
+                        let (crop, whole) = self.cube_test_crop(ctx)?;
+                        if self.cube_test_window().is_some() || (crop.lo, crop.hi) != ([5, 5, 0], [51, 46, 16]) {
+                            return fail(&format!("\"From ROI\" at full resolution: {crop:?} of {whole:?}"));
+                        }
+                        println!("    From ROI leaves it: {crop:?}");
+                        // the crop changed while another is read: the last one's window
+                        if !self.cube_test_read(Crop { lo: [90, 40, 0], hi: [140, 80, 16] }, ctx) {
+                            return fail("full resolution: no read begun");
+                        }
+                        self.cube_view.place.crop = Some(CROP);
+                        *at = (89, 8, 0, [0.0; 2]);
+                    }
+                    89 => {
+                        if self.cube_test_window() != Some(WINDOW) {
+                            return fail(&format!("the crop changed while read: {:?}", self.cube_test_window()));
+                        }
+                        go(click(self.cube_view.place.seen_whole.center()), self);
+                        *at = (182, 8, 0, [0.0; 2]);
+                    }
+                    182 => {
+                        let (crop, whole) = self.cube_test_crop(ctx)?;
+                        if self.cube_test_window().is_some() || crop != whole || whole.hi[..2] != [150, 100] {
+                            return fail(&format!("\"Whole\" at full resolution: {crop:?} of {whole:?}"));
+                        }
+                        println!("    Whole leaves it: the overview again");
+                        // the series opened again while a window of it is read
+                        if !self.cube_test_read(CROP, ctx) {
+                            return fail("full resolution: no read begun");
+                        }
+                        self.opts.budget_bytes = Some(HALF);
+                        self.open_inputs(vec![input(0)?], false, ctx);
+                        *at = (185, 8, 0, [0.0; 2]);
+                    }
+                    185 => {
+                        self.opts.budget_bytes = *BUDGET.lock().unwrap();
+                        if self.cube_test_window().is_some() || self.cube_test_crop(ctx)?.1.hi[..2] != [150, 100] {
+                            return fail("opened again while a window was read: still a window");
+                        }
+                        if !self.cube_test_read(CROP, ctx) {
+                            return fail("full resolution: no read begun");
+                        }
+                        *at = (186, 8, 0, [0.0; 2]);
+                    }
+                    // another series (B with the whole overview) over a window
+                    186 => {
+                        if self.cube_test_window() != Some(WINDOW) {
+                            return fail("full resolution before another series: no window");
+                        }
+                        self.open_inputs(vec![input(0)?], false, ctx);
+                        *at = (187, 8, 0, [0.0; 2]);
+                    }
+                    _ => {
+                        let (_, whole) = self.cube_test_crop(ctx)?;
+                        if self.cube_test_window().is_some() || whole.hi[..2] != [300, 200] {
+                            return fail(&format!("another series over a window: {whole:?}"));
+                        }
+                        println!("    another series, also while a window is read: its own block");
                         drop(at);
                         next(
                             st,
                             "a click, the grip, the filter, the gaps, the wheel, anomalies, changes, the time \
-                             profile, the crop, the ROI both ways, a pin and the curtain",
+                             profile, the crop, the ROI both ways, a pin, the curtain and full resolution",
                         );
                     }
                 }

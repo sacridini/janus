@@ -7,7 +7,7 @@ pub mod tiles;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use janus_cache::blocks::{BlockSampling, readers_for, usable_ram};
@@ -184,6 +184,42 @@ pub struct SeriesResult {
     pub ms: f64,
 }
 
+/// A window of the source at full resolution, every date (the 3D cube's): an Overview in memory of the window,
+/// its dates filled as they are read. Dropping the session cancels it.
+pub struct WindowData {
+    /// source pixels (x, y, w, h)
+    pub rect: (usize, usize, usize, usize),
+    pub overview: Arc<Overview>,
+    cancel: AtomicBool,
+}
+
+impl WindowData {
+    /// The dates read and their number (block by block, the share of the blocks in dates).
+    pub fn progress(&self) -> (usize, usize) {
+        let t = self.overview.t;
+        match self.overview.blocks_progress() {
+            Some((done, n)) => (done * t / n.max(1), t),
+            None => (self.overview.layers_done(), t),
+        }
+    }
+
+    /// Every date read, or failed (Overview::failed).
+    pub fn complete(&self) -> bool {
+        self.overview.complete()
+    }
+
+    /// The time from the request to the last date (ms), once complete.
+    pub fn ms(&self) -> Option<f64> {
+        self.overview.build_seconds().map(|s| s * 1000.0)
+    }
+
+    /// The dates not yet read are left out (a date under way is cut short).
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.overview.abandon();
+    }
+}
+
 /// The pixels an ROI keeps: (x0, y0, w, h) of the rectangle in source pixels and (bw, bh) read give a bw × bh
 /// mask (a polygon's pixel centres inside).
 pub type MaskOf<'a> = &'a dyn Fn(usize, usize, usize, usize, usize, usize) -> Vec<bool>;
@@ -244,6 +280,8 @@ pub struct Session {
     /// a pixel-interleaved file's exact series all read by one reader: the block a series decompressed serves the
     /// next places in it (the cursor moving), not only when the pool gives the read to the same thread
     series_reader: Option<Arc<Mutex<CubeReader>>>,
+    /// the windows being read (start_window), cancelled with the session
+    windows: Mutex<Vec<Weak<WindowData>>>,
 }
 
 impl Session {
@@ -291,6 +329,7 @@ impl Session {
             settings: Mutex::new(s.clone()),
             series: Arc::new(SeriesState::default()),
             series_reader,
+            windows: Mutex::new(Vec::new()),
         }
     }
 
@@ -412,6 +451,50 @@ impl Session {
     /// The series read since the last call.
     pub fn take_series(&self) -> Vec<SeriesResult> {
         std::mem::take(&mut *self.series.results.lock().unwrap())
+    }
+
+    /// Every date of the window (x, y, w, h) of source pixels, one value a pixel (nodata NaN, radar values as they
+    /// are): each from the full-resolution cache, else the file; a pixel-interleaved file block by block. The
+    /// window must be inside the image. The caller holds it back while random reads are deferred.
+    pub fn start_window(&self, rect: (usize, usize, usize, usize)) -> Arc<WindowData> {
+        let (x, y, w, h) = rect;
+        let data = Arc::new(WindowData {
+            rect: (x, y, w, h),
+            overview: Overview::window(self.info.clone(), rect, (w, h)),
+            cancel: AtomicBool::new(false),
+        });
+        let mut windows = self.windows.lock().unwrap();
+        windows.retain(|w| w.strong_count() > 0);
+        windows.push(Arc::downgrade(&data));
+        drop(windows);
+        // a file whose blocks hold every band, not in the full-resolution cache: block by block
+        if !self.full_res.complete()
+            && let Some((block, block_bytes)) = janus_cube::interleaved_blocks(&self.info)
+        {
+            data.overview.read_blocks(rect, block, block_bytes, &self.fg, 5);
+            return data;
+        }
+        for i in 0..self.info.t() {
+            let (data, info, full) = (data.clone(), self.info.clone(), self.full_res.clone());
+            // chronological: the oldest date first
+            self.fg.submit(5 + i as i32, move || {
+                if data.cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mut buf = vec![f32::NAN; w * h];
+                let ok = full.read_window(i, rect, &mut buf, (w, h))
+                    || with_thread_reader(&info, |r| r.read_window_cancelable(i, rect, &mut buf, (w, h), &data.cancel));
+                if !data.cancel.load(Ordering::Relaxed) {
+                    data.overview.put_layer(i, ok.then_some(buf));
+                }
+            });
+        }
+        data
+    }
+
+    /// The memory the overviews of this series may take (bytes; the settings as they are now).
+    pub fn overview_budget_bytes(&self) -> i64 {
+        self.settings.lock().unwrap().overview_budget_bytes
     }
 
     /// The statistics of a rectangle of source pixels date by date, oldest first; `mask_of(bw, bh)` gives the
@@ -713,6 +796,9 @@ impl Drop for Session {
         // the date being built is dropped instead of waited for, even when the overview reads it
         self.full_res.abandon();
         self.overview.abandon();
+        for w in self.windows.lock().unwrap().iter().filter_map(Weak::upgrade) {
+            w.cancel();
+        }
         self.series.latest_hover.store(u64::MAX, Ordering::Release);
     }
 }

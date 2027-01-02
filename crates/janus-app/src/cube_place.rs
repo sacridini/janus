@@ -150,6 +150,11 @@ impl Place {
         self.drag.is_some()
     }
 
+    /// The box put in another data's voxels (the overview's or a window's): what was of the old ones goes.
+    pub fn replaced(&mut self, crop: Option<Crop>) {
+        (self.crop, self.still, self.drag, self.menu) = (crop, None, None, None);
+    }
+
     /// --analysis cube: `crop=X0:X1:Y0:Y1[:T0:T1]`, overview voxels from 1, both ends shown.
     pub fn parse(value: &str) -> Option<Crop> {
         let n: Vec<u32> =
@@ -162,20 +167,69 @@ impl Place {
     }
 }
 
-/// The image's pixels (x0, y0, x1, y1) of the box's columns and rows: those whose voxel is in it (a pixel `x` is in
-/// column `x * columns / width`, as the series of a pixel is read).
-pub fn pixels_of(crop: &Crop, voxels: [u32; 2], image: [usize; 2]) -> [i64; 4] {
-    let at = |v: u32, a: usize| (u64::from(v) * image[a] as u64).div_ceil(u64::from(voxels[a].max(1))) as i64;
-    [at(crop.lo[0], 0), at(crop.lo[1], 1), at(crop.hi[0], 0), at(crop.hi[1], 1)]
+/// Where the block's columns and rows are on the image: the pixels they cover and the voxels across them. Every
+/// conversion between a voxel and a pixel of the image goes through it.
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    /// the image's pixels covered: x, y, columns, rows (the whole image, or the detail's window)
+    pub window: [usize; 4],
+    pub voxels: [u32; 2],
 }
 
-/// The box of the columns and rows that have a pixel of the image's rectangle, all the slots of `crop`.
-pub fn crop_of(pixels: [usize; 4], crop: Crop, voxels: [u32; 2], image: [usize; 2]) -> Crop {
-    let voxel = |p: usize, a: usize| (p as u64 * u64::from(voxels[a]) / image[a].max(1) as u64) as u32;
-    let [x0, y0, x1, y1] = pixels;
-    let lo = [voxel(x0, 0), voxel(y0, 1), crop.lo[2]];
-    let hi = [voxel(x1.max(x0 + 1) - 1, 0) + 1, voxel(y1.max(y0 + 1) - 1, 1) + 1, crop.hi[2]];
-    Crop { lo, hi }
+impl Grid {
+    /// The whole of an image `width` x `height` in `voxels` columns and rows.
+    pub fn whole(width: usize, height: usize, voxels: [u32; 2]) -> Grid {
+        Grid { window: [0, 0, width, height], voxels }
+    }
+
+    /// The pixel in the middle of voxel (x, y).
+    pub fn pixel(&self, x: usize, y: usize) -> (usize, usize) {
+        let at = |v: usize, a: usize| {
+            self.window[a] + ((v as f64 + 0.5) * self.window[a + 2] as f64 / f64::from(self.voxels[a].max(1))) as usize
+        };
+        (at(x, 0), at(y, 1))
+    }
+
+    /// The voxel of pixel (x, y); None outside the window.
+    pub fn voxel(&self, x: usize, y: usize) -> Option<[u32; 2]> {
+        let at = |p: usize, a: usize| {
+            let p = p.checked_sub(self.window[a]).filter(|&p| p < self.window[a + 2])?;
+            Some((p as u64 * u64::from(self.voxels[a]) / self.window[a + 2] as u64) as u32)
+        };
+        Some([at(x, 0)?, at(y, 1)?])
+    }
+
+    /// A point of the image (pixels) in voxels, also outside them.
+    pub fn point(&self, p: [f64; 2]) -> [f32; 2] {
+        std::array::from_fn(|a| {
+            let k = f64::from(self.voxels[a]) / self.window[a + 2].max(1) as f64;
+            ((p[a] - self.window[a] as f64) * k) as f32
+        })
+    }
+
+    /// The image's pixels (x0, y0, x1, y1) of the box's columns and rows: those whose voxel is in it (a pixel `x`
+    /// of the window is in column `x * columns / width`, as the series of a pixel is read).
+    pub fn pixels_of(&self, crop: &Crop) -> [i64; 4] {
+        let at = |v: u32, a: usize| {
+            let within = (u64::from(v) * self.window[a + 2] as u64).div_ceil(u64::from(self.voxels[a].max(1)));
+            (self.window[a] as u64 + within) as i64
+        };
+        [at(crop.lo[0], 0), at(crop.lo[1], 1), at(crop.hi[0], 0), at(crop.hi[1], 1)]
+    }
+
+    /// The box of the columns and rows that have a pixel of the image's rectangle (what is outside the window: its
+    /// nearest), all the slots of `crop`.
+    pub fn crop_of(&self, [x0, y0, x1, y1]: [usize; 4], crop: Crop) -> Crop {
+        let ends = |from: usize, to: usize, a: usize| {
+            let (at, n) = (self.window[a], self.window[a + 2].max(1));
+            let from = from.saturating_sub(at).min(n - 1);
+            let last = to.saturating_sub(at).clamp(from + 1, n) - 1;
+            let voxel = |p: usize| (p as u64 * u64::from(self.voxels[a]) / n as u64) as u32;
+            (voxel(from), voxel(last) + 1)
+        };
+        let ((a, b), (c, d)) = (ends(x0, x1, 0), ends(y0, y1, 1));
+        Crop { lo: [a, c, crop.lo[2]], hi: [b, d, crop.hi[2]] }
+    }
 }
 
 /// The box with the face of `drag` where the pointer at `p` takes it: at least a voxel stays.
@@ -315,7 +369,6 @@ pub fn draw_pins(painter: &egui::Painter, marks: &[PinMark]) {
 /// What a handle's face is and where it is: its column or row (the image's, with the map's coordinate) or its date.
 fn side_text(scene: &Scene, crop: &Crop, h: &Handle) -> String {
     let info = &scene.info;
-    let [w, ht, _] = scene.voxels;
     if h.axis == 2 {
         let end = if h.high { crop.hi[2] - 1 } else { crop.lo[2] } as usize;
         // (the nearest slot with a date: a break of a spectrum has none)
@@ -325,7 +378,7 @@ fn side_text(scene: &Scene, crop: &Crop, h: &Handle) -> String {
         });
         return format!("{}: {what}", if h.high { "Top" } else { "Bottom" });
     }
-    let pixels = pixels_of(crop, [w, ht], [info.width, info.height]);
+    let pixels = scene.grid.pixels_of(crop);
     let edge = pixels[usize::from(h.high) * 2 + h.axis];
     let (name, unit) = match (h.axis, h.high) {
         (0, false) => (if scene.north { "West" } else { "First column" }, "col"),
@@ -345,22 +398,30 @@ impl State {
     /// The crop's controls, among what is shown.
     pub(super) fn cube_place_controls(&mut self, ui: &mut Ui, scene: &Scene) {
         let cropped = scene.place.crop != Crop::whole(scene.voxels);
+        let full = self.cube_full_on();
         let place = &mut self.cube_view.place;
         ui.toggle_value(&mut place.handles, "Crop").on_hover_text(
             "A handle on each face of the block: drag it to leave out columns, rows or dates.\n\
              The crop stays when the handles are hidden. A right click on a voxel crops from it too.",
         );
-        if !place.handles && !cropped {
+        if !place.handles && !cropped && !full {
             return;
         }
-        let whole = ui.add_enabled(cropped, egui::Button::new("Whole")).on_hover_text("The whole block again");
+        // (with a window at full resolution the block is not the whole image even uncropped)
+        let window = scene.source != 0;
+        let whole = ui.add_enabled(cropped || full, egui::Button::new("Whole")).on_hover_text("The whole block again");
         place.seen_whole = whole.rect;
-        if whole.clicked() {
-            place.crop = None;
-        }
+        let whole = whole.clicked();
         ui.add_enabled(cropped, egui::Checkbox::new(&mut place.fill, "Fill")).on_hover_text(
             "The cropped box drawn as a block of its own, filling the room; else in its place in the whole",
         );
+        if full || scene.place.area(scene.voxels).is_some() {
+            self.cube_full_controls(ui, scene.grid.pixels_of(&scene.place.still));
+        }
+        if whole {
+            self.cube_full_off();
+            self.cube_view.place.crop = None;
+        }
 
         let no_ground = self.map_view_mode().then_some("The map is in a vector layer's CRS: it takes no ROI");
         let roi = self.series.roi_rect;
@@ -370,14 +431,18 @@ impl State {
             .on_hover_text("Crop the columns and rows to the ROI's bounding box")
             .on_disabled_hover_text(why.unwrap_or_default());
         self.cube_view.place.seen_from_roi = from.rect;
-        let image = [scene.info.width, scene.info.height];
-        let voxels = [scene.voxels[0], scene.voxels[1]];
         if from.clicked()
             && let Some(r) = roi
         {
-            self.cube_view.place.crop = Some(crop_of(r, scene.place.crop, voxels, image));
+            // (the ROI may pass a window: from the overview)
+            self.cube_full_off();
+            if let Some(s) = &self.session {
+                let voxels = [s.s.overview.w as u32, s.s.overview.h as u32];
+                let grid = Grid::whole(scene.info.width, scene.info.height, voxels);
+                self.cube_view.place.crop = Some(grid.crop_of(r, scene.place.crop));
+            }
         }
-        let ground = scene.place.area(scene.voxels).is_some();
+        let ground = window || scene.place.area(scene.voxels).is_some();
         let why = no_ground.or_else(|| (!ground).then_some("The box takes every column and row of the image"));
         let to = ui
             .add_enabled(why.is_none(), egui::Button::new("To ROI"))
@@ -388,7 +453,7 @@ impl State {
             .on_disabled_hover_text(why.unwrap_or_default());
         self.cube_view.place.seen_to_roi = to.rect;
         if to.clicked() {
-            self.set_roi_rect(pixels_of(&scene.place.crop, voxels, image));
+            self.set_roi_rect(scene.grid.pixels_of(&scene.place.crop));
         }
     }
 
@@ -484,10 +549,7 @@ impl State {
 
     /// The pins' marks on the box as `projection` draws it.
     pub(super) fn cube_pin_marks(&self, scene: &Scene, projection: &Projection, rect: Rect) -> Vec<PinMark> {
-        let [w, h, _] = scene.voxels;
-        let (width, height) = (scene.info.width.max(1), scene.info.height.max(1));
-        let voxel = |p: usize, n: u32, of: usize| (p as u64 * u64::from(n) / of as u64) as u32;
-        let pins = self.series.pins.iter().map(|p| (p.id, [voxel(p.x, w, width), voxel(p.y, h, height)], p.color));
+        let pins = self.series.pins.iter().filter_map(|p| Some((p.id, scene.grid.voxel(p.x, p.y)?, p.color)));
         // with a curtain on the floor, where the image is (no side faces then)
         let walled = scene.wall.is_some();
         let top = if walled { scene.place.crop.lo[2] } else { scene.top() };
@@ -588,14 +650,15 @@ mod tests {
     fn the_roi_of_a_box_and_back() {
         // an overview 3.7 and 2.3 times smaller than the image
         let (image, voxels) = ([1000, 701], [270, 305]);
+        let grid = Grid::whole(image[0], image[1], voxels);
         let whole = Crop::whole([voxels[0], voxels[1], 9]);
-        assert_eq!(pixels_of(&whole, voxels, image), [0, 0, 1000, 701]);
+        assert_eq!(grid.pixels_of(&whole), [0, 0, 1000, 701]);
         for (x, y) in [(0, 0), (1, 7), (133, 150), (268, 303), (269, 304)] {
             for size in [1, 2, 13] {
                 let c = Crop { lo: [x, y, 2], hi: [(x + size).min(voxels[0]), (y + size).min(voxels[1]), 7] };
-                let r = pixels_of(&c, voxels, image).map(|v| v as usize);
+                let r = grid.pixels_of(&c).map(|v| v as usize);
                 assert!(r[0] < r[2] && r[1] < r[3], "{c:?}: {r:?}");
-                assert_eq!(crop_of(r, c, voxels, image), c);
+                assert_eq!(grid.crop_of(r, c), c);
                 // every pixel of the rectangle is in a column of the box, and no other is
                 let column = |p: usize| (p * voxels[0] as usize / image[0]) as u32;
                 assert_eq!((column(r[0]), column(r[2] - 1) + 1), (c.lo[0], c.hi[0]));
@@ -603,8 +666,39 @@ mod tests {
             }
         }
         // a rectangle of one pixel: its voxel; the slots are the box's
-        let c = crop_of([999, 0, 1000, 1], whole, voxels, image);
+        let c = grid.crop_of([999, 0, 1000, 1], whole);
         assert_eq!((c.lo, c.hi), ([269, 0, 0], [270, 1, 9]));
+    }
+
+    #[test]
+    fn a_voxel_and_its_pixel_in_a_window() {
+        // a window of 90 x 60 pixels at full resolution, and half of it, of an image
+        for voxels in [[90, 60], [45, 30], [7, 60]] {
+            let grid = Grid { window: [300, 40, 90, 60], voxels };
+            for x in 0..voxels[0] {
+                let (col, row) = grid.pixel(x as usize, 0);
+                assert_eq!(grid.voxel(col, row), Some([x, 0]), "{voxels:?}");
+                let c = Crop { lo: [x, 0, 0], hi: [x + 1, voxels[1], 1] };
+                let r = grid.pixels_of(&c).map(|v| v as usize);
+                assert_eq!(grid.crop_of(r, c), c, "{voxels:?}");
+            }
+            let whole = Crop::whole([voxels[0], voxels[1], 3]);
+            assert_eq!(grid.pixels_of(&whole), [300, 40, 390, 100]);
+            // the edges: the window's first and last pixels are in it, the next ones are not
+            assert_eq!(grid.voxel(300, 40), Some([0, 0]));
+            assert_eq!(grid.voxel(389, 99), Some([voxels[0] - 1, voxels[1] - 1]));
+            for (x, y) in [(299, 40), (300, 39), (390, 40), (300, 100), (0, 0)] {
+                assert_eq!(grid.voxel(x, y), None, "{x} {y}");
+            }
+            // a rectangle past the window: what of it is inside; one outside it: the nearest voxels
+            assert_eq!(grid.crop_of([0, 0, 5000, 5000], whole), whole);
+            let c = grid.crop_of([0, 500, 10, 600], whole);
+            assert_eq!((c.lo[0], c.hi[0], c.lo[1], c.hi[1]), (0, 1, voxels[1] - 1, voxels[1]));
+        }
+        let grid = Grid { window: [300, 40, 90, 60], voxels: [90, 60] };
+        assert_eq!(grid.pixel(0, 59), (300, 99));
+        assert_eq!(grid.point([390.0, 70.0]), [90.0, 30.0]);
+        assert_eq!(grid.point([0.0, 0.0]), [-300.0, -40.0]);
     }
 
     #[test]
