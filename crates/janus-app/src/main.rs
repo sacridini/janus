@@ -126,6 +126,7 @@ mod split;
 mod stac;
 mod status;
 mod style;
+mod terrain_view;
 mod theme;
 mod title_bar;
 mod topocorr_ui;
@@ -262,7 +263,7 @@ Developer options:
                       amplitude|r2|dropdate|dropmag|rgb|phase (similarity,shape|pin|roi: the curves' shape, against the
                       first pin or the ROI's mean rather than the cursor; phase,even: no brightness by the mean;
                       highlight=LO:HI: those values highlighted, the others dimmed)
-  --analysis seasonal|cycles|atlas|dates|cube|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel
+  --analysis seasonal|cycles|atlas|dates|cube|terrain|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel
                       at that tab
                       (cube:gaps,az=40,el=30: values|gaps|anomaly|change, az=, el=, zoom=, height=,
                       iso|top|south|east, cut, t=N the date from 1, range=LO:HI the values shown,
@@ -272,6 +273,8 @@ Developer options:
                       cube:anomaly,month|mean (from the same time of year or the pixel's mean),
                       cube:change,year|before (since a year or a date before); low|falls, high|rises: the 2 % at that
                       end of an anomaly or a change;
+                      terrain:dem=FILE|glo30|glo90 (the elevation: a file, or the Copernicus DEM downloaded),
+                      az=, el=, zoom=, ex=N (vertical exaggeration, 0 to 50), iso|top|south|east, shading|noshading, window;
                       seasonal,M: its years from month M; cycles,trend: the trend kept; bands,common|zscore; radar,vhvv|rvi;
                       atlas,shapes,groups[=N],density|value|mean|amplitude|trend: the curves' shapes compared,
                       three groups found (or N, 2 to 10), the points' colour;
@@ -682,6 +685,7 @@ fn main() -> eframe::Result<()> {
                     "modes" => Some(11),
                     "radar" => Some(12),
                     "cube" => Some(cube_view::TAB),
+                    "terrain" => Some(terrain_view::TAB),
                     _ => Some(0),
                 };
                 opts.analysis_view = month.trim().to_string();

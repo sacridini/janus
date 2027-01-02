@@ -567,6 +567,8 @@ pub struct State {
     pub cube_full: crate::cube_view::Full,
     /// Analysis > Cube (cube_view.rs)
     pub cube_view: crate::cube_view::CubeView,
+    /// Analysis > Terrain (terrain_view.rs)
+    pub terrain_view: crate::terrain_view::TerrainView,
     /// the series and dates read the similarity's scale was taken from
     pub sim_scale_for: Option<(u64, usize)>,
     /// Analysis > Bands: a multiband series' bands over time
@@ -1028,6 +1030,7 @@ impl JanusApp {
                 analysis: crate::analysis::AnalysisUi::shown(),
                 cube_full: Default::default(),
                 cube_view: Default::default(),
+                terrain_view: Default::default(),
                 sim_scale_for: None,
                 bands: Default::default(),
                 radar_time: Default::default(),
@@ -1877,6 +1880,9 @@ impl State {
                     if view.contains(name) {
                         self.atlas.colouring = k;
                     }
+                }
+                if tab == crate::terrain_view::TAB {
+                    self.terrain_view.apply(&self.opts.analysis_view);
                 }
                 if tab == crate::cube_view::TAB {
                     let (date, range) = self.cube_view.apply(&self.opts.analysis_view);
@@ -2972,6 +2978,7 @@ impl State {
                 ("the radar series", self.radar_time_settled()),
                 ("the atlas", self.atlas_settled()),
                 ("the cube", self.cube_settled()),
+                ("the terrain", self.terrain_settled()),
                 ("--stac", stac_ready),
                 ("--calc-run", calc_ready),
                 ("--window", self.windows_settled()),
@@ -3156,6 +3163,7 @@ impl eframe::App for JanusApp {
         s.pump_inbox(&ctx);
         s.pump_transect(&ctx);
         s.pump_cube(&ctx);
+        s.pump_terrain();
         s.pump_vectors(&ctx);
         s.pump_canvas(&ctx);
         s.pump_vector_gpu(&ctx);
@@ -3429,7 +3437,9 @@ impl eframe::App for JanusApp {
             self.new_view_button(ui);
         });
 
-        if std::mem::take(&mut self.state.cube_view.own_window) {
+        // (both taken)
+        let terrain = std::mem::take(&mut self.state.terrain_view.own_window);
+        if std::mem::take(&mut self.state.cube_view.own_window) || terrain {
             self.detach_tab(Tab::Analysis);
         }
 

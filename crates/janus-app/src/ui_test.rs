@@ -60,6 +60,8 @@ mod roi;
 mod scripts_check;
 #[path = "ui_test_stretch.rs"]
 mod stretch_check;
+#[path = "ui_test_terrain.rs"]
+mod terrain_check;
 #[path = "ui_test_topocorr.rs"]
 mod topocorr_test;
 #[path = "ui_test_tsa.rs"]
@@ -1130,7 +1132,15 @@ impl State {
             430..=433 => return self.test_title_bar(st, t0, ctx),
             434..=439 => return self.test_window_limits(st, t0, ctx),
             440..=446 => return self.test_paste(st, t0, ctx),
-            447..=449 => return self.test_cube(st, &input, t0, ctx),
+            447..=449 => {
+                let r = self.test_cube(st, &input, t0, ctx);
+                // (the cube's end: Analysis > Terrain, 460-465, before 299)
+                if st.stage == 299 {
+                    st.stage = 460;
+                }
+                return r;
+            }
+            460..=465 => return self.test_terrain(st, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),
