@@ -238,7 +238,7 @@ impl State {
                     if !line("Dates").starts_with("48, 2001-01-01 to 2004-12-01")
                         || !line("Valid").starts_with("99.5%")
                         || line("Season").is_empty()
-                        || !line("Trend").contains("100.0% up")
+                        || !line("Trend").contains("100.0% of the pixels up")
                         || line("Suspect dates") != "2003-05-01"
                     {
                         return fail("the lines of the values");
