@@ -3423,6 +3423,8 @@ Um cartão ao lado do cubo: observações válidas por pixel, maior intervalo se
 
 **Fase 71a, Exportar o cubo e o Terreno:** "Export", ao lado de "Own window", grava a vista como está: PNG, ou animação GIF, MP4 e WebM (os dois últimos com ffmpeg) com o bloco girando, com as datas (o corte sobe e, em classes, vê-se a floresta virar pasto ano a ano) ou os dois. Tamanho da tela (1x ou 2x), 1280 x 720, 1920 x 1080 ou 1080 x 1080; fundo escuro ou branco; a escala de cores ou as classes numa coluna ao lado, a data grande e o nome da camada em cima, e o texto cresce com o tamanho da imagem. Os quadros saem do mesmo desenho da GPU da tela, um envio de cada vez. RTX 3060, 120 quadros de 1280 x 720 em GIF: 4,3 s no EVI da França e 2,3 s no uso do solo. O GIF de um bloco ruidoso fica grande (34 MB no EVI). Falta ver o WebM, em vídeo integrado e no Linux.
 
+**O cubo abre em 1,2 s, não em 13 s:** o compilador do Direct3D 12 (FXC) copia cada função em cada chamada, e o shader único, com todas as vistas, levava 12 s a cada início do programa. Agora cada vista tem o seu pipeline (constantes `override` do WGSL), de 0,3 a 1,7 s: o da primeira vista é compilado enquanto as datas são lidas e os outros depois, um de cada vez, em segundo plano. Uma vista nova no shader entra como constante, não como `if` sobre um uniforme. `JANUS_CUBE_TRACE=1` escreve quando cada passo termina; `the_time_to_compile` (janus-gpu, `--ignored`) mede cada pipeline.
+
 **Riscos:** o bloco pode ficar bonito e pouco útil (por isso a parada na 64); vistas demais confundem (cada uma só entra se responder à pergunta nos dados reais); cubo muito filtrado exige mais da GPU; o número de datas segue o limite de camadas da placa.
 
 ### Produto
