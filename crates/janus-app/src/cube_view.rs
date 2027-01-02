@@ -37,7 +37,7 @@ use janus_cube::multidim::format_g;
 use janus_gpu::cube_quality::{self, BUDGET_MS, Quality};
 use janus_gpu::cube3d::{
     self, Camera, Crop, FirstTimes, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Surface, Timing,
-    WARM,
+    Variant, WARM,
 };
 use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
@@ -146,6 +146,8 @@ pub struct CubeView {
     pub classes: classes::Classes,
     /// the card of what the series is (cube_summary_ui.rs)
     pub summary: summary_ui::Summary,
+    /// the steps already said (trace)
+    traced: Vec<&'static str>,
     pub camera: Camera,
     /// the slices above the date shown hidden
     pub cut: bool,
@@ -175,6 +177,8 @@ pub struct CubeView {
     /// the pipelines, made in a thread of their own when the tab is first opened, and that thread's answer
     renderer: Option<Renderer>,
     renderer_rx: Option<Receiver<Renderer>>,
+    /// the pipeline of a view being compiled in a thread
+    compiling: Option<Receiver<(Variant, wgpu::RenderPipeline)>>,
     /// the values' least and largest over every date (by the statistics they were taken from)
     span: Option<((u64, u64), [f32; 2])>,
     /// the date's mark being dragged
@@ -289,6 +293,7 @@ impl Default for CubeView {
             seen_pair: [Rect::NOTHING; 3],
             classes: Default::default(),
             summary: Default::default(),
+            traced: Vec::new(),
             camera: Camera::isometric(),
             cut: false,
             hide: [None; 7],
@@ -305,6 +310,7 @@ impl Default for CubeView {
             means_quality: Quality::default(),
             renderer: None,
             renderer_rx: None,
+            compiling: None,
             span: None,
             date_drag: None,
             clicked: None,
@@ -492,6 +498,13 @@ impl Scene {
             }
             None => Projection::new(camera, &cube3d::Shape::new(self.voxels, self.ground, height), image),
         }
+    }
+}
+
+impl Scene {
+    /// The pipeline that draws it.
+    fn variant(&self) -> Variant {
+        Variant::new(self.show, self.of, self.classes.is_some(), self.wall.is_some(), self.first.is_some())
     }
 }
 
@@ -765,16 +778,54 @@ const EDGES: [(usize, usize, [usize; 2]); 12] = [
 const NORMALS: [[f32; 3]; 6] =
     [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0, 1.0]];
 
+/// JANUS_CUBE_TRACE=1: when each step to the block's picture is first through, in ms since the series was opened.
+fn trace(seen: &mut Vec<&'static str>, opened: Instant, what: &'static str, done: bool) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if done && *ON.get_or_init(|| std::env::var_os("JANUS_CUBE_TRACE").is_some()) && !seen.contains(&what) {
+        seen.push(what);
+        eprintln!("cube: {:6.0} ms  {what}", opened.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 impl State {
+    fn cube_trace(&mut self, what: &'static str, done: bool) {
+        if let Some(s) = &self.session {
+            trace(&mut self.cube_view.traced, s.opened, what, done);
+        }
+    }
+
     /// Each frame: the window at full resolution taken further while the tab is shown (cube_detail.rs); once it
     /// is closed (the panel closed, another tab, another data), the tab's targets, bricks and textures released.
     pub(crate) fn pump_cube(&mut self, ctx: &egui::Context) {
         let shown = self.analysis.show && self.session.is_some() && self.shown_analysis_tab() == TAB;
         if shown {
+            self.cube_trace("tab shown", true);
+            let read = self.session.as_ref().is_some_and(|s| s.s.overview.complete());
+            self.cube_trace("dates read", read);
+            let up = self.session.as_ref().is_some_and(|s| s.uploaded.iter().all(|&u| u));
+            self.cube_trace("dates on the GPU", up);
+            let counted = self.session.as_ref().is_some_and(|s| s.stats.is_some());
+            self.cube_trace("statistics", counted);
+            let guess = Variant::new(Show::Values, Quantity::Value, self.classes.on(), false, false);
+            // (the first picture's pipeline while the dates are read, the other views' once it is there)
+            let next = match &self.cube_view.renderer {
+                Some(r) if self.cube_view.settled && !self.cube_export.running(export::Of::Cube) => {
+                    Variant::views(self.classes.on()).into_iter().find(|&v| !r.has(v))
+                }
+                _ => self.cube_view.front.is_none().then_some(guess),
+            };
+            self.cube_prepare(ctx, next);
+            self.cube_trace("pipelines", self.cube_view.renderer.as_ref().is_some_and(|r| r.has(guess)));
+            self.cube_trace("first picture", self.cube_view.front.is_some());
+            self.cube_trace("settled", self.cube_settled());
             self.cube_full_pump(ctx);
             return;
         }
         self.cube_full_rest();
+        // a series read: what the cube's first picture needs, so that the tab opens with it
+        if self.session.as_ref().is_some_and(|s| s.stats.is_some()) && self.analysis_tab_unavailable(TAB).is_none() {
+            self.cube_prepare(ctx, Some(Variant::new(Show::Values, Quantity::Value, self.classes.on(), false, false)));
+        }
         if self.cube_view.front.is_none() && self.cube_view.job.is_none() {
             return;
         }
@@ -786,6 +837,7 @@ impl State {
         self.cube_view.job = None;
         self.cube_view.refine = None;
         self.cube_view.settled = false;
+        self.cube_view.traced.clear();
         if let Some(r) = &mut self.cube_view.renderer {
             r.drop_bricks();
             r.drop_means();
@@ -1591,8 +1643,9 @@ impl State {
         ];
         let image = pixels.map(|v| v as f32);
         let k = vec2(image[0] / rect.width().max(1.0), image[1] / rect.height().max(1.0));
-        self.cube_prepare(ui.ctx());
-        if self.cube_view.renderer.is_none() {
+        self.cube_prepare(ui.ctx(), Some(scene.variant()));
+        let ready = self.cube_view.renderer.as_ref().is_some_and(|r| r.has(scene.variant()));
+        if self.cube_view.front.is_none() && !ready {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
@@ -1656,6 +1709,9 @@ impl State {
         }
         let view = &mut self.cube_view;
         view.settled = view.job.is_none() && view.front.is_some_and(|f| f.full && f.key == key);
+        let full = view.settled && scene.complete && self.session.as_ref().is_some_and(|s| s.stats.is_some());
+        self.cube_trace("picture in full", full);
+        let view = &mut self.cube_view;
 
         let Some(front) = view.front else { return };
         let Some(&texture) = self.map_textures.get(&front.slot) else { return };
@@ -1730,14 +1786,35 @@ impl State {
         Some(if scene.wall.is_some() { mark.quiet() } else { mark })
     }
 
-    /// The pipelines, made in a thread of their own: compiling them takes most of a second on some backends.
-    fn cube_prepare(&mut self, ctx: &egui::Context) {
+    /// The pipelines, made in threads of their own, one at a time: compiling one takes most of a second with
+    /// Direct3D 12's compiler. `wanted`: the view's, if it is not there yet.
+    fn cube_prepare(&mut self, ctx: &egui::Context, wanted: Option<Variant>) {
         let view = &mut self.cube_view;
         if let Some(r) = view.renderer_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             view.renderer = Some(r);
             view.renderer_rx = None;
         }
-        if view.renderer.is_some() || view.renderer_rx.is_some() {
+        if let (Some(r), Some((v, pipeline))) =
+            (&mut view.renderer, view.compiling.as_ref().and_then(|rx| rx.try_recv().ok()))
+        {
+            r.add(v, pipeline);
+            view.compiling = None;
+        }
+        if let Some(r) = &view.renderer {
+            let Some(v) = wanted.filter(|&v| view.compiling.is_none() && !r.has(v)) else { return };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (compiler, ctx, viewport) = (r.compiler(), ctx.clone(), ctx.viewport_id());
+            janus_gdal::thread::Builder::new()
+                .name("cube pipeline".into())
+                .spawn(move || {
+                    let _ = tx.send((v, compiler.compile(v)));
+                    ctx.request_repaint_of(viewport);
+                })
+                .expect("thread");
+            view.compiling = Some(rx);
+            return;
+        }
+        if view.renderer_rx.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1823,6 +1900,9 @@ impl State {
         }
         let wanted = scene.complete && stats.is_some();
         let ready = wanted && renderer.bricks_ready(gpu, cube, &still);
+        if let Some(s) = &self.session {
+            trace(&mut view.traced, s.opened, "bricks", ready);
+        }
         let gaps = show == Show::Gaps;
         let whole = f64::from(pixels[0]) * f64::from(pixels[1]);
         // (dimmed, the walk is the plain one)
@@ -1831,8 +1911,13 @@ impl State {
             Some(_) => cube_quality::CURTAIN,
             None => cube_quality::view(gaps, filtered, bricks),
         };
+        // (the view's pipeline still being compiled: its bricks meanwhile, the picture before it left as it is)
+        let compiled = renderer.has(scene.variant());
+        if !compiled && (ready || !wanted) {
+            return;
+        }
         let last = view.quality.predict(kind(wanted), whole * 4.0);
-        let preview = !shown && (moving || last.is_none_or(|ms| ms > BUDGET_MS));
+        let preview = compiled && !shown && (moving || last.is_none_or(|ms| ms > BUDGET_MS));
         let kind = kind(ready);
         if preview {
             // (drawn over whatever a still picture had done there)

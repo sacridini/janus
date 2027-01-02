@@ -773,11 +773,14 @@ impl State {
         if src.stats.is_none() {
             return Step::Wait("Counting the statistics...");
         }
-        self.cube_prepare(ctx);
+        self.cube_prepare(ctx, Some(scene.variant()));
         let cube = self.session.as_ref().and_then(|s| super::detail::source(s, &self.cube_full).cube);
         let (Some(gpu), Some(cube)) = (self.gpu.as_mut(), cube) else { return Step::Wait("Loading...") };
         let view = &mut self.cube_view;
         let Some(renderer) = view.renderer.as_mut() else { return Step::Wait("Preparing the cube...") };
+        if !renderer.has(scene.variant()) {
+            return Step::Wait("Preparing the cube...");
+        }
         let projection = scene.projection(&view.camera, scene.height, size.map(|v| v as f32));
         let still = still_picture(&scene, projection, bg);
         if drawing.next_row == 0 {

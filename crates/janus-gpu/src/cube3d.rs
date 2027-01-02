@@ -1393,8 +1393,97 @@ impl Timing {
 }
 
 /// The cube's pipelines and what they keep on the GPU: made when first asked for.
+/// What a picture is of, as its pipeline is compiled for it (the shader's overrides).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Variant {
+    curtain: bool,
+    first: bool,
+    gaps: bool,
+    classes: bool,
+    quantity: u32,
+}
+
+impl Variant {
+    pub fn of(p: &Picture) -> Variant {
+        Variant::new(p.show, p.of, p.classes.is_some(), p.wall.is_some(), p.first.is_some())
+    }
+
+    pub fn new(show: Show, of: Quantity, classes: bool, curtain: bool, first: bool) -> Variant {
+        let gaps = show == Show::Gaps;
+        let first = first && !gaps;
+        // (in Gaps and in the block of the first times the values are not looked at; the curtain's floor shows them)
+        let values = !gaps && (curtain || !first);
+        Variant {
+            curtain,
+            first,
+            gaps,
+            classes: classes && (values || curtain),
+            quantity: if values { of as u32 } else { 0 },
+        }
+    }
+
+    /// The block's views of a series of classes or of values, the likeliest to be asked for first.
+    pub fn views(classes: bool) -> Vec<Variant> {
+        use Quantity::*;
+        let changes: &[Quantity] =
+            if classes { &[ClassBefore, ClassFirst] } else { &[FromMonth, SinceSlot, FromMean, SinceBefore] };
+        let of = |show, q, first| Variant::new(show, q, classes, false, first);
+        let mut out = vec![of(Show::Values, Value, false), of(Show::Gaps, Value, false)];
+        out.extend(changes.iter().map(|&q| of(Show::Values, q, false)));
+        out.push(of(Show::Values, Value, true));
+        out
+    }
+}
+
+/// Makes the picture's pipelines, in any thread: a variant takes from a tenth of a second to seconds.
+#[derive(Clone)]
+pub struct Compiler {
+    device: wgpu::Device,
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+}
+
+impl Compiler {
+    pub fn compile(&self, v: Variant) -> wgpu::RenderPipeline {
+        let flag = f64::from;
+        let constants = [
+            ("CURTAIN", flag(u8::from(v.curtain))),
+            ("FIRST", flag(u8::from(v.first))),
+            ("GAPS", flag(u8::from(v.gaps))),
+            ("CLASSES", flag(u8::from(v.classes))),
+            ("QUANTITY", f64::from(v.quantity)),
+        ];
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cube3d"),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState {
+                module: &self.module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: TARGET_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
 pub struct Renderer {
-    pipeline: wgpu::RenderPipeline,
+    compiler: Compiler,
+    pipelines: std::collections::HashMap<Variant, wgpu::RenderPipeline>,
     layout: wgpu::BindGroupLayout,
     brick_pipeline: wgpu::ComputePipeline,
     brick_layout: wgpu::BindGroupLayout,
@@ -1505,31 +1594,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cube3d"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: TARGET_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let compiler = Compiler { device: d.clone(), module, layout: pipeline_layout };
         let brick_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cube bricks"),
             entries: &[
@@ -1613,7 +1678,8 @@ impl Renderer {
         let one = wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 };
         let no_first = first_texture(d, one).create_view(&Default::default());
         Renderer {
-            pipeline,
+            compiler,
+            pipelines: Default::default(),
             layout,
             brick_pipeline,
             brick_layout,
@@ -1628,6 +1694,19 @@ impl Renderer {
             means: None,
             slots: None,
         }
+    }
+
+    /// For a thread that compiles what `has` says is missing.
+    pub fn compiler(&self) -> Compiler {
+        self.compiler.clone()
+    }
+
+    pub fn has(&self, v: Variant) -> bool {
+        self.pipelines.contains_key(&v)
+    }
+
+    pub fn add(&mut self, v: Variant, pipeline: wgpu::RenderPipeline) {
+        self.pipelines.insert(v, pipeline);
     }
 
     /// Bytes on the GPU besides the dates and the target: the bricks, the monthly means, the slots and the
@@ -1859,6 +1938,11 @@ impl Renderer {
         if p.slots.iter().any(|&t| t >= cube.t as i32) || !self.means_ready(cube, p) {
             return false;
         }
+        // (compiled here where the caller did not see to it beforehand)
+        let variant = Variant::of(p);
+        if !self.has(variant) {
+            self.add(variant, self.compiler.compile(variant));
+        }
         gpu.ensure_target(slot, size);
         let rows = rows.map(|r| r.start.min(size[1])..r.end.min(size[1]));
         if rows.as_ref().is_some_and(|r| r.is_empty()) {
@@ -1983,7 +2067,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.pipelines[&variant]);
             pass.set_bind_group(0, &group, &[]);
             if let Some(r) = &rows {
                 pass.set_scissor_rect(0, r.start, size[0].max(1), r.end - r.start);
