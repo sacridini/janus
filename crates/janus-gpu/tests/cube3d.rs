@@ -148,6 +148,8 @@ fn the_shader_draws_what_the_cpu_walks() {
                     crop: None,
                     filter,
                     dim,
+                    wall: None,
+                    floor: None,
                 };
                 for (az, el) in ANGLES {
                     for rays in [1, 2] {
@@ -168,6 +170,8 @@ fn the_shader_draws_what_the_cpu_walks() {
                             crop: None,
                             filter,
                             dim,
+                            wall: None,
+                            floor: None,
                             span,
                             rays,
                             bricks: false,
@@ -237,6 +241,8 @@ fn the_top_has_the_map_colours() {
             crop: None,
             filter: None,
             dim: false,
+            wall: None,
+            floor: None,
             span: [0.0, 1.0],
             rays: 1,
             bricks: true,
@@ -293,6 +299,8 @@ fn bands_and_slabs_give_the_same_picture() {
             crop: None,
             filter,
             dim,
+            wall: None,
+            floor: None,
             span,
             rays: 2,
             bricks: true,
@@ -398,6 +406,8 @@ fn anomalies_and_changes_are_the_same_on_both() {
                     crop: None,
                     filter,
                     dim,
+                    wall: None,
+                    floor: None,
                 };
                 for (az, el) in ANGLES {
                     for rays in [1, 2] {
@@ -418,6 +428,8 @@ fn anomalies_and_changes_are_the_same_on_both() {
                             crop: None,
                             filter,
                             dim,
+                            wall: None,
+                            floor: None,
                             span: [-0.6, 0.6],
                             rays,
                             bricks: false,
@@ -475,6 +487,8 @@ fn means_in_bands_give_the_same_picture() {
         crop: None,
         filter: Some([-1.0, -0.1]),
         dim: false,
+        wall: None,
+        floor: None,
         span: [-0.6, 0.6],
         rays: 2,
         bricks: true,
@@ -571,6 +585,8 @@ fn a_cropped_box_is_the_same_on_both() {
                         crop: Some(crop),
                         filter,
                         dim,
+                        wall: None,
+                        floor: None,
                     };
                     // in the whole box's place, and framed on the cropped one
                     for framed in [false, true] {
@@ -599,6 +615,8 @@ fn a_cropped_box_is_the_same_on_both() {
                                 crop: Some(crop),
                                 filter,
                                 dim,
+                                wall: None,
+                                floor: None,
                                 span,
                                 rays,
                                 bricks: false,
@@ -628,6 +646,140 @@ fn a_cropped_box_is_the_same_on_both() {
         }
     }
     assert!(drawn > 1000, "{drawn}");
+}
+
+/// A curtain: lines across, along a column, along a row and folded on itself, cut, cropped, with values left out, the
+/// gaps, classes, an anomaly and a change, and many dates and voxels in few pixels (their means on the wall).
+#[test]
+fn a_curtain_is_the_same_on_both() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let mut renderer = Renderer::new(&gpu);
+    let lut = colormaps::all()[colormaps::BRBG].lut();
+    let mut table = [128u8, 128, 128, 255].repeat(CLASS_LUT_SIZE as usize);
+    for (k, c) in [[200u8, 30, 30, 255], [30, 200, 30, 255], [30, 30, 200, 0], [220, 220, 40, 255]].iter().enumerate() {
+        table[k * 4..k * 4 + 4].copy_from_slice(c);
+    }
+    let classes = gpu.create_class_lut(&table);
+    type Case = ([usize; 3], fn(usize, usize, usize) -> f32, bool, [u32; 2]);
+    let cases: [Case; 4] = [
+        ([2 * W, 2 * H, 12], value, false, [160, 120]),
+        ([2 * W, 2 * H, 12], class, true, [160, 120]),
+        ([2 * W, 2 * H, 48], seasonal, false, [160, 120]),
+        ([8 * W, 8 * H, 160], value, false, [80, 60]),
+    ];
+    let mut walls_seen = 0;
+    for (case, ([w, h, t], of_value, categorical, image)) in cases.into_iter().enumerate() {
+        let (c, layers) = cube(&gpu, [w, h, t], of_value);
+        let slots = slots(&[(0, t / 2), (t / 2, t)], false);
+        let n = slots.len() as u32;
+        let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
+        let (fw, fh) = (w as f32, h as f32);
+        let walls: [Vec<[f32; 2]>; 4] = [
+            vec![[0.05 * fw, 0.1 * fh], [0.94 * fw, 0.9 * fh]],
+            vec![[(w / 3) as f32, 0.0], [(w / 3) as f32, fh]],
+            vec![[0.0, (h / 2) as f32 + 0.5], [fw, (h / 2) as f32 + 0.5]],
+            vec![[0.1 * fw, 0.15 * fh], [0.85 * fw, 0.3 * fh], [0.15 * fw, 0.6 * fh], [0.9 * fw, 0.85 * fh]],
+        ];
+        let shape = Shape::new([w as u32, h as u32, n], [240.0, 180.0], 0.7);
+        let crop = Crop { lo: [w as u32 / 5, h as u32 / 4, 2], hi: [4 * w as u32 / 5, 7 * h as u32 / 8, n - 1] };
+        let quantities: &[Quantity] =
+            if case == 2 { &[Quantity::Value, Quantity::FromMonth, Quantity::SinceBefore] } else { &[Quantity::Value] };
+        for &of in quantities {
+            let needed = needs(of, &slots);
+            let base =
+                |p: usize, month: usize| mean_of(&layers, &slots, p, |t| of == Quantity::FromMean || t % 12 == month);
+            let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &needed, base: &base };
+            let (range, span, filter) = if categorical {
+                ([0.0, 3.0], [0.0, 3.0], None)
+            } else if of == Quantity::Value {
+                ([0.0, 1.0], span_of(&layers), Some([0.55, 0.8]))
+            } else {
+                ([-0.3, 0.3], [-0.6, 0.6], Some([-1.0, -0.1]))
+            };
+            // plain; cut; cropped; hidden; dimmed; the gaps
+            let ways = [
+                (Show::Values, None, None, None, false),
+                (Show::Values, Some(n * 2 / 3), None, None, false),
+                (Show::Values, None, Some(crop), None, false),
+                (Show::Values, None, None, filter, false),
+                (Show::Values, Some(n * 2 / 3), Some(crop), filter, true),
+                (Show::Gaps, None, None, None, false),
+            ];
+            for (k, (show, cut, crop, filter, dim)) in ways.into_iter().enumerate() {
+                if show == Show::Gaps && of != Quantity::Value {
+                    continue;
+                }
+                for (j, wall) in walls.iter().enumerate() {
+                    // (the dense case: fewer of them)
+                    if case == 3 && (j % 2 == 1 || k % 2 == 1) {
+                        continue;
+                    }
+                    let floor = slots.iter().rev().find_map(|&t| usize::try_from(t).ok());
+                    let paint = Paint {
+                        show,
+                        of,
+                        range,
+                        lut: &lut,
+                        classes: categorical.then_some(table.as_slice()),
+                        rgb: None,
+                        bg: BG,
+                        cut,
+                        crop,
+                        filter,
+                        dim,
+                        wall: Some(wall),
+                        floor,
+                    };
+                    for (a, (az, el)) in ANGLES.into_iter().enumerate() {
+                        let rays = if (a + j + k).is_multiple_of(2) { 1 } else { 2 };
+                        let projection =
+                            Projection::new(&Camera::looking_from(az, el), &shape, image.map(|v| v as f32));
+                        let picture = Picture {
+                            projection,
+                            slots: &slots,
+                            show,
+                            of,
+                            refs: &needed,
+                            range,
+                            cmap: colormaps::BRBG,
+                            classes: categorical.then_some(&classes),
+                            rgb: None,
+                            bg: BG,
+                            cut,
+                            crop,
+                            filter,
+                            dim,
+                            wall: Some(wall),
+                            floor,
+                            span,
+                            rays,
+                            bricks: true,
+                        };
+                        renderer.draw(&mut gpu, 0, image, &c, &picture);
+                        let (_, _, gpu_px) = gpu.read_target(0).unwrap();
+                        let cpu = cube3d::render(&voxels, &paint, &projection, rays);
+                        let share = differing(&gpu_px, &cpu);
+                        assert!(
+                            share < 0.01,
+                            "GPU and CPU differ in {:.2} % of the pixels: {w} x {h} x {t}, classes {categorical}, \
+                             {of:?}, wall {j}, cut {cut:?}, {crop:?}, filter {filter:?}, dim {dim}, {show:?}, \
+                             {az}/{el}, {rays}",
+                            share * 100.0
+                        );
+                        // something of it drawn (but for the gaps' wall seen edge on)
+                        let blank: Vec<u8> = cpu.chunks(4).flat_map(|_| cpu[..4].to_vec()).collect();
+                        walls_seen += usize::from(differing(&cpu, &blank) > 0.02);
+                    }
+                }
+            }
+        }
+    }
+    assert!(walls_seen > 400, "{walls_seen}");
 }
 
 #[test]

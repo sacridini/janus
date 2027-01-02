@@ -13,8 +13,10 @@ const QUICK_MS: f64 = BUDGET_MS / 4.0;
 /// The share of each side of the panel the moving picture is drawn at, smallest first.
 pub const SCALES: [f32; 5] = [0.25, 0.375, 0.5, 0.75, 1.0];
 
-/// The kinds of picture with a cost of their own: Values, Gaps or filtered values, with or without bricks.
-pub const VIEWS: usize = 6;
+/// The kinds of picture with a cost of their own: Values, Gaps or filtered values, with or without bricks, and the
+/// curtain (far cheaper than any block: it says nothing of theirs).
+pub const VIEWS: usize = 7;
+pub const CURTAIN: usize = 6;
 
 /// A band of the still picture is at least this share of its height: the time every submission takes whatever its
 /// size must not drive the bands down to single rows.
@@ -64,9 +66,9 @@ impl Quality {
         });
     }
 
-    /// ms a million of rays of `view`; of the dearest other view while it has none.
+    /// ms a million of rays of `view`; of the dearest view of the block while it has none.
     pub fn estimate(&self, view: usize) -> Option<f64> {
-        self.cost[view].or_else(|| self.cost.iter().flatten().copied().reduce(f64::max))
+        self.cost[view].or_else(|| self.cost[..CURTAIN].iter().flatten().copied().reduce(f64::max))
     }
 
     /// ms that `rays` rays of `view` should take.
@@ -133,6 +135,17 @@ mod tests {
     use super::*;
 
     const PANEL: [u32; 2] = [1920, 1080];
+
+    #[test]
+    fn a_curtain_says_nothing_of_the_block() {
+        let mut q = Quality::default();
+        q.observe(CURTAIN, 4e6, 4.0);
+        assert_eq!((q.estimate(CURTAIN), q.estimate(view(false, false, true))), (Some(1.0), None));
+        // the block's dearest stands for a curtain not timed yet
+        let mut q = Quality::default();
+        q.observe(view(false, false, true), 1e6, 10.0);
+        assert_eq!(q.estimate(CURTAIN), Some(10.0));
+    }
 
     /// Moving pictures of a GPU of `cost` ms a million of rays (more or less 15 %): the scales, in order.
     fn moving(q: &mut Quality, cost: f64, frames: usize) -> Vec<f32> {

@@ -2,8 +2,9 @@
 // of the time (or wavelength) axis, bottom to top. One triangle covers the target; each fragment walks an
 // orthographic ray through the grid voxel by voxel (Amanatides and Woo) to the first voxel that is shown, reading
 // the map's own texture of the dates. A voxel shows its value, or the value less a reference (an anomaly, a
-// change: quantity_at). Bricks with nothing to show are crossed in one step. The CPU's walk and
-// colours (cube3d.rs) are the same operations in the same order.
+// change: quantity_at). Bricks with nothing to show are crossed in one step. With a curtain there is no block: each
+// ray meets the planes of a line's stretches, and the floor under them (curtain). The CPU's walk and colours
+// (cube3d.rs) are the same operations in the same order.
 
 struct Params {
     o: vec4<f32>,      // the ray's origin at the target's pixel (0, 0), in voxels
@@ -21,6 +22,9 @@ struct Params {
     more: vec4<u32>,
     lo: vec4<u32>,     // the box as it is cropped and cut: its first voxel
     hi: vec4<u32>,     // and the one past its last
+    wall: vec4<u32>,   // the curtain: x its stretches, y 1: on; z the floor's slot from 1 (0: no floor)
+    ground: vec4<f32>, // x, y a voxel's size on the ground
+    stretches: array<vec4<f32>, 64>, // the ends of the curtain's stretches, in voxels
 };
 
 @group(0) @binding(0) var<uniform> u: Params;
@@ -46,6 +50,8 @@ const CUT_SHADOW: f32 = 0.45;
 // with this many slots or fewer a darker line parts them on the side faces (once a slot is 4 pixels or more)
 const LINE_SLOTS: u32 = 12u;
 const LINE_LIGHT: f32 = 0.55;
+// the light of the image on the floor under a curtain
+const FLOOR_LIGHT: f32 = 0.55;
 const WARM: vec3<f32> = vec3<f32>(0.90980392, 0.50196078, 0.17254902);
 
 @vertex
@@ -180,6 +186,16 @@ fn filtered_light(depth: f32) -> f32 {
     return 0.75 + 0.25 * exp(-depth * 8.0);
 }
 
+// The colour of `v` where what a pixel covers has the mean `all` and this share of it in the filter's range.
+fn ramp(v: f32, share: f32, all: f32) -> vec3<f32> {
+    var colour = map_color(v);
+    if (u.more.y == 2u && share < 1.0) {
+        // (by the square root of the share: a few inside are still seen, and look far from all inside)
+        colour = mix(dimmed(map_color(all)), colour, sqrt(share));
+    }
+    return colour;
+}
+
 // The colour of a shown voxel entered through a face across `axis`, `depth` inside the box, at the height `at`
 // (slots from the bottom).
 fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
@@ -273,12 +289,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, depth: f32, at: f32) -> vec3<f32> {
             }
         }
     }
-    var colour = map_color(v);
-    if (u.more.y == 2u && share < 1.0) {
-        // (by the square root of the share: a few inside are still seen, and look far from all inside)
-        colour = mix(dimmed(map_color(all)), colour, sqrt(share));
-    }
-    return colour * light;
+    return ramp(v, share, all) * light;
 }
 
 // Whether the voxel walk would have crossed the boundary `plane` of axis `b` before it crosses, at `te`, one of
@@ -323,8 +334,161 @@ fn one_axis(a: i32) -> vec3<bool> {
     return vec3<i32>(a) == vec3<i32>(0, 1, 2);
 }
 
+fn cross2(a: vec2<f32>, b: vec2<f32>) -> f32 {
+    return a.x * b.y - a.y * b.x;
+}
+
+// The colour of a shown voxel on the curtain's wall: on stretch `k`, `along` voxels from its first vertex, at the
+// height `at`. One light a stretch, by the way it faces.
+fn wall_color(cell: vec3<i32>, k: i32, along: f32, at: f32) -> vec3<f32> {
+    let d = u.d.xyz;
+    let ends = u.stretches[k];
+    let a = ends.xy;
+    let e = ends.zw - ends.xy;
+    let len = length(e);
+    let normal = vec2<f32>(e.y * u.ground.y, e.x * u.ground.x);
+    var shade = 0.80 + 0.20 * abs(normal.y) / length(normal);
+    // what a pixel covers of the wall: slots up it, voxels along it
+    let denom = cross2(d.xy, e);
+    let tall = max(abs(u.dx.z - d.z * cross2(u.dx.xy, e) / denom), abs(u.dy.z - d.z * cross2(u.dy.xy, e) / denom));
+    let wide = max(abs(cross2(u.dx.xy, d.xy) * len / denom), abs(cross2(u.dy.xy, d.xy) * len / denom));
+    if (u.hi.z - u.lo.z <= LINE_SLOTS && tall < 0.25) {
+        let line = floor(at + 0.5);
+        if (line >= f32(u.lo.z) + 1.0 && line <= f32(u.hi.z) - 1.0 && abs(at - line) < 0.5 * tall) {
+            shade *= LINE_LIGHT;
+        }
+    }
+    if (u.flags.x == 1u) {
+        return WARM * shade;
+    }
+    var v = quantity_at(cell.xy, cell.z);
+    if (u.flags.y == 1u) {
+        return class_color(v).rgb * shade;
+    }
+    // the mean of the dates within the pixel, and once still of the voxels along the stretch (as on a side face)
+    var share = select(0.0, 1.0, passes(v));
+    var all = v;
+    let n = f32(u.flags.w);
+    let count = i32(min(tall / n + 0.5, 16.0 / n));
+    var cols = 1;
+    if (u.flags.w > 1u) {
+        cols = i32(clamp(wide / n + 0.5, 1.0, 4.0));
+    }
+    if (count >= 2 || cols >= 2) {
+        let dates = max(count, 1);
+        let first = cell.z - dates / 2;
+        var sum = 0.0;
+        var found = 0.0;
+        var sum_all = 0.0;
+        var found_all = 0.0;
+        for (var j = 0; j < dates; j++) {
+            let z = first + j;
+            if (z < i32(u.lo.z) || z >= i32(u.hi.z)) { continue; }
+            if (slots[z].x < 0) { continue; }
+            for (var c = 0; c < cols; c++) {
+                let on = along + f32(c - cols / 2);
+                if (on < 0.0 || on > len) { continue; }
+                let p = floor(a + e * (on / len));
+                if (any(p < vec2<f32>(u.lo.xy)) || any(p >= vec2<f32>(u.hi.xy))) { continue; }
+                let x = quantity_at(vec2<i32>(p), z);
+                if (is_nan(x)) { continue; }
+                sum_all += x;
+                found_all += 1.0;
+                if (!passes(x)) { continue; }
+                sum += x;
+                found += 1.0;
+            }
+        }
+        if (found > 0.0) {
+            v = sum / found;
+        }
+        if (found_all > 0.0) {
+            share = found / found_all;
+            all = sum_all / found_all;
+        }
+    }
+    return ramp(v, share, all) * shade;
+}
+
+// The curtain: the nearest point of the wall where the ray from `o` meets a voxel shown, else the floor under it.
+fn curtain(o: vec3<f32>) -> vec4<f32> {
+    let d = u.d.xyz;
+    let lo = vec3<f32>(u.lo.xyz);
+    let hi = vec3<f32>(u.hi.xyz);
+    let first = vec3<i32>(u.lo.xyz);
+    let last = vec3<i32>(u.hi.xyz);
+    let most = max(abs(d.x), max(abs(d.y), abs(d.z)));
+    var best = 0.0;
+    var stretch = -1;
+    var cell = vec3<i32>(0);
+    var along = 0.0;
+    var height = 0.0;
+    for (var k = 0; k < i32(u.wall.x); k++) {
+        let ends = u.stretches[k];
+        let a = ends.xy;
+        let e = ends.zw - ends.xy;
+        let len = length(e);
+        let denom = cross2(d.xy, e);
+        // (seen edge on, as from straight above, it is not there)
+        if (abs(denom) <= 1e-5 * len * most) { continue; }
+        let q = a - o.xy;
+        let t = cross2(q, e) / denom;
+        var s = cross2(q, d.xy) / denom;
+        if (t <= 0.0 || s < -1e-4 || s > 1.0 + 1e-4 || (stretch >= 0 && t >= best)) { continue; }
+        s = clamp(s, 0.0, 1.0);
+        // (from the stretch's own numbers: a line along a column stays in it)
+        let at = vec3<f32>(a + e * s, o.z + d.z * t);
+        if (any(at < lo - 1e-3) || any(at > hi + 1e-3)) { continue; }
+        let here = clamp(vec3<i32>(floor(at)), first, last - 1);
+        if (solid(here)) {
+            best = t;
+            stretch = k;
+            cell = here;
+            along = s * len;
+            height = at.z;
+        }
+    }
+    if (stretch >= 0) {
+        return vec4<f32>(wall_color(cell, stretch, along, height), 1.0);
+    }
+    // the floor, from above
+    if (u.wall.z == 0u || d.z >= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let z = i32(u.wall.z) - 1;
+    let t = (lo.z - o.z) / d.z;
+    let at = o.xy + d.xy * t;
+    if (any(at < lo.xy) || any(at >= hi.xy)) {
+        return vec4<f32>(0.0);
+    }
+    let p = clamp(vec2<i32>(floor(at)), first.xy, last.xy - 1);
+    let lay = slots[z].x;
+    if (lay < 0) {
+        return vec4<f32>(0.0);
+    }
+    // (under the gaps, the image's values)
+    var v = value_at(p, lay);
+    if (u.flags.x != 1u) {
+        v = quantity_at(p, z);
+    }
+    if (is_nan(v)) {
+        return vec4<f32>(0.0);
+    }
+    if (u.flags.y == 1u) {
+        let c = class_color(v);
+        if (c.a == 0.0) {
+            return vec4<f32>(0.0);
+        }
+        return vec4<f32>(c.rgb * FLOOR_LIGHT, 1.0);
+    }
+    return vec4<f32>(map_color(v) * FLOOR_LIGHT, 1.0);
+}
+
 // The colour the ray from `o` meets (a: 1), or nothing (a: 0).
 fn trace(o: vec3<f32>) -> vec4<f32> {
+    if (u.wall.y == 1u) {
+        return curtain(o);
+    }
     let d = u.d.xyz;
     let inv = vec3<f32>(1.0) / d;
     let first = vec3<i32>(u.lo.xyz);

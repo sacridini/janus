@@ -2,7 +2,8 @@
 //! drawn by a ray walking shader (cube3d.wgsl) from the texture of the dates already on the GPU, into one of the
 //! offscreen targets. No copy of the data, no mesh. The first part of this file is free of wgpu: the camera, the
 //! slots of the vertical axis, and the same walk and colours on the CPU (the pointer's voxel, the tests). A voxel
-//! shows its value, or the value less a reference (Quantity).
+//! shows its value, or the value less a reference (Quantity). With a curtain the block gives way to a wall along a
+//! line on the ground, over the image of one date on the floor.
 
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -28,6 +29,10 @@ const LINE_LIGHT: f32 = 0.55;
 const SLAB: u64 = 16_000_000;
 /// How many slots back the value before a voxel is looked for (Quantity::SinceBefore).
 pub const LOOK_BACK: usize = 8;
+/// The most stretches of the line of a curtain.
+pub const MAX_WALL: usize = 64;
+/// The light of the image on the floor under a curtain.
+const FLOOR_LIGHT: f32 = 0.55;
 /// The shares of the target's width and height the box may take at zoom 1 (the labels stand at its sides).
 const FILL: [f32; 2] = [0.80, 0.94];
 
@@ -397,6 +402,11 @@ pub struct Paint<'a> {
     pub filter: Option<[f32; 2]>,
     /// the others then drawn dimmed, as the map draws them, the block staying whole; else they are see-through
     pub dim: bool,
+    /// the curtain: instead of the block, a wall along this line on the ground (vertices in voxels, column and row;
+    /// MAX_WALL stretches at most are drawn), each voxel of it as the block's
+    pub wall: Option<&'a [[f32; 2]]>,
+    /// with a curtain: the image of this date on the floor of the box, seen from above
+    pub floor: Option<usize>,
 }
 
 impl Paint<'_> {
@@ -444,6 +454,104 @@ pub struct Hit {
     pub depth: f32,
     /// the height (slots from the bottom) where the ray enters it
     pub at: f32,
+    pub surface: Surface,
+}
+
+/// What the ray meets the voxel on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Surface {
+    /// the block
+    #[default]
+    Block,
+    /// the curtain's wall: its stretch, and the voxels along it from its first vertex
+    Wall { stretch: usize, along: f32 },
+    /// the image on the floor under a curtain
+    Floor,
+}
+
+/// A stretch of a curtain's line: its first vertex, what leads to the next, and its length, in voxels.
+fn stretch_of(wall: &[[f32; 2]], k: usize) -> ([f32; 2], [f32; 2], f32) {
+    let (a, b) = (wall[k], wall[k + 1]);
+    let e = [b[0] - a[0], b[1] - a[1]];
+    (a, e, (e[0] * e[0] + e[1] * e[1]).sqrt())
+}
+
+fn cross(a: [f32; 2], b: [f32; 2]) -> f32 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+/// The date and the value of the voxel at slot `z`, where it is shown.
+fn solid(v: &Voxels, paint: &Paint, x: usize, y: usize, z: usize) -> Option<(usize, f32)> {
+    let date = usize::try_from(v.slots[z]).ok()?;
+    let value = match paint.show {
+        Show::Gaps => v.at(date, x, y),
+        Show::Values => v.quantity(paint.of, x, y, z),
+    };
+    let solid = match paint.show {
+        Show::Gaps => value.is_nan() && v.ever_valid(x, y),
+        Show::Values => {
+            !value.is_nan()
+                && paint.classes.is_none_or(|t| class_color(t, value)[3] != 0.0)
+                && (!paint.hides() || paint.passes(value))
+        }
+    };
+    solid.then_some((date, value))
+}
+
+/// The nearest point of the wall where the ray meets a voxel shown, else the floor under it.
+fn walk_curtain(v: &Voxels, paint: &Paint, wall: &[[f32; 2]], o: [f32; 3], d: [f32; 3]) -> Option<Hit> {
+    let shown = paint.shown(v);
+    let (lo, hi) = (shown.lo.map(|n| n as f32), shown.hi.map(|n| n as f32));
+    let cell = |at: f32, a: usize| (at.floor() as i32).clamp(shown.lo[a] as i32, shown.hi[a] as i32 - 1) as usize;
+    let most = d[0].abs().max(d[1].abs()).max(d[2].abs());
+    let mut best: Option<(f32, Hit)> = None;
+    for k in 0..wall.len().saturating_sub(1).min(MAX_WALL) {
+        let (a, e, len) = stretch_of(wall, k);
+        let denom = cross([d[0], d[1]], e);
+        // (seen edge on, as from straight above, it is not there)
+        if denom.abs() <= 1e-5 * len * most {
+            continue;
+        }
+        let q = [a[0] - o[0], a[1] - o[1]];
+        let t = cross(q, e) / denom;
+        let s = cross(q, [d[0], d[1]]) / denom;
+        if t <= 0.0 || !(-1e-4..=1.0 + 1e-4).contains(&s) || best.is_some_and(|b| t >= b.0) {
+            continue;
+        }
+        let s = s.clamp(0.0, 1.0);
+        // (from the stretch's own numbers: a line along a column stays in it)
+        let at = [a[0] + e[0] * s, a[1] + e[1] * s, o[2] + d[2] * t];
+        if (0..3).any(|k| at[k] < lo[k] - 1e-3 || at[k] > hi[k] + 1e-3) {
+            continue;
+        }
+        let (x, y, z) = (cell(at[0], 0), cell(at[1], 1), cell(at[2], 2));
+        if let Some((date, value)) = solid(v, paint, x, y, z) {
+            let surface = Surface::Wall { stretch: k, along: s * len };
+            let hit = Hit { x, y, z, date, value, axis: 0, rgb: None, depth: 0.0, at: at[2], surface };
+            best = Some((t, hit));
+        }
+    }
+    if let Some((_, hit)) = best {
+        return Some(hit);
+    }
+    // the floor, from above
+    let date = paint.floor.filter(|_| d[2] < 0.0)?;
+    let z = v.slots.iter().position(|&t| t == date as i32)?;
+    let t = (lo[2] - o[2]) / d[2];
+    let at = [o[0] + d[0] * t, o[1] + d[1] * t];
+    if (0..2).any(|k| !(lo[k]..hi[k]).contains(&at[k])) {
+        return None;
+    }
+    let (x, y) = (cell(at[0], 0), cell(at[1], 1));
+    // (under the gaps, the image's values)
+    let value = match paint.show {
+        Show::Gaps => v.at(date, x, y),
+        Show::Values => v.quantity(paint.of, x, y, z),
+    };
+    if value.is_nan() || paint.classes.is_some_and(|t| class_color(t, value)[3] == 0.0) {
+        return None;
+    }
+    Some(Hit { x, y, z, date, value, axis: 2, rgb: None, depth: 0.0, at: lo[2], surface: Surface::Floor })
 }
 
 fn class_color(table: &[u8], v: f32) -> [f32; 4] {
@@ -460,6 +568,9 @@ fn class_color(table: &[u8], v: f32) -> [f32; 4] {
 pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> {
     if v.slots.is_empty() {
         return None;
+    }
+    if let Some(wall) = paint.wall {
+        return walk_curtain(v, paint, wall, o, d);
     }
     let shown = paint.shown(v);
     let (lo, hi) = (shown.lo.map(|n| n as i32), shown.hi.map(|n| n as i32));
@@ -491,31 +602,18 @@ pub fn walk(v: &Voxels, paint: &Paint, o: [f32; 3], d: [f32; 3]) -> Option<Hit> 
             let z = cell[2] as usize;
             let date = usize::try_from(v.slots[z]).unwrap_or(dates[2]);
             let value = v.at(date, x, y);
-            return Some(Hit { x, y, z, date, value, axis, rgb: Some(rgb), depth: 0.0, at: hi[2] as f32 });
+            let (at, surface) = (hi[2] as f32, Surface::Block);
+            return Some(Hit { x, y, z, date, value, axis, rgb: Some(rgb), depth: 0.0, at, surface });
         }
     }
     loop {
         let (x, y, z) = (cell[0] as usize, cell[1] as usize, cell[2] as usize);
-        if let Ok(date) = usize::try_from(v.slots[z]) {
-            let value = match paint.show {
-                Show::Gaps => v.at(date, x, y),
-                Show::Values => v.quantity(paint.of, x, y, z),
-            };
-            let solid = match paint.show {
-                Show::Gaps => value.is_nan() && v.ever_valid(x, y),
-                Show::Values => {
-                    !value.is_nan()
-                        && paint.classes.is_none_or(|t| class_color(t, value)[3] != 0.0)
-                        && (!paint.hides() || paint.passes(value))
-                }
-            };
-            if solid {
-                let into = (0..3)
-                    .map(|a| (cell[a] as f32 + if d[a] > 0.0 { 0.0 } else { 1.0 } - o[a]) * inv[a])
-                    .fold(f32::MIN, f32::max);
-                let (depth, at) = ((into - t0).max(0.0), o[2] + d[2] * into);
-                return Some(Hit { x, y, z, date, value, axis, rgb: None, depth, at });
-            }
+        if let Some((date, value)) = solid(v, paint, x, y, z) {
+            let into = (0..3)
+                .map(|a| (cell[a] as f32 + if d[a] > 0.0 { 0.0 } else { 1.0 } - o[a]) * inv[a])
+                .fold(f32::MIN, f32::max);
+            let (depth, at) = ((into - t0).max(0.0), o[2] + d[2] * into);
+            return Some(Hit { x, y, z, date, value, axis, rgb: None, depth, at, surface: Surface::Block });
         }
         let tmax: [f32; 3] =
             std::array::from_fn(|a| (cell[a] as f32 + if d[a] > 0.0 { 1.0 } else { 0.0 } - o[a]) * inv[a]);
@@ -571,8 +669,118 @@ fn gap_light(depth: f32) -> f32 {
     if depth > 1e-4 { 0.22 + 0.30 * (-depth * 8.0).exp() } else { 1.0 }
 }
 
+/// The colour of `value` where what a pixel covers has the mean `all` and this share of it in the filter's range.
+fn ramp(paint: &Paint, value: f32, share: f32, all: f32) -> [f32; 3] {
+    let colour = lut_color(paint.lut, norm(value, paint.range));
+    if !paint.dims() || share >= 1.0 {
+        return colour;
+    }
+    let grey = dimmed(lut_color(paint.lut, norm(all, paint.range)));
+    // (by the square root of the share, as the histogram's heights: a few inside are still seen in a long series,
+    // and look far from all inside)
+    let lit = share.sqrt();
+    std::array::from_fn(|k| grey[k] + (colour[k] - grey[k]) * lit)
+}
+
+/// The colour of a shown voxel on the curtain's wall: one light a stretch, by the way it faces.
+fn wall_color(
+    v: &Voxels,
+    paint: &Paint,
+    p: &Projection,
+    hit: &Hit,
+    (stretch, along): (usize, f32),
+    rays: u32,
+) -> [f32; 3] {
+    let shown = paint.shown(v);
+    let (lo, hi) = (shown.lo.map(|n| n as usize), shown.hi.map(|n| n as usize));
+    let top = hi[2];
+    let (a, e, len) = stretch_of(paint.wall.unwrap_or_default(), stretch);
+    let size = p.shape.voxel_size();
+    let normal = [e[1] * size[1], e[0] * size[0]];
+    let mut shade = 0.80 + 0.20 * normal[1].abs() / (normal[0] * normal[0] + normal[1] * normal[1]).sqrt();
+    // what a pixel covers of the wall: slots up it, voxels along it
+    let d = [p.d[0], p.d[1]];
+    let denom = cross(d, e);
+    let up = |step: [f32; 3]| (step[2] - p.d[2] * cross([step[0], step[1]], e) / denom).abs();
+    let on = |step: [f32; 3]| (cross([step[0], step[1]], d) * len / denom).abs();
+    let (tall, wide) = (up(p.dx).max(up(p.dy)), on(p.dx).max(on(p.dy)));
+    if top - lo[2] <= LINE_SLOTS && tall < 0.25 {
+        let line = (hit.at + 0.5).floor();
+        if line >= lo[2] as f32 + 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+            shade *= LINE_LIGHT;
+        }
+    }
+    if paint.show == Show::Gaps {
+        return WARM.map(|c| f32::from(c) / 255.0 * shade);
+    }
+    let mut value = hit.value;
+    if let Some(table) = paint.classes {
+        let c = class_color(table, value);
+        return [c[0] * shade, c[1] * shade, c[2] * shade];
+    }
+    // the mean of the dates within the pixel, and once still of the voxels along the stretch (as on a side face)
+    let n = rays.max(1) as f32;
+    let count = (tall / n + 0.5).min(MAX_AVERAGE / n) as i32;
+    let cols = if rays > 1 { (wide / n + 0.5).clamp(1.0, MAX_COLUMNS) as i32 } else { 1 };
+    let mut share = if paint.passes(value) { 1.0 } else { 0.0 };
+    let mut all = value;
+    if count >= 2 || cols >= 2 {
+        let count = count.max(1);
+        let first = hit.z as i32 - count / 2;
+        let (mut sum, mut k, mut sum_all, mut k_all) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for z in (first..first + count).filter(|&z| z >= lo[2] as i32 && (z as usize) < top) {
+            if v.slots[z as usize] < 0 {
+                continue;
+            }
+            for c in 0..cols {
+                let on = along + (c - cols / 2) as f32;
+                if on < 0.0 || on > len {
+                    continue;
+                }
+                let (x, y) = ((a[0] + e[0] * (on / len)).floor(), (a[1] + e[1] * (on / len)).floor());
+                if x < lo[0] as f32 || x >= hi[0] as f32 || y < lo[1] as f32 || y >= hi[1] as f32 {
+                    continue;
+                }
+                let x = v.quantity(paint.of, x as usize, y as usize, z as usize);
+                if x.is_nan() {
+                    continue;
+                }
+                sum_all += x;
+                k_all += 1.0;
+                if !paint.passes(x) {
+                    continue;
+                }
+                sum += x;
+                k += 1.0;
+            }
+        }
+        if k > 0.0 {
+            value = sum / k;
+        }
+        if k_all > 0.0 {
+            share = k / k_all;
+            all = sum_all / k_all;
+        }
+    }
+    ramp(paint, value, share, all).map(|c| c * shade)
+}
+
 /// The colour (0-1) of the voxel met by one of `rays` x `rays` rays of a pixel.
 pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) -> [f32; 3] {
+    match hit.surface {
+        Surface::Block => {}
+        Surface::Wall { stretch, along } => return wall_color(v, paint, p, hit, (stretch, along), rays),
+        Surface::Floor => {
+            let colour = match paint.classes {
+                Some(table) => {
+                    let c = class_color(table, hit.value);
+                    [c[0], c[1], c[2]]
+                }
+                None => lut_color(paint.lut, norm(hit.value, paint.range)),
+            };
+            return colour.map(|c| c * FLOOR_LIGHT);
+        }
+    }
     if let (Some(rgb), Some((_, range))) = (hit.rgb, paint.rgb) {
         return rgb.map(|x| norm(x, range));
     }
@@ -664,15 +872,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
             all = sum_all / k_all;
         }
     }
-    let mut colour = lut_color(paint.lut, norm(value, paint.range));
-    if paint.dims() && share < 1.0 {
-        let grey = dimmed(lut_color(paint.lut, norm(all, paint.range)));
-        // (by the square root of the share, as the histogram's heights: a few inside are still seen in a long series,
-        // and look far from all inside)
-        let lit = share.sqrt();
-        colour = std::array::from_fn(|k| grey[k] + (colour[k] - grey[k]) * lit);
-    }
-    colour.map(|c| c * shade)
+    ramp(paint, value, share, all).map(|c| c * shade)
 }
 
 /// The cube drawn on the CPU as the shader draws it (RGBA, rows from the top), `rays` rays along each side of a
@@ -730,6 +930,12 @@ struct Params {
     /// the box as it is cropped and cut: from the first voxels to the second (excluded)
     lo: [u32; 4],
     hi: [u32; 4],
+    /// the curtain: its stretches, whether on, the floor's slot from 1 (0: no floor)
+    wall: [u32; 4],
+    /// a voxel's size on the ground (x, y), for the wall's light
+    ground: [f32; 4],
+    /// the ends of the curtain's stretches, in voxels
+    stretches: [[f32; 4]; MAX_WALL],
 }
 
 /// One picture of the cube.
@@ -755,6 +961,10 @@ pub struct Picture<'a> {
     pub filter: Option<[f32; 2]>,
     /// the others then drawn dimmed, the block staying whole; else they are see-through
     pub dim: bool,
+    /// the curtain: instead of the block, a wall along this line on the ground (Paint::wall)
+    pub wall: Option<&'a [[f32; 2]]>,
+    /// with a curtain: the date whose image is on the floor
+    pub floor: Option<usize>,
     /// the values' range over every date, by which the bricks keep theirs (a value outside it is never skipped)
     pub span: [f32; 2],
     /// rays along each side of a pixel (1 while the camera moves, 2 when still)
@@ -1117,7 +1327,10 @@ impl Renderer {
     /// Whether a picture with bricks can be drawn without making any first (also where there are none to be had).
     pub fn bricks_ready(&self, gpu: &Gpu, cube: &GpuCube, p: &Picture) -> bool {
         let key = brick_key(cube, p);
-        !brick_count(gpu, cube, p.slots).1 || self.bricks.as_ref().is_some_and(|b| b.key == key && b.made == b.count[2])
+        // (a curtain reads none)
+        p.wall.is_some()
+            || !brick_count(gpu, cube, p.slots).1
+            || self.bricks.as_ref().is_some_and(|b| b.key == key && b.made == b.count[2])
     }
 
     /// Whether the monthly means the picture reads are made (true where it reads none).
@@ -1218,7 +1431,7 @@ impl Renderer {
     /// voxels it reads (0: nothing left to make, or the monthly means are not made yet).
     pub fn make_bricks(&mut self, gpu: &Gpu, cube: &GpuCube, p: &Picture, voxels: u64) -> u64 {
         let (count, has) = brick_count(gpu, cube, p.slots);
-        if !has || p.slots.iter().any(|&t| t >= cube.t as i32) || !self.means_ready(cube, p) {
+        if !has || p.wall.is_some() || p.slots.iter().any(|&t| t >= cube.t as i32) || !self.means_ready(cube, p) {
             return 0;
         }
         let d = &gpu.device;
@@ -1354,6 +1567,15 @@ impl Renderer {
             }
             _ => ([0; 4], [0.0, 1.0]),
         };
+        let mut stretches = [[0.0f32; 4]; MAX_WALL];
+        let mut count = 0;
+        for (to, ends) in stretches.iter_mut().zip(p.wall.unwrap_or_default().windows(2)) {
+            *to = [ends[0][0], ends[0][1], ends[1][0], ends[1][1]];
+            count += 1;
+        }
+        let floor = p.floor.and_then(|date| p.slots.iter().position(|&t| t == date as i32));
+        let floor = floor.map_or(0, |z| z as u32 + 1);
+        let voxel = pr.shape.voxel_size();
         let params = Params {
             o: wide(pr.o),
             dx: wide(pr.dx),
@@ -1373,6 +1595,9 @@ impl Renderer {
             more: [u32::from(cut), shown.map_or(0, |_| 1 + u32::from(p.dim)), p.of as u32, 0],
             lo: [part.lo[0], part.lo[1], part.lo[2], 0],
             hi: [part.hi[0], part.hi[1], part.hi[2], 0],
+            wall: [count, u32::from(p.wall.is_some()), floor, 0],
+            ground: [voxel[0], voxel[1], 0.0, 0.0],
+            stretches,
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
         let bricks_view = bricks.map_or(&self.no_bricks, |b| &b.view);

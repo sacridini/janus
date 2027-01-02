@@ -6,7 +6,8 @@
 //! anomaly from the same time of year, the change since the date before and its "Falls" button (a filter of its own),
 //! and the values again with theirs; a click on the time profile beside the block goes to its date. Then the crop:
 //! the east and the bottom faces dragged by their handles (the camera still), "To ROI", "Whole", "From ROI", a pin
-//! from a voxel's menu, "Whole" again.
+//! from a voxel's menu, "Whole" again. Then the curtain: a transect made, "Curtain" clicked, a click on the floor
+//! (the date kept) and one on the wall (its voxel's date), "Curtain" off.
 //! 449 puts things back, and the test ends (299).
 
 use std::sync::Mutex;
@@ -506,16 +507,82 @@ impl State {
                         go(click(self.cube_view.place.seen_whole.center()), self);
                         *at = (73, 40, 0, [point.x, point.y]);
                     }
-                    _ => {
+                    73 => {
                         let (crop, whole) = self.cube_test_crop(ctx)?;
                         if crop != whole || self.series.roi_rect.is_none() {
                             return fail(&format!("\"Whole\" at the end: {crop:?}, or the ROI gone"));
                         }
+                        // the curtain: a line across the image
+                        self.cube_view.place.handles = false;
+                        self.cube_view.camera = Camera::isometric();
+                        let info = self.session.as_ref()?.info.clone();
+                        let (w, h) = (info.width as f64, info.height as f64);
+                        self.set_transect(vec![[0.1 * w, 0.2 * h], [0.9 * w, 0.85 * h]]);
+                        if !self.transect.on {
+                            return fail("no transect");
+                        }
+                        // (its panel, a new tab, must not stay in front of the cube: the button is clicked next)
+                        st.since = Some(Instant::now());
+                        *at = (74, 4, 0, [point.x, point.y]);
+                    }
+                    // (the transect's panel is in place)
+                    74 => {
+                        if st.since.is_some_and(|s| s.elapsed().as_secs_f64() < 1.0) {
+                            return None;
+                        }
+                        go(click(self.cube_view.curtain.seen.center()), self);
+                        st.since = Some(Instant::now());
+                        *at = (75, 6, 0, [point.x, point.y]);
+                    }
+                    75 => {
+                        if !self.cube_view.curtain.on || self.cube_test_walled(ctx) != Some(true) {
+                            return fail(&format!(
+                                "\"Curtain\" clicked at {:?}: no curtain",
+                                self.cube_view.curtain.seen
+                            ));
+                        }
+                        if st.since.is_some_and(|s| s.elapsed().as_secs_f64() < 1.0) {
+                            return None;
+                        }
+                        let Some((p, date, floor)) = self.cube_test_curtain(ctx, t) else {
+                            return fail("no wall at another date, or no floor");
+                        };
+                        go(click(floor), self);
+                        st.since = Some(Instant::now());
+                        *at = (76, 6, date, [p.x, p.y]);
+                    }
+                    76 => {
+                        // (the date as before; the next click not a double one)
+                        if st.since.is_some_and(|s| s.elapsed().as_secs_f64() < 1.0) {
+                            return None;
+                        }
+                        if t == expected {
+                            return fail("a click on the floor changed the date");
+                        }
+                        go(click(point), self);
+                        *at = (77, 6, expected, [point.x, point.y]);
+                    }
+                    77 => {
+                        if t != expected {
+                            return fail(&format!("a click on the wall: date {t}, expected {expected}"));
+                        }
+                        println!(
+                            "    the curtain: a click on the floor kept the date, one on the wall: date {}",
+                            t + 1
+                        );
+                        go(click(self.cube_view.curtain.seen.center()), self);
+                        *at = (78, 6, 0, [point.x, point.y]);
+                    }
+                    _ => {
+                        if self.cube_view.curtain.on || self.cube_test_walled(ctx) != Some(false) {
+                            return fail("\"Curtain\" clicked again: still a curtain");
+                        }
+                        self.clear_transect();
                         drop(at);
                         next(
                             st,
                             "a click, the grip, the filter, the gaps, the wheel, anomalies, changes, the time \
-                             profile, the crop, the ROI both ways and a pin",
+                             profile, the crop, the ROI both ways, a pin and the curtain",
                         );
                     }
                 }
@@ -526,6 +593,8 @@ impl State {
                 (self.cube_view.from_mean, self.cube_view.since_before) = (None, None);
                 self.cube_view.camera = Camera::isometric();
                 self.cube_view.place = Default::default();
+                self.cube_view.curtain = Default::default();
+                self.clear_transect();
                 self.clear_pins();
                 self.clear_roi();
                 self.analysis.show = false;

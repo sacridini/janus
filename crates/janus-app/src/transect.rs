@@ -24,10 +24,10 @@ use crate::theme;
 const MAX_SAMPLES: usize = 1024;
 /// The target the image is drawn into.
 pub const TRANSECT_SLOT: i32 = 96;
-const LINE: Color32 = Color32::from_rgb(80, 230, 255);
+pub(crate) const LINE: Color32 = Color32::from_rgb(80, 230, 255);
 
 /// Clips the segment a-b to [0, w] x [0, h] (Liang-Barsky).
-fn clip_segment(a: &mut [f64; 2], b: &mut [f64; 2], w: f64, h: f64) -> bool {
+pub(crate) fn clip_segment(a: &mut [f64; 2], b: &mut [f64; 2], w: f64, h: f64) -> bool {
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let p = [-dx, dx, -dy, dy];
@@ -179,6 +179,7 @@ impl State {
         }
         self.update_transect_rows();
         self.publish_transect();
+        self.cube_stays_in_front();
     }
 
     pub fn clear_transect(&mut self) {

@@ -11,7 +11,8 @@
 //! highlight is the block's filter (cube_values.rs): what is outside it is see-through here and dimmed on the map
 //! (the anomaly from the mean shares the map's anomaly one; the other anomalies and the changes keep their own).
 //!
-//! The block is cropped, made the map's ROI and marked with the pins in cube_place.rs.
+//! The block is cropped, made the map's ROI and marked with the pins in cube_place.rs; the map's transect is a wall
+//! in it (cube_curtain.rs).
 //!
 //! So that a slow GPU does not stutter, no submission is longer than a few ms (janus_gpu::cube_quality): the
 //! submissions are timed without waiting for them, one at a time; while the camera moves the picture is drawn
@@ -30,7 +31,7 @@ use janus_cube::CubeInfo;
 use janus_cube::multidim::format_g;
 use janus_gpu::cube_quality::{self, BUDGET_MS, Quality};
 use janus_gpu::cube3d::{
-    self, Camera, Crop, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Timing, WARM,
+    self, Camera, Crop, Paint, Picture, Projection, Quantity, Renderer, Show, Started, Surface, Timing, WARM,
 };
 use janus_gpu::{CLASS_LUT_SIZE, GpuTexture, Mode, colormaps};
 
@@ -44,6 +45,8 @@ use crate::display::{range_label, stretch_range};
 use crate::map::body_font;
 use crate::theme;
 
+#[path = "cube_curtain.rs"]
+mod curtain;
 #[path = "cube_place.rs"]
 mod place;
 
@@ -104,6 +107,10 @@ pub struct CubeView {
     area_values: [ValuesJob; 5],
     /// the crop, its handles (cube_place.rs)
     pub place: place::Place,
+    /// the transect as a wall (cube_curtain.rs)
+    pub curtain: curtain::Curtain,
+    /// when the tab was drawn last
+    drawn: Option<Instant>,
     /// the mode of the map's highlight when last looked at, and the quantity shown then
     highlight_seen: Option<Mode>,
     shown_of: Quantity,
@@ -215,6 +222,8 @@ impl Default for CubeView {
             values: Default::default(),
             area_values: Default::default(),
             place: Default::default(),
+            curtain: Default::default(),
+            drawn: None,
             highlight_seen: None,
             shown_of: Quantity::Value,
             wanted: None,
@@ -249,9 +258,9 @@ impl CubeView {
     /// --analysis cube:...: values, gaps, anomaly (month or mean: what it is from) or change (year or before: since
     /// when), az=DEG, el=DEG, zoom=Z, height=H, iso, top, south, east, cut, t=N (the date, from 1), range=LO:HI (the
     /// values shown), falls or low, rises or high (the 2 % at that end of an anomaly or a change), hide, dim (the
-    /// others), window (the panel in a window of its own), crop=X0:X1:Y0:Y1[:T0:T1] (overview voxels from 1, both
-    /// ends shown), roi (cropped to the ROI), fill, nofill, handles. Returns the date and the range of values asked
-    /// for, the program's to set.
+    /// others), curtain (the transect as a wall), window (the panel in a window of its own),
+    /// crop=X0:X1:Y0:Y1[:T0:T1] (overview voxels from 1, both ends shown), roi (cropped to the ROI), fill, nofill,
+    /// handles. Returns the date and the range of values asked for, the program's to set.
     pub fn apply(&mut self, spec: &str) -> (Option<usize>, Option<[f32; 2]>) {
         let (mut date, mut range) = (None, None);
         for part in spec.split(',').map(str::trim) {
@@ -269,6 +278,7 @@ impl CubeView {
                 ("falls" | "low", _) => self.wanted = Some(Wanted::Tail(false)),
                 ("rises" | "high", _) => self.wanted = Some(Wanted::Tail(true)),
                 ("cut", _) => self.cut = true,
+                ("curtain", _) => self.curtain.on = true,
                 ("hide", _) => self.hide = [Some(true); 5],
                 ("dim", _) => self.hide = [Some(false); 5],
                 ("window", _) => self.own_window = true,
@@ -333,6 +343,9 @@ struct Scene {
     complete: bool,
     /// the box shown (the crop)
     place: place::Shown,
+    /// the curtain's line in voxels (the block is not drawn then), and the date whose image is on the floor
+    wall: Option<Vec<[f32; 2]>>,
+    floor: Option<usize>,
     /// the date the map shows, and its slot
     date: usize,
     mark: Option<usize>,
@@ -511,6 +524,8 @@ struct Case {
     dim: bool,
     /// the block cropped so (and filling the room)
     crop: Option<Crop>,
+    /// the curtain along this line, instead of the block
+    wall: Option<Vec<[f32; 2]>>,
 }
 
 impl Case {
@@ -541,6 +556,8 @@ impl Case {
             crop: self.crop,
             filter: self.filter,
             dim: self.dim,
+            wall: self.wall.as_deref(),
+            floor: self.wall.as_ref().map(|_| scene.date),
             span: self.span,
             rays,
             bricks,
@@ -642,6 +659,7 @@ impl State {
             view.place.wants_roi = false;
         }
         let place = view.place.shown(&info, voxels);
+        let wall = view.curtain.on.then(|| curtain::line(&self.transect, &info, voxels)).flatten();
         let date = self.display.t.min(t - 1);
         let mark = axis.iter().position(|&d| d == Some(date));
         let cut = mark.filter(|_| view.cut).map(|m| m as u32 + 1);
@@ -809,6 +827,8 @@ impl State {
         Some(Scene {
             voxels,
             place,
+            floor: wall.as_ref().map(|_| date),
+            wall,
             info,
             axis,
             slots,
@@ -899,6 +919,7 @@ impl State {
     /// Analysis > Cube.
     pub(crate) fn cube_tab(&mut self, ui: &mut Ui) {
         let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return };
+        self.cube_view.drawn = Some(Instant::now());
         let scene = self.cube_scene(ui.ctx());
         if let Some(scene) = &scene {
             self.cube_take_wanted(ui.ctx(), scene);
@@ -1029,6 +1050,7 @@ impl State {
                  Dim on top: an older {what}, seen through its gaps.",
                 what = what
             ));
+            self.cube_curtain_controls(ui, scene.map(|s| s.info.as_ref()));
             if let Some(scene) = scene {
                 self.cube_place_controls(ui, scene);
             }
@@ -1259,6 +1281,8 @@ impl State {
             let filter = scene.filter.map(|r| (r.map(f32::to_bits), scene.dim));
             (scene.cut, filter, scene.span.map(f32::to_bits)).hash(&mut h);
             (scene.place.crop, scene.place.frame).hash(&mut h);
+            let wall = scene.wall.as_ref().map(|w| w.iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>());
+            (wall, scene.floor).hash(&mut h);
             if let Some(s) = &self.session {
                 (s.stats_gen, s.stats.is_some(), s.cube.as_ref().is_some_and(|c| c.is_half())).hash(&mut h);
             }
@@ -1287,6 +1311,7 @@ impl State {
         let mark = self.date_mark(&painter, scene, &projection, rect);
         draw_marks(&painter, scene, &projection, show, &at, mark.as_ref().map(Mark::label));
         draw_caption(&painter, scene, rect, &at);
+        curtain::draw_line(&painter, scene, &at);
         place::draw_pins(&painter, &self.cube_pin_marks(scene, &projection, rect));
         self.cube_menu(&resp, scene, &projection, rect, k);
         let dragging = self.cube_view.date_drag.is_some();
@@ -1337,7 +1362,8 @@ impl State {
         let c = scene.place.crop;
         // (a date outside the crop has no mark)
         let slot = scene.mark.filter(|&m| (c.lo[2] as usize..c.hi[2] as usize).contains(&m))?;
-        Some(cube_date::mark(painter, &scene.info, scene.date, slot, scene.cut.is_some(), &c, projection, rect))
+        let mark = cube_date::mark(painter, &scene.info, scene.date, slot, scene.cut.is_some(), &c, projection, rect);
+        Some(if scene.wall.is_some() { mark.quiet() } else { mark })
     }
 
     /// The pipelines, made in a thread of their own: compiling them takes most of a second on some backends.
@@ -1438,6 +1464,8 @@ impl State {
             crop: Some(scene.place.crop),
             filter: scene.filter,
             dim: scene.dim,
+            wall: scene.wall.as_deref(),
+            floor: scene.floor,
             span: scene.span,
             rays: 2,
             bricks: true,
@@ -1457,9 +1485,13 @@ impl State {
         let whole = f64::from(pixels[0]) * f64::from(pixels[1]);
         // (dimmed, the walk is the plain one)
         let filtered = scene.filter.is_some() && !scene.dim;
-        let last = view.quality.predict(cube_quality::view(gaps, filtered, wanted), whole * 4.0);
+        let kind = |bricks: bool| match &scene.wall {
+            Some(_) => cube_quality::CURTAIN,
+            None => cube_quality::view(gaps, filtered, bricks),
+        };
+        let last = view.quality.predict(kind(wanted), whole * 4.0);
         let preview = !shown && (moving || last.is_none_or(|ms| ms > BUDGET_MS));
-        let kind = cube_quality::view(gaps, filtered, ready);
+        let kind = kind(ready);
         if preview {
             // (drawn over whatever a still picture had done there)
             view.refine = None;
@@ -1599,7 +1631,8 @@ impl State {
             self.cube_view.clicked = Some((now, self.display.t));
             if !on_handle && !mark.as_ref().is_some_and(|m| m.takes(p)) {
                 let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
-                if let Some(hit) = self.cube_pick(scene, &projection, pixel) {
+                // (the floor is the image of the date shown)
+                if let Some(hit) = self.cube_pick(scene, &projection, pixel).filter(|h| h.surface != Surface::Floor) {
                     self.cube_go_to(ui.ctx(), hit.date);
                 }
             }
@@ -1660,6 +1693,8 @@ impl State {
             crop: Some(scene.place.crop),
             filter: scene.filter,
             dim: scene.dim,
+            wall: scene.wall.as_deref(),
+            floor: scene.floor,
         };
         cube_quantity::with_voxels([ov.w, ov.h], &layers, &scene.slots, &scene.refs, scene.of, |voxels| {
             cube3d::walk(voxels, &paint, projection.origin(at), projection.d)
@@ -1771,6 +1806,7 @@ impl State {
             filter,
             dim: false,
             crop: None,
+            wall: None,
         };
         // the middle half of the columns and rows
         let [w, h, n] = scene.voxels;
@@ -1783,6 +1819,10 @@ impl State {
             case("Gaps", Show::Gaps, None, None),
             Case { crop: Some(middle), ..case("Cropped", Show::Values, None, None) },
         ];
+        // (with --transect)
+        if let Some(wall) = curtain::line(&self.transect, &scene.info, scene.voxels) {
+            cases.push(Case { wall: Some(wall), ..case("Curtain", Show::Values, None, None) });
+        }
         if scene.no_differences.is_some() {
             return Some(cases);
         }
@@ -1820,6 +1860,7 @@ impl State {
                     filter,
                     dim: false,
                     crop: None,
+                    wall: None,
                 });
             }
         }
@@ -1841,6 +1882,29 @@ impl State {
             }
         }
         None
+    }
+
+    /// For the self-test: a point of the curtain's wall at another date than `t` and that date, and a point of the
+    /// floor; both clear of the date's mark.
+    pub(crate) fn cube_test_curtain(&mut self, ctx: &egui::Context, t: usize) -> Option<(Pos2, usize, Pos2)> {
+        let (scene, projection, rect, k) = self.cube_test_view(ctx)?;
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        let mark = self.date_mark(&painter, &scene, &projection, rect);
+        let (mut wall, mut floor) = (None, None);
+        for i in 0..40 * 40 {
+            let f = vec2((i % 40) as f32 + 0.5, (i / 40) as f32 + 0.5) / 40.0;
+            let p = rect.min + vec2(rect.width() * f.x, rect.height() * f.y);
+            if mark.as_ref().is_some_and(|m| m.takes(p)) {
+                continue;
+            }
+            let pixel = [(p.x - rect.min.x) * k.x, (p.y - rect.min.y) * k.y];
+            match self.cube_pick(&scene, &projection, pixel) {
+                Some(hit) if hit.surface == Surface::Floor => floor = floor.or(Some(p)),
+                Some(hit) if hit.surface != Surface::Block && hit.date != t => wall = wall.or(Some((p, hit.date))),
+                _ => {}
+            }
+        }
+        wall.zip(floor).map(|((p, date), floor)| (p, date, floor))
     }
 
     /// For the self-test: the filter the block is drawn with.
@@ -1983,7 +2047,10 @@ impl State {
         let mut longest = 0.0f64;
         for case in cases {
             let name = case.name;
-            let kind = cube_quality::view(case.show == Show::Gaps, case.filter.is_some() && !case.dim, true);
+            let kind = match &case.wall {
+                Some(_) => cube_quality::CURTAIN,
+                None => cube_quality::view(case.show == Show::Gaps, case.filter.is_some() && !case.dim, true),
+            };
             renderer.drop_bricks();
             let first = case.picture(scene, case.projection(scene, &Camera::isometric(), height, [1.0; 2]), 1, true);
             if case.of == Quantity::FromMonth {
@@ -2176,7 +2243,13 @@ fn draw_marks(
             line(at(box_corner(&whole, a)), at(box_corner(&whole, b)), 0.5, LINE.gamma_multiply(0.3));
         }
     }
-    for (a, b, faces) in EDGES {
+    // a curtain stands in an empty box: its 12 edges, thin
+    if scene.wall.is_some() {
+        for (a, b, _) in EDGES {
+            line(at(corner(a)), at(corner(b)), 0.7, LINE.gamma_multiply(0.5));
+        }
+    }
+    for (a, b, faces) in EDGES.into_iter().filter(|_| scene.wall.is_none()) {
         let seen = faces.iter().any(|&f| front[f]);
         if seen {
             line(at(corner(a)), at(corner(b)), 1.0, LINE.gamma_multiply(0.7));

@@ -97,6 +97,12 @@ fn distance(p: Pos2, [a, b]: [Pos2; 2]) -> f32 {
 }
 
 impl Mark {
+    /// The outline faint all around and not the pointer's (a curtain has the date across its wall); the grip stays.
+    pub fn quiet(mut self) -> Mark {
+        self.back.append(&mut self.front);
+        self
+    }
+
     /// The label's box.
     pub fn label(&self) -> Rect {
         self.label

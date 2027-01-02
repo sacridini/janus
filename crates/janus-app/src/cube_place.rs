@@ -488,7 +488,14 @@ impl State {
         let (width, height) = (scene.info.width.max(1), scene.info.height.max(1));
         let voxel = |p: usize, n: u32, of: usize| (p as u64 * u64::from(n) / of as u64) as u32;
         let pins = self.series.pins.iter().map(|p| (p.id, [voxel(p.x, w, width), voxel(p.y, h, height)], p.color));
-        pin_marks(pins, &scene.place.crop, scene.top(), projection, rect)
+        // with a curtain on the floor, where the image is (no side faces then)
+        let walled = scene.wall.is_some();
+        let top = if walled { scene.place.crop.lo[2] } else { scene.top() };
+        let mut marks = pin_marks(pins, &scene.place.crop, top, projection, rect);
+        if walled {
+            marks.iter_mut().for_each(|m| m.sides.clear());
+        }
+        marks
     }
 
     /// A right click on a voxel or a pin: its menu.
