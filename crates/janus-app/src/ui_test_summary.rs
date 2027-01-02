@@ -280,7 +280,8 @@ impl State {
                     self.analysis.show = false;
                 }
                 println!("[{:5.1} s] the summary's layers and files removed", t0.elapsed().as_secs_f64());
-                st.stage = 299;
+                // (then the cube of a stack, 490)
+                (st.stage, st.since) = (490, Some(Instant::now()));
             }
         }
         None

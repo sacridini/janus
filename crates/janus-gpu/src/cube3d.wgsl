@@ -26,7 +26,8 @@ struct Params {
     // the curtain: x its stretches, y 1: on; z the floor's slot from 1 (0: no floor); w 1: the first times alone
     wall: vec4<u32>,
     ground: vec4<f32>, // x, y a voxel's size on the ground
-    // the changes of class: x from, y to (-1: any); z 0: not changes, 1: the changes alone, 2: the rest grey
+    // the changes of class: x from, y to (-1: any); z 0: not changes, 1: the changes alone, 2: the rest grey; w 1:
+    // each slot's values are coloured by the slot's own range
     pair: vec4<i32>,
     stretches: array<vec4<f32>, 64>, // the ends of the curtain's stretches, in voxels
 };
@@ -36,8 +37,9 @@ struct Params {
 @group(0) @binding(2) var stats0: texture_2d<f32>;
 // per slot, bottom to top: x its date (-1: nothing there, a break of the spectrum, a date not read or out of the
 // season; -2: the space between two plates, not counted in looking back and casting no shadow); y what the
-// quantity needs: the calendar month (0 to 11), the date compared with (-1: none) or the lowest slot looked at
-@group(0) @binding(3) var<storage, read> slots: array<vec2<i32>>;
+// quantity needs: the calendar month (0 to 11), the date compared with (-1: none) or the lowest slot looked at; z, w
+// the bits of its date's own range, where each date has one (pair.w)
+@group(0) @binding(3) var<storage, read> slots: array<vec4<i32>>;
 // per brick of 4 x 4 x 4 voxels: x, y its least and largest value in 255 steps of the cube's range (rounded
 // outwards); z has nodata, w has a value
 @group(0) @binding(4) var bricks: texture_3d<f32>;
@@ -160,6 +162,18 @@ fn passes(v: f32) -> bool {
 // A colour dimmed to a dark grey, as the map draws a value outside the highlight (display.wgsl, `dimmed`).
 fn dimmed(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.06 + 0.3 * dot(c, vec3<f32>(0.299, 0.587, 0.114)));
+}
+
+// A value of slot `z` put where the colormap's range (u.range) has it: as it is, unless each date has a range of its
+// own. The filter looks at the value before this.
+fn scaled(v: f32, z: i32) -> f32 {
+    if (u.pair.w == 0) {
+        return v;
+    }
+    let s = slots[z];
+    let lo = bitcast<f32>(s.z);
+    let hi = bitcast<f32>(s.w);
+    return u.range.x + (v - lo) / (hi - lo) * (u.range.y - u.range.x);
 }
 
 fn map_color(v: f32) -> vec3<f32> {
@@ -320,6 +334,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
     }
     // where the others are dimmed: how much of what the pixel covers is in the range, and the mean of all of it
     var share = select(0.0, 1.0, passes(v));
+    v = scaled(v, cell.z);
     var all = v;
     if (axis != 2) {
         // where several dates fall within a pixel (and, once still, several columns): their mean around the hit,
@@ -351,10 +366,11 @@ fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
                     if (i < low || i >= high) { continue; }
                     let x = quantity_at(select(vec2<i32>(i, cell.y), vec2<i32>(cell.x, i), axis == 0), z);
                     if (is_nan(x)) { continue; }
-                    sum_all += x;
+                    let y = scaled(x, z);
+                    sum_all += y;
                     found_all += 1.0;
                     if (!passes(x)) { continue; }
-                    sum += x;
+                    sum += y;
                     found += 1.0;
                 }
             }
@@ -450,6 +466,7 @@ fn wall_color(cell: vec3<i32>, k: i32, along: f32, at: f32) -> vec3<f32> {
     }
     // the mean of the dates within the pixel, and once still of the voxels along the stretch (as on a side face)
     var share = select(0.0, 1.0, passes(v));
+    v = scaled(v, cell.z);
     var all = v;
     let n = f32(u.flags.w);
     let count = i32(min(tall / n + 0.5, 16.0 / n));
@@ -475,10 +492,11 @@ fn wall_color(cell: vec3<i32>, k: i32, along: f32, at: f32) -> vec3<f32> {
                 if (any(p < vec2<f32>(u.lo.xy)) || any(p >= vec2<f32>(u.hi.xy))) { continue; }
                 let x = quantity_at(vec2<i32>(p), z);
                 if (is_nan(x)) { continue; }
-                sum_all += x;
+                let y = scaled(x, z);
+                sum_all += y;
                 found_all += 1.0;
                 if (!passes(x)) { continue; }
-                sum += x;
+                sum += y;
                 found += 1.0;
             }
         }
@@ -564,7 +582,7 @@ fn curtain(o: vec3<f32>) -> vec4<f32> {
         }
         return vec4<f32>(c.rgb * FLOOR_LIGHT, 1.0);
     }
-    return vec4<f32>(map_color(v) * FLOOR_LIGHT, 1.0);
+    return vec4<f32>(map_color(scaled(v, z)) * FLOOR_LIGHT, 1.0);
 }
 
 // The first times: a pixel has one voxel at most, so the ray goes column by column (a series of hundreds of dates

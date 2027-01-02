@@ -329,7 +329,6 @@ impl State {
             crate::cube_view::TAB if info.encoding.is_some() || !info.embedding_tag.is_empty() => {
                 Some("not for embeddings")
             }
-            crate::cube_view::TAB if info.stack => Some("needs dates or a spectrum"),
             crate::cube_view::TAB if info.t() < 2 => Some("needs two dates or bands"),
             crate::terrain_view::TAB if info.encoding.is_some() || !info.embedding_tag.is_empty() => {
                 Some("not for embeddings")

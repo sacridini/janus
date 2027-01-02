@@ -6,7 +6,7 @@
 // slow GPU is never busy long with one.
 
 @group(0) @binding(0) var cube: texture_2d_array<f32>;
-@group(0) @binding(1) var<storage, read> slots: array<vec2<i32>>;
+@group(0) @binding(1) var<storage, read> slots: array<vec4<i32>>;
 @group(0) @binding(2) var out: texture_storage_3d<rgba8unorm, write>;
 @group(0) @binding(3) var stats0: texture_2d<f32>;
 struct Slab {

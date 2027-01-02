@@ -657,9 +657,19 @@ pub struct Paint<'a> {
     pub floor: Option<usize>,
     /// in Values, each pixel's voxel of the first time alone, coloured by its date
     pub first: Option<&'a FirstTimes>,
+    /// in Values, a range of its own for each date (by date): `range` then is only where they are put
+    pub ranges: Option<&'a [[f32; 2]]>,
 }
 
 impl Paint<'_> {
+    /// A value of `date` put where the colormap's range has it (cube3d.wgsl, `scaled`).
+    fn scaled(&self, v: f32, date: usize) -> f32 {
+        let Some(ranges) = self.ranges else { return v };
+        let [lo, hi] = own_range(ranges, date);
+        let [a, b] = widest(self.range);
+        a + (v - lo) / (hi - lo) * (b - a)
+    }
+
     /// The box as it is cropped and cut.
     fn shown(&self, v: &Voxels) -> Crop {
         Crop::shown(self.crop, self.cut, [v.w as u32, v.h as u32, v.slots.len() as u32])
@@ -903,6 +913,16 @@ fn norm(v: f32, range: [f32; 2]) -> f32 {
     ((v - range[0]) / (hi - range[0])).clamp(0.0, 1.0)
 }
 
+/// A range the shaders can divide by: one whose end is not above its start is widened a little.
+fn widest(r: [f32; 2]) -> [f32; 2] {
+    [r[0], if r[1] > r[0] { r[1] } else { r[0] + 1e-6 }]
+}
+
+/// The range of `date` among one range a date; the values' own where there is none.
+fn own_range(ranges: &[[f32; 2]], date: usize) -> [f32; 2] {
+    ranges.get(date).map_or([0.0, 1.0], |&r| widest(r))
+}
+
 /// A colour dimmed to a dark grey, as the map's shader draws a value outside the highlight (display.wgsl).
 fn dimmed(c: [f32; 3]) -> [f32; 3] {
     [0.06 + 0.3 * (c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114); 3]
@@ -995,6 +1015,7 @@ fn wall_color(
     let count = (tall / n + 0.5).min(MAX_AVERAGE / n) as i32;
     let cols = if rays > 1 { (wide / n + 0.5).clamp(1.0, MAX_COLUMNS) as i32 } else { 1 };
     let mut share = if paint.passes(value) { 1.0 } else { 0.0 };
+    value = paint.scaled(value, hit.date);
     let mut all = value;
     if count >= 2 || cols >= 2 {
         let count = count.max(1);
@@ -1017,12 +1038,13 @@ fn wall_color(
                 if x.is_nan() {
                     continue;
                 }
-                sum_all += x;
+                let y = paint.scaled(x, v.slots[z as usize] as usize);
+                sum_all += y;
                 k_all += 1.0;
                 if !paint.passes(x) {
                     continue;
                 }
-                sum += x;
+                sum += y;
                 k += 1.0;
             }
         }
@@ -1048,7 +1070,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
                     let c = class_color(table, hit.value);
                     [c[0], c[1], c[2]]
                 }
-                None => lut_color(paint.lut, norm(hit.value, paint.range)),
+                None => lut_color(paint.lut, norm(paint.scaled(hit.value, hit.date), paint.range)),
             };
             return colour.map(|c| c * FLOOR_LIGHT);
         }
@@ -1119,6 +1141,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     let cols = if rays > 1 { (wide / n + 0.5).clamp(1.0, MAX_COLUMNS) as i32 } else { 1 };
     // where the others are dimmed: how much of what the pixel covers is in the range, and the mean of all of it
     let mut share = if paint.passes(value) { 1.0 } else { 0.0 };
+    value = paint.scaled(value, hit.date);
     let mut all = value;
     if hit.axis != 2 && (count >= 2 || cols >= 2) {
         let count = count.max(1);
@@ -1138,12 +1161,13 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
                 if x.is_nan() {
                     continue;
                 }
-                sum_all += x;
+                let y = paint.scaled(x, v.slots[z as usize] as usize);
+                sum_all += y;
                 k_all += 1.0;
                 if !paint.passes(x) {
                     continue;
                 }
-                sum += x;
+                sum += y;
                 k += 1.0;
             }
         }
@@ -1255,6 +1279,8 @@ pub struct Picture<'a> {
     pub floor: Option<usize>,
     /// in Values, each pixel's voxel of the first time alone (Paint::first)
     pub first: Option<&'a FirstTimes>,
+    /// a range of its own for each date (Paint::ranges)
+    pub ranges: Option<&'a [[f32; 2]]>,
     /// the values' range over every date, by which the bricks keep theirs (a value outside it is never skipped)
     pub span: [f32; 2],
     /// rays along each side of a pixel (1 while the camera moves, 2 when still)
@@ -1289,9 +1315,14 @@ fn means_key(cube: &GpuCube, slots: &[i32], months: &[i32]) -> (u64, u64) {
     (cube.id, h.finish())
 }
 
-/// The slots as the shaders read them: the date and what the quantity needs.
-fn slot_pairs(slots: &[i32], refs: &[i32]) -> Vec<[i32; 2]> {
-    slots.iter().enumerate().map(|(k, &t)| [t, refs.get(k).copied().unwrap_or(-1)]).collect()
+/// The slots as the shaders read them: the date, what the quantity needs, and the bits of the date's own range.
+fn slot_pairs(slots: &[i32], refs: &[i32], ranges: Option<&[[f32; 2]]>) -> Vec<[i32; 4]> {
+    let slot = |(k, &t): (usize, &i32)| {
+        let own = ranges.zip(usize::try_from(t).ok()).map_or([0.0; 2], |(r, date)| own_range(r, date));
+        let [lo, hi] = own.map(|v| v.to_bits() as i32);
+        [t, refs.get(k).copied().unwrap_or(-1), lo, hi]
+    };
+    slots.iter().enumerate().map(slot).collect()
 }
 
 struct Means {
@@ -1408,7 +1439,7 @@ pub struct Renderer {
     no_means: wgpu::TextureView,
     bricks: Option<Bricks>,
     means: Option<Means>,
-    slots: Option<(Vec<[i32; 2]>, wgpu::Buffer)>,
+    slots: Option<(Vec<[i32; 4]>, wgpu::Buffer)>,
 }
 
 fn means_texture(d: &wgpu::Device, [w, h]: [u32; 2], layers: u32) -> wgpu::TextureView {
@@ -1635,7 +1666,7 @@ impl Renderer {
     pub fn bytes(&self) -> usize {
         self.bricks.as_ref().map_or(0, |b| b.bytes)
             + self.means.as_ref().map_or(0, |m| m.bytes)
-            + self.slots.as_ref().map_or(0, |s| s.0.len() * 8)
+            + self.slots.as_ref().map_or(0, |s| s.0.len() * 16)
             + size_of::<Params>()
     }
 
@@ -1735,8 +1766,8 @@ impl Renderer {
         row * u64::from(rows)
     }
 
-    fn upload_slots(&mut self, d: &wgpu::Device, slots: &[i32], refs: &[i32]) {
-        let pairs = slot_pairs(slots, refs);
+    fn upload_slots(&mut self, d: &wgpu::Device, slots: &[i32], refs: &[i32], ranges: Option<&[[f32; 2]]>) {
+        let pairs = slot_pairs(slots, refs, ranges);
         if self.slots.as_ref().is_none_or(|s| s.0 != pairs) {
             let buffer = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("cube slots"),
@@ -1767,7 +1798,7 @@ impl Renderer {
             let bytes = count.iter().map(|&n| n as usize).product::<usize>() * 4;
             self.bricks = Some(Bricks { key, view, count, made: 0, bytes });
         }
-        self.upload_slots(d, p.slots, p.refs);
+        self.upload_slots(d, p.slots, p.refs, p.ranges);
         let (Some(bricks), Some((_, slots))) = (&mut self.bricks, &self.slots) else { return 0 };
         if bricks.made >= count[2] {
             return 0;
@@ -1868,7 +1899,7 @@ impl Renderer {
         let Some(target) = gpu.targets.get(&slot) else { return false };
         let d = &gpu.device;
         let mut enc = d.create_command_encoder(&Default::default());
-        self.upload_slots(d, p.slots, p.refs);
+        self.upload_slots(d, p.slots, p.refs, p.ranges);
         let Some((_, slots)) = &self.slots else { return false };
         let view = cube.texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -1936,7 +1967,12 @@ impl Renderer {
             hi: [part.hi[0], part.hi[1], part.hi[2], 0],
             wall: [count, u32::from(p.wall.is_some()), floor, u32::from(p.first.is_some())],
             ground: [voxel[0], voxel[1], 0.0, 0.0],
-            pair: [p.pair[0], p.pair[1], if p.of.is_change() { 1 + i32::from(p.dim) } else { 0 }, 0],
+            pair: [
+                p.pair[0],
+                p.pair[1],
+                if p.of.is_change() { 1 + i32::from(p.dim) } else { 0 },
+                i32::from(p.ranges.is_some()),
+            ],
             stretches,
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));

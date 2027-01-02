@@ -171,12 +171,15 @@ impl State {
     /// "Full resolution", among the crop's controls: a toggle, and what is being read. `window`: the crop's pixels
     /// (x0, y0, x1, y1).
     pub(super) fn cube_full_controls(&mut self, ui: &mut egui::Ui, window: [i64; 4]) {
+        let what = self.session.as_ref().map_or("date", |s| if s.info.stack { "band" } else { "date" });
         let mut on = self.cube_full.on;
         let why = if on { None } else { self.cube_full_why_not(window) };
         let button = ui
             .add_enabled_ui(why.is_none(), |ui| ui.toggle_value(&mut on, "Full resolution"))
             .inner
-            .on_hover_text("The cropped area read from the files at full resolution, every date: a voxel a pixel")
+            .on_hover_text(format!(
+                "The cropped area read from the files at full resolution, every {what}: a voxel a pixel"
+            ))
             .on_disabled_hover_text(why.unwrap_or_default());
         self.cube_full.seen = button.rect;
         if button.changed() {

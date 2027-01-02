@@ -1792,6 +1792,10 @@ series before analysing it; the guide is
   shows them.
 - A spectrum is a block of its bands by wavelength, without *Anomaly*,
   *Change*, *First time only* or *Summary*.
+- The bands of one image (a stack) are plates too, the first on top, each in
+  its own range, with *Values* and *Gaps* only: which bands have holes, stripes,
+  clouds or edges the others do not, and which look alike. The Display panel's
+  *Per-date range* colours a series the same way, each date in its own range.
 
 **View → Analysis → Terrain** drapes the map's image (values, classes or
 composite) on an elevation model: the *Copernicus DEM* (GLO-30, or GLO-90 where

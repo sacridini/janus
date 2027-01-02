@@ -16,6 +16,8 @@ mod alerts;
 mod animation;
 #[path = "ui_test_ard.rs"]
 mod ard;
+#[path = "ui_test_cube_bands.rs"]
+mod bands_check;
 #[path = "ui_test_basemap.rs"]
 mod basemap;
 #[path = "ui_test_calc_detach.rs"]
@@ -1176,6 +1178,7 @@ impl State {
                 return r;
             }
             470..=473 => return self.test_summary(st, t0, ctx),
+            490 => return self.test_cube_bands(st, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),

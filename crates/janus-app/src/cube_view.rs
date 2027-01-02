@@ -53,6 +53,8 @@ use crate::theme;
 
 #[path = "cube_areas.rs"]
 mod areas;
+#[path = "cube_bands.rs"]
+pub(crate) mod bands;
 #[path = "cube_classes.rs"]
 mod classes;
 #[path = "cube_curtain.rs"]
@@ -156,6 +158,8 @@ pub struct CubeView {
     values: [ValuesJob; 7],
     /// the same of a cropped block's columns and rows, for the histogram (the colours keep the whole's range)
     area_values: [ValuesJob; 7],
+    /// a range a date (cube_bands.rs)
+    own_ranges: ValuesJob<bands::Taken>,
     /// the crop, its handles (cube_place.rs)
     pub place: place::Place,
     /// the transect as a wall (cube_curtain.rs)
@@ -293,6 +297,7 @@ impl Default for CubeView {
             filters: [None; 7],
             values: Default::default(),
             area_values: Default::default(),
+            own_ranges: Default::default(),
             place: Default::default(),
             curtain: Default::default(),
             wants_full: false,
@@ -331,6 +336,7 @@ impl CubeView {
     /// The block takes other data: a sample of a crop of the old one still under way is not waited for.
     fn forget_area(&mut self) {
         self.area_values = Default::default();
+        self.own_ranges = Default::default();
         self.classes.forget();
     }
 
@@ -448,6 +454,8 @@ struct Scene {
     /// an anomaly's or a change's sample, once taken (without it nothing is drawn)
     sample: Option<Arc<Values>>,
     ready: bool,
+    /// a range of its own for each date of the values (cube_bands.rs)
+    own: Option<Arc<Vec<[f32; 2]>>>,
     ground: [f64; 2],
     north: bool,
     range: [f32; 2],
@@ -475,6 +483,17 @@ struct Scene {
 }
 
 impl Scene {
+    /// A range a date, where each date has one.
+    fn ranges(&self) -> Option<&[[f32; 2]]> {
+        self.own.as_deref().map(Vec::as_slice)
+    }
+
+    /// The one range that colours what is beside the block (a histogram's bars, the profile's): with a range a date,
+    /// the date's the map shows.
+    fn shared_range(&self) -> [f32; 2] {
+        self.ranges().and_then(|r| r.get(self.date)).copied().unwrap_or(self.range)
+    }
+
     /// The slot under which the block ends: its crop's top, or the date it is cut at.
     fn top(&self) -> u32 {
         let c = self.place.crop;
@@ -551,7 +570,7 @@ fn ticks(info: &CubeInfo, axis: &[Option<usize>], least: f64, plates: bool) -> V
                 let layer = &info.layers[d];
                 out.push(if info.spectral {
                     (at, format!("{:.0} nm", layer.time))
-                } else if info.time_is_date {
+                } else if info.time_is_date || info.stack {
                     (at, layer.label.clone())
                 } else {
                     (at, (d + 1).to_string())
@@ -594,6 +613,9 @@ fn ticks(info: &CubeInfo, axis: &[Option<usize>], least: f64, plates: bool) -> V
             out.sort_by(|a, b| a.0.total_cmp(&b.0));
             out
         });
+    }
+    if info.stack {
+        return bands::band_ticks(info, axis, least);
     }
     // a few dates: each one, where the labels fit; else every so many
     let dates = || {
@@ -695,6 +717,7 @@ impl Case {
             wall: self.wall.as_deref(),
             floor: self.wall.as_ref().map(|_| scene.date),
             first: self.first.as_deref(),
+            ranges: scene.ranges().filter(|_| self.of == Quantity::Value),
             span: self.span,
             rays,
             bricks,
@@ -768,12 +791,14 @@ impl State {
             && src.uploaded.iter().all(|&u| u)
             && !self.cube_view.profile.busy()
             && self.cube_view.area_values.iter().all(|j| !j.busy())
+            && !self.cube_view.own_ranges.busy()
             && !self.cube_view.classes.busy()
             && !self.cube_view.summary.busy()
             && (self.cube_view.view != View::Gaps || src.stats.is_some())
     }
 
     fn cube_scene(&mut self, ctx: &egui::Context) -> Option<Scene> {
+        let taken_ranges = self.cube_own_ranges(ctx);
         let class_table = self.cube_class_table();
         let s = self.session.as_ref()?;
         let src = detail::source(s, &self.cube_full);
@@ -782,17 +807,17 @@ impl State {
         let (ov, t) = (src.overview, info.t());
         let runs = if info.spectral { janus_cube::spectral::plot_runs(&info) } else { vec![(0, t)] };
         let gap = ((t as f32 * 0.03).round() as usize).max(1);
-        let solid = cube3d::axis_slots(&runs, info.spectral, gap);
+        // (a spectrum's shortest wavelength and a stack's first band on top, as a list reads)
+        let first_on_top = info.spectral || info.stack;
+        let solid = cube3d::axis_slots(&runs, first_on_top, gap);
         // (the window's voxels across and down: the curtain's line and the ROI are in them)
         let grid = place::Grid { window: src.window, voxels: [ov.w as u32, ov.h as u32] };
         let wall = self.cube_view.curtain.on.then(|| curtain::line(&self.transect, &info, grid)).flatten();
         // (a curtain is a section through time: in plates it would be thin ribbons apart from one another)
-        let plates = PLATES.contains(&t) && wall.is_none() && self.cube_view.plates.unwrap_or(t <= PLATES_ALONE);
-        let axis = if plates {
-            cube3d::plate_slots(&runs, info.spectral, PLATE_SPACE, 2 * PLATE_SPACE)
-        } else {
-            solid.clone()
-        };
+        let alone = if info.stack { bands::STACK_PLATES } else { PLATES_ALONE };
+        let plates = PLATES.contains(&t) && wall.is_none() && self.cube_view.plates.unwrap_or(t <= alone);
+        let axis =
+            if plates { cube3d::plate_slots(&runs, first_on_top, PLATE_SPACE, 2 * PLATE_SPACE) } else { solid.clone() };
         let slots: Vec<i32> = axis
             .iter()
             .map(|d| match *d {
@@ -837,9 +862,12 @@ impl State {
             let dates = axis[of.lo[2] as usize..of.hi[2] as usize].iter().flatten().count();
             (PLATE_HEIGHT * dates as f32).clamp(HEIGHT, 2.0)
         });
-        let classes_on = self.classes.on();
+        // (a stack's classes are of one of its bands: its block keeps the values' colours)
+        let classes_on = self.classes.on() && !info.stack;
         // what a voxel shows
-        let no_differences = if info.spectral {
+        let no_differences = if info.stack {
+            Some("A stack's bands are not dates: nothing to compare")
+        } else if info.spectral {
             Some("A spectrum has no dates to compare")
         } else if classes_on {
             Some("Classes are not numbers to subtract")
@@ -935,12 +963,13 @@ impl State {
         let mut key = std::collections::hash_map::DefaultHasher::new();
         (info.id, s.s.overview.layers_done(), self.display.stretch.key(), s.stats_gen).hash(&mut key);
         let key = key.finish();
-        let classes = self.classes.lut.clone().filter(|_| self.classes.on());
+        let classes = self.classes.lut.clone().filter(|_| classes_on);
         // the map's range when it is one for every date, else one taken from every date
         let mode = if numbers { Mode::Anomaly } else { Mode::Value };
         let r = self.display.ranges[mode as usize];
-        // (cut at a date, the top is the map's image: in its colours even with a range a date)
-        let maps = r.is_set() && (!self.display.per_date_range || cut.is_some());
+        // (cut at a date, the top is the map's image: in its colours even with a range a date; one typed is for every
+        // date)
+        let maps = r.is_set() && (!self.display.per_date_range || r.manual || cut.is_some());
         let range = if !numbers {
             if maps {
                 [r.lo, r.hi]
@@ -967,10 +996,13 @@ impl State {
                 })
             }
         };
-        let filter = view.filters[of as usize].filter(|_| show == Show::Values && !classes_on);
+        // (no filter of a stack: one histogram of bands of different units says nothing)
+        let filter = view.filters[of as usize].filter(|_| show == Show::Values && !classes_on && !info.stack);
         // "First time only": what there is to find the first of
         let hidden = classes_on && self.classes.list.iter().any(|c| !c.visible);
-        let no_first = if info.spectral {
+        let no_first = if info.stack {
+            Some("A stack's bands are not dates")
+        } else if info.spectral {
             Some("A spectrum's bands are not dates")
         } else if t < 2 {
             Some("Needs two dates")
@@ -1053,6 +1085,18 @@ impl State {
         } else {
             view.firsts = Default::default();
         }
+        // a range a date of the values, put where 0 to 1 is
+        let mut own = None;
+        let mut range = range;
+        if of == Quantity::Value
+            && show == Show::Values
+            && classes.is_none()
+            && !first_on
+            && let Some(taken) = taken_ranges
+        {
+            ready &= taken.is_some();
+            (own, range) = (taken, [0.0, 1.0]);
+        }
         let first_cmap = first_on.then(|| self.display.cmap[Mode::Value as usize]);
         let rgb = rgb.filter(|_| !first_on);
         Some(Scene {
@@ -1082,6 +1126,7 @@ impl State {
             run_field,
             sample,
             ready,
+            own,
             ground,
             north,
             range,
@@ -1211,6 +1256,11 @@ impl State {
         if scene.show != Show::Values {
             return;
         }
+        if scene.info.stack {
+            ui.weak("Each band in its own range: no filter by value.");
+            self.cube_first_ui(ui, scene);
+            return;
+        }
         if scene.classes.is_some() {
             if scene.of.is_change() {
                 self.cube_changes_ui(ui, scene, width);
@@ -1229,7 +1279,7 @@ impl State {
             View::Values | View::Gaps => ("Values", None),
         };
         let style = FilterStyle { what, tails, signed: scene.of != Quantity::Value, cmap: scene.cmap };
-        let asked = self.cube_values_ui(ui, &values, scene.filter, !scene.dim, scene.range, width, &style);
+        let asked = self.cube_values_ui(ui, &values, scene.filter, !scene.dim, scene.shared_range(), width, &style);
         self.cube_first_ui(ui, scene);
         if let Asked::Hide(hide) = asked {
             self.cube_view.hide[scene.of as usize] = Some(hide);
@@ -1244,7 +1294,7 @@ impl State {
 
     /// What is shown. `column`: beside the block, where the camera's controls come after the filter.
     fn cube_controls(&mut self, ui: &mut Ui, column: bool, scene: Option<&Scene>) {
-        let spectral = scene.is_some_and(|s| s.info.spectral);
+        let bands = scene.is_some_and(|s| s.info.spectral || s.info.stack);
         let shown = scene.map_or(self.cube_view.view, |s| s.view);
         let no_differences = scene.and_then(|s| s.no_differences);
         let no_change = scene.and_then(|s| s.no_change);
@@ -1262,13 +1312,18 @@ impl State {
                     view.view = choice;
                 }
             };
+            let own = scene.is_some_and(|s| s.info.stack);
             radio(
                 ui,
                 View::Values,
                 "Values",
                 None,
-                "Every valid value, in the map's colours and range; nodata is see-through.\n\
-                 Classes: those hidden in the legend are see-through too.",
+                if own {
+                    "Every valid value, each band in the range the map gives it; nodata is see-through."
+                } else {
+                    "Every valid value, in the map's colours and range; nodata is see-through.\n\
+                     Classes: those hidden in the legend are see-through too."
+                },
             );
             radio(
                 ui,
@@ -1307,24 +1362,26 @@ impl State {
                     reference_choice(ui, view, scene);
                 }
             }
-            let what = if spectral { "band" } else { "date" };
+            let what = if bands { "band" } else { "date" };
             if let Some(scene) = scene.filter(|s| PLATES.contains(&s.info.t())) {
                 let mut on = scene.plates;
                 let button = ui
                     .add_enabled_ui(scene.wall.is_none(), |ui| ui.toggle_value(&mut on, "Plates"))
                     .inner
                     .on_hover_text(format!("Each {what} a plate of its own, apart from the others"))
-                    .on_disabled_hover_text("The curtain is a section through time: the dates stay together");
+                    .on_disabled_hover_text(format!(
+                        "The curtain is a section through the {what}s: they stay together"
+                    ));
                 view.seen_plates = button.rect;
                 if button.changed() {
                     (view.plates, view.height) = (Some(on), None);
                     ui.ctx().request_repaint();
                 }
             }
+            let under = if bands { "another" } else { "an older" };
             ui.checkbox(&mut view.cut, format!("Cut at the {what}")).on_hover_text(format!(
                 "The {what}s above the one the map shows hidden: the top of the block is its image.\n\
-                 Dim on top: an older {what}, seen through its gaps.",
-                what = what
+                 Dim on top: {under} {what}, seen through its gaps."
             ));
             self.cube_curtain_controls(ui, scene.map(|s| s.info.as_ref()));
             if let Some(scene) = scene {
@@ -1373,13 +1430,19 @@ impl State {
                 view.own_window = true;
                 ui.ctx().request_repaint();
             }
-            ui.weak("(?)").on_hover_text(
+            let bands = scene.is_some_and(|s| s.info.stack);
+            ui.weak("(?)").on_hover_text(if bands {
+                "Left drag: turn. Middle drag or Shift + drag: move. Wheel: zoom at the pointer.\n\
+                 Double click: back to the isometric view. Hover: the pixel, band and value.\n\
+                 Click: go to that voxel's band. Drag the band's grip or outline: change the band.\n\
+                 The first band on top; each band in the range the map gives it."
+            } else {
                 "Left drag: turn. Middle drag or Shift + drag: move. Wheel: zoom at the pointer.\n\
                  Double click: back to the isometric view. Hover: the pixel, date and value.\n\
                  Click: go to that voxel's date. Drag the date's grip or outline: change the date.\n\
                  Equal steps between dates, the newest on top (a spectrum: the shortest wavelength\n\
-                 on top); an orange mark on the edge where an interval is much longer than usual.",
-            );
+                 on top); an orange mark on the edge where an interval is much longer than usual."
+            });
         });
     }
 
@@ -1400,7 +1463,9 @@ impl State {
         };
         // (the first times: a scale of dates in place of the values')
         let dated = scene.first.is_some();
-        let scale = scene.show == Show::Values && (scene.classes.is_none() || dated) && scene.ready;
+        // (with a range a date there is no one scale of the colours)
+        let one_scale = scene.show == Show::Values && scene.own.is_none();
+        let scale = one_scale && (scene.classes.is_none() || dated) && scene.ready;
         let label = {
             let info = scene.info.clone();
             let of = scene.of;
@@ -1426,7 +1491,9 @@ impl State {
         // the time profile where the block keeps its room beside it (classes have no numbers to profile)
         let profile_w = cube_profile::width(ui);
         let room = avail.x - scale_w - profile_w - ui.spacing().item_spacing.x;
-        let profile = card.is_none() && scene.classes.is_none() && room >= 300.0 * crate::fit::scale_of(ui.ctx());
+        // (of a stack only the share missing by band: a mean over bands of different units says nothing)
+        let numbers = scene.classes.is_none() && !(scene.info.stack && scene.show == Show::Values);
+        let profile = card.is_none() && numbers && room >= 300.0 * crate::fit::scale_of(ui.ctx());
         // classes have no numbers to profile: their areas take its place
         let areas_w = areas::width(ui);
         let areas_room = avail.x - areas_w - ui.spacing().item_spacing.x - scale_w;
@@ -1488,7 +1555,7 @@ impl State {
             gaps: scene.show == Show::Gaps,
             filter: scene.filter,
             cmap: scene.cmap,
-            range: scene.range,
+            range: scene.shared_range(),
             mark: scene.mark,
         };
         if let Some(z) = self.cube_view.profile.show(ui, size, &input)
@@ -1533,10 +1600,9 @@ impl State {
             ui.painter().rect_filled(r, 2.0, Color32::from_rgb(WARM[0], WARM[1], WARM[2]));
             let mut text = format!("{} of the values are missing", percent(share));
             if never > 0.0 {
-                text += &format!(
-                    "; {} of the pixels have no value at any date (left see-through, not counted)",
-                    percent(never)
-                );
+                let any = if scene.info.spectral || scene.info.stack { "in any band" } else { "at any date" };
+                text +=
+                    &format!("; {} of the pixels have no value {any} (left see-through, not counted)", percent(never));
             }
             ui.label(text);
         });
@@ -1601,6 +1667,7 @@ impl State {
             // (of classes' changes: which, and the rest grey or hidden; of the first times: which were found)
             (scene.pair, scene.dim, scene.first.as_ref().map(|f| f.times.id()), scene.first_cmap).hash(&mut h);
             scene.range.map(f32::to_bits).hash(&mut h);
+            scene.ranges().map(|r| r.iter().map(|r| r.map(f32::to_bits)).collect::<Vec<_>>()).hash(&mut h);
             bg.map(f32::to_bits).hash(&mut h);
             scene.classes.as_ref().map(|c| Arc::as_ptr(c) as usize).hash(&mut h);
             scene.rgb.map(|(b, r)| (b, r.map(f32::to_bits))).hash(&mut h);
@@ -1793,6 +1860,7 @@ impl State {
             wall: scene.wall.as_deref(),
             floor: scene.floor,
             first: scene.first.as_ref().map(|f| &f.times),
+            ranges: scene.ranges(),
             span: scene.span,
             rays: 2,
             bricks: true,
@@ -2014,6 +2082,7 @@ impl State {
             wall: scene.wall.as_deref(),
             floor: scene.floor,
             first: scene.first.as_ref().map(|f| &f.times),
+            ranges: scene.ranges(),
         };
         let (size, slots, refs) = ([ov.w, ov.h], &scene.slots, &scene.refs);
         cube_quantity::with_voxels(size, &layers, slots, refs, scene.of, scene.pair, |voxels| {
@@ -2023,7 +2092,8 @@ impl State {
 
     /// The map's class table as the CPU reads it: a hidden class is see-through.
     fn cube_class_table(&self) -> Option<Vec<u8>> {
-        self.classes.on().then(|| {
+        let stack = self.session.as_ref().is_some_and(|s| s.info.stack);
+        (self.classes.on() && !stack).then(|| {
             let mut table = [128u8, 128, 128, 255].repeat(CLASS_LUT_SIZE as usize);
             for c in self.classes.list.iter().filter(|c| c.value >= 0 && (c.value as u32) < CLASS_LUT_SIZE) {
                 table[c.value as usize * 4 + 3] = if c.visible { 255 } else { 0 };
@@ -2120,7 +2190,7 @@ impl State {
             if info.spectral {
                 lines.push(format!("{:.1} nm", info.layers[hit.date].time));
             }
-            if self.classes.on() && scene.show == Show::Values {
+            if self.classes.on() && !info.stack && scene.show == Show::Values {
                 lines.extend(self.cube_describe_class(scene, hit));
                 return lines;
             }
@@ -2130,11 +2200,12 @@ impl State {
             }
             lines.push(if hit.value.is_nan() {
                 "no data".to_string()
-            } else if self.classes.on() {
+            } else if self.classes.on() && !info.stack {
                 format!("class {}", self.classes.name_of(hit.value))
             } else {
                 format!("value {}{}", format_g(f64::from(hit.value), 6), unit(info))
             });
+            lines.extend(scene.ranges().and_then(|r| bands::range_line(info, r, hit.date)));
         }
         lines
     }

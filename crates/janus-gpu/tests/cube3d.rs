@@ -151,6 +151,7 @@ fn the_shader_draws_what_the_cpu_walks() {
                     wall: None,
                     floor: None,
                     first: None,
+                    ranges: None,
                 };
                 for (az, el) in ANGLES {
                     for rays in [1, 2] {
@@ -175,6 +176,7 @@ fn the_shader_draws_what_the_cpu_walks() {
                             wall: None,
                             floor: None,
                             first: None,
+                            ranges: None,
                             span,
                             rays,
                             bricks: false,
@@ -248,6 +250,7 @@ fn the_top_has_the_map_colours() {
             wall: None,
             floor: None,
             first: None,
+            ranges: None,
             span: [0.0, 1.0],
             rays: 1,
             bricks: true,
@@ -308,6 +311,7 @@ fn bands_and_slabs_give_the_same_picture() {
             wall: None,
             floor: None,
             first: None,
+            ranges: None,
             span,
             rays: 2,
             bricks: true,
@@ -416,6 +420,7 @@ fn anomalies_and_changes_are_the_same_on_both() {
                     wall: None,
                     floor: None,
                     first: None,
+                    ranges: None,
                 };
                 for (az, el) in ANGLES {
                     for rays in [1, 2] {
@@ -440,6 +445,7 @@ fn anomalies_and_changes_are_the_same_on_both() {
                             wall: None,
                             floor: None,
                             first: None,
+                            ranges: None,
                             span: [-0.6, 0.6],
                             rays,
                             bricks: false,
@@ -501,6 +507,7 @@ fn means_in_bands_give_the_same_picture() {
         wall: None,
         floor: None,
         first: None,
+        ranges: None,
         span: [-0.6, 0.6],
         rays: 2,
         bricks: true,
@@ -608,6 +615,7 @@ fn a_cropped_box_is_the_same_on_both() {
                         wall: None,
                         floor: None,
                         first: None,
+                        ranges: None,
                     };
                     // in the whole box's place, and framed on the cropped one
                     for framed in [false, true] {
@@ -640,6 +648,7 @@ fn a_cropped_box_is_the_same_on_both() {
                                 wall: None,
                                 floor: None,
                                 first: None,
+                                ranges: None,
                                 span,
                                 rays,
                                 bricks: false,
@@ -758,6 +767,7 @@ fn a_curtain_is_the_same_on_both() {
                         wall: Some(wall),
                         floor,
                         first: None,
+                        ranges: None,
                     };
                     for (a, (az, el)) in ANGLES.into_iter().enumerate() {
                         let rays = if (a + j + k).is_multiple_of(2) { 1 } else { 2 };
@@ -782,6 +792,7 @@ fn a_curtain_is_the_same_on_both() {
                             wall: Some(wall),
                             floor,
                             first: None,
+                            ranges: None,
                             span,
                             rays,
                             bricks: true,
@@ -929,6 +940,7 @@ fn plates_are_the_same_on_both() {
                     wall: curtain.then_some(wall.as_slice()),
                     floor,
                     first: None,
+                    ranges: None,
                 };
                 for (az, el) in ANGLES {
                     for rays in [1, 2] {
@@ -953,6 +965,7 @@ fn plates_are_the_same_on_both() {
                             wall: paint.wall,
                             floor,
                             first: None,
+                            ranges: None,
                             span,
                             rays,
                             bricks: false,
@@ -1009,6 +1022,7 @@ fn every_plate_is_lit_as_a_face() {
             wall: None,
             floor: None,
             first: None,
+            ranges: None,
         };
         // the colour of the box's middle seen from above, and the date it is of
         let colour = |top: &[f32]| {
@@ -1074,6 +1088,7 @@ fn classes_are_never_mixed() {
             wall: curtain.then_some(wall.as_slice()),
             floor: None,
             first: None,
+            ranges: None,
         };
         for (az, el) in ANGLES {
             let projection = Projection::new(&Camera::looking_from(az, el), &shape, image.map(|v| v as f32));
@@ -1097,6 +1112,7 @@ fn classes_are_never_mixed() {
                 wall: paint.wall,
                 floor: None,
                 first: None,
+                ranges: None,
                 span: [3.0, 39.0],
                 rays: 1,
                 bricks: true,
@@ -1198,6 +1214,7 @@ fn the_changes_of_class_are_the_same_on_both() {
                             wall: curtain.then_some(wall.as_slice()),
                             floor: curtain.then_some(5),
                             first: None,
+                            ranges: None,
                         };
                         for (k, (az, el)) in ANGLES.into_iter().enumerate() {
                             let camera = Camera::looking_from(az, el);
@@ -1221,6 +1238,7 @@ fn the_changes_of_class_are_the_same_on_both() {
                                 wall: paint.wall,
                                 floor: paint.floor,
                                 first: None,
+                                ranges: None,
                                 span: [0.0, 3.0],
                                 rays: 1 + (k as u32 & 1),
                                 bricks: false,
@@ -1328,6 +1346,7 @@ fn the_first_times_are_the_same_on_both() {
                     wall: curtain.then_some(wall.as_slice()),
                     floor: curtain.then_some(5),
                     first: Some(&first),
+                    ranges: None,
                 };
                 for (k, (az, el)) in ANGLES.into_iter().enumerate() {
                     let camera = Camera::looking_from(az, el);
@@ -1351,6 +1370,7 @@ fn the_first_times_are_the_same_on_both() {
                         wall: paint.wall,
                         floor: paint.floor,
                         first: Some(&first),
+                        ranges: None,
                         span: [0.0, if categorical { 3.0 } else { 1.0 }],
                         rays: 1 + (k as u32 & 1),
                         bricks: false,
@@ -1371,4 +1391,114 @@ fn the_first_times_are_the_same_on_both() {
         }
     }
     assert!(drawn == 192 && there[0] > 1000 && there[1] > 100, "{drawn}, {there:?}");
+}
+
+/// Each date with a range of its own (a stack's bands, "Per-date range"): dates of very different scales.
+#[test]
+fn a_range_a_date_is_the_same_on_both() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let mut renderer = Renderer::new(&gpu);
+    let lut = colormaps::all()[colormaps::VIRIDIS].lut();
+    // scales from hundredths to thousands, some of them below 0
+    fn scale(t: usize) -> (f32, f32) {
+        [(-0.5, 0.01), (0.0, 1.0), (100.0, 50.0), (-3000.0, 4000.0), (5.0, 0.5), (1e4, 2e3)][t % 6]
+    }
+    fn banded(t: usize, x: usize, y: usize) -> f32 {
+        let (from, by) = scale(t);
+        from + by * value(t, x, y)
+    }
+    let mut drawn = 0;
+    // a few dates (lines between them, plates too), and many dates and voxels in a pixel (means across dates)
+    for ([w, h, t], image) in [([W, H, 6], [240u32, 180]), ([8 * W, 8 * H, 60], [80, 60])] {
+        let (c, layers) = cube(&gpu, [w, h, t], banded);
+        let ranges: Vec<[f32; 2]> = (0..t).map(|d| (scale(d).0, scale(d).0 + scale(d).1)).map(Into::into).collect();
+        let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
+        let span = span_of(&layers);
+        let wall = [[3.0, 5.0], [w as f32 - 2.0, h as f32 - 5.0]];
+        for plated in [false, true] {
+            let slots = if plated { plates(&[(0, t)], true) } else { slots(&[(0, t)], true) };
+            if plated && t > 6 {
+                continue;
+            }
+            let voxels =
+                Voxels { w, h, slots: &slots, layers: &refs, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
+            let shape = Shape::new([w as u32, h as u32, slots.len() as u32], [240.0, 180.0], 0.7);
+            let cut = Some(slots.len() as u32 * 2 / 3);
+            // (the filter's values are the data's own, whatever the colours')
+            let filter = Some([0.2, 60.0]);
+            for (cut, filter, dim, curtain) in [
+                (None, None, false, false),
+                (cut, None, false, false),
+                (None, filter, false, false),
+                (None, filter, true, false),
+                (None, None, false, true),
+            ] {
+                let paint = Paint {
+                    show: Show::Values,
+                    of: Quantity::Value,
+                    range: [0.0, 1.0],
+                    lut: &lut,
+                    classes: None,
+                    rgb: None,
+                    bg: BG,
+                    cut,
+                    crop: None,
+                    filter,
+                    dim,
+                    wall: curtain.then_some(wall.as_slice()),
+                    floor: curtain.then_some(1),
+                    first: None,
+                    ranges: Some(&ranges),
+                };
+                for (az, el) in ANGLES {
+                    for rays in [1, 2] {
+                        let projection =
+                            Projection::new(&Camera::looking_from(az, el), &shape, image.map(|v| v as f32));
+                        let picture = Picture {
+                            projection,
+                            slots: &slots,
+                            show: paint.show,
+                            of: paint.of,
+                            refs: &[],
+                            pair: [-1; 2],
+                            range: paint.range,
+                            cmap: colormaps::VIRIDIS,
+                            classes: None,
+                            rgb: None,
+                            bg: BG,
+                            cut,
+                            crop: None,
+                            filter,
+                            dim,
+                            wall: paint.wall,
+                            floor: paint.floor,
+                            first: None,
+                            ranges: paint.ranges,
+                            span,
+                            rays,
+                            bricks: true,
+                        };
+                        renderer.draw(&mut gpu, 0, image, &c, &picture);
+                        let (_, _, px) = gpu.read_target(0).unwrap();
+                        let cpu = cube3d::render(&voxels, &paint, &projection, rays);
+                        let share = differing(&px, &cpu);
+                        let what = format!("{t} dates, plates {plated}, cut {cut:?}, filter {filter:?} {dim}");
+                        assert!(share < 0.01, "{:.2} % differ: {what}, curtain {curtain}, {az}/{el}", share * 100.0);
+                        // and one range for all is another picture
+                        if filter.is_none() && (az, el) == ANGLES[0] && rays == 1 {
+                            let one = cube3d::render(&voxels, &Paint { ranges: None, ..paint }, &projection, rays);
+                            assert!(differing(&cpu, &one) > 0.01, "{what}, curtain {curtain}");
+                        }
+                        drawn += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(drawn > 150, "{drawn}");
 }

@@ -268,9 +268,11 @@ impl State {
         let corner = self.cube_view.seen_canvas.shrink(4.0);
         let summary = &mut self.cube_view.summary;
         let mut over = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(Layout::right_to_left(Align::Min)));
+        let stack = scene.info.stack;
         let resp = over
-            .add(egui::Button::new("Summary").selected(summary.on))
-            .on_hover_text("What this series is, over the block's area and dates, before analysing it");
+            .add_enabled(!stack, egui::Button::new("Summary").selected(summary.on && !stack))
+            .on_hover_text("What this series is, over the block's area and dates, before analysing it")
+            .on_disabled_hover_text("A stack's bands are different variables: no one summary of them");
         if resp.clicked() {
             summary.on = !summary.on;
             ui.ctx().request_repaint();
@@ -281,7 +283,7 @@ impl State {
     /// The card's width where the block keeps `least` beside it in `room` points; None: it goes to the controls.
     pub(super) fn cube_summary_width(&mut self, ui: &Ui, scene: &Scene, room: f32, least: f32) -> Option<f32> {
         let w = crate::fit::scaled(ui, WIDTH);
-        let on = self.cube_view.summary.on && !scene.info.spectral;
+        let on = self.cube_view.summary.on && !scene.info.spectral && !scene.info.stack;
         let beside = on && room - w - ui.spacing().item_spacing.x >= least;
         if on && beside != self.cube_view.summary.beside {
             ui.ctx().request_repaint();
@@ -293,7 +295,8 @@ impl State {
     /// The card among the controls, where it does not fit beside the block: whole in the column beside it (`column`,
     /// which scrolls), else above it.
     pub(super) fn cube_summary_column(&mut self, ui: &mut Ui, scene: &Scene, column: bool) {
-        if self.cube_view.summary.on && !self.cube_view.summary.beside && !scene.info.spectral {
+        let on = self.cube_view.summary.on && !scene.info.spectral && !scene.info.stack;
+        if on && !self.cube_view.summary.beside {
             if column {
                 self.cube_summary_card(ui, scene);
                 return;

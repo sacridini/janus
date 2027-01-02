@@ -452,10 +452,11 @@ impl State {
         let cropped = scene.place.crop != Crop::whole(scene.voxels);
         let full = self.cube_full_on();
         let place = &mut self.cube_view.place;
-        ui.toggle_value(&mut place.handles, "Crop").on_hover_text(
-            "A handle on each face of the block: drag it to leave out columns, rows or dates.\n\
-             The crop stays when the handles are hidden. A right click on a voxel crops from it too.",
-        );
+        let what = if scene.info.spectral || scene.info.stack { "bands" } else { "dates" };
+        ui.toggle_value(&mut place.handles, "Crop").on_hover_text(format!(
+            "A handle on each face of the block: drag it to leave out columns, rows or {what}.\n\
+             The crop stays when the handles are hidden. A right click on a voxel crops from it too."
+        ));
         if !place.handles && !cropped && !full {
             return;
         }
@@ -652,7 +653,7 @@ impl State {
             if pin.clicked() {
                 self.drop_pin(v.at.0, v.at.1);
             }
-            let what = if info.spectral { "band" } else { "date" };
+            let what = if info.spectral || info.stack { "band" } else { "date" };
             if ui.button(format!("Go to this {what}")).clicked() {
                 self.cube_go_to(ui.ctx(), v.date);
             }

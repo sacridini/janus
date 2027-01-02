@@ -119,15 +119,19 @@ impl State {
     /// The curtain's button, among what is shown.
     pub(super) fn cube_curtain_controls(&mut self, ui: &mut Ui, info: Option<&CubeInfo>) {
         let has = info.is_some_and(|i| line(&self.transect, i, Grid::whole(i.width, i.height, [1; 2])).is_some());
+        let stack = info.is_some_and(|i| i.stack);
         let curtain = &mut self.cube_view.curtain;
         let mut on = curtain.on && has;
         let button = ui
             .add_enabled_ui(has, |ui| ui.toggle_value(&mut on, "Curtain"))
             .inner
-            .on_hover_text(
+            .on_hover_text(if stack {
+                "The map's transect as a wall in the block: the bands along that line. The image of the band\n\
+                 shown is on the floor, seen from above."
+            } else {
                 "The map's transect as a wall in the block: what happens along that line through time. The image\n\
-                 of the date shown is on the floor, seen from above.",
-            )
+                 of the date shown is on the floor, seen from above."
+            })
             .on_disabled_hover_text("No transect: Ctrl + drag on the map draws one");
         curtain.seen = button.rect;
         if button.changed() {
@@ -188,6 +192,7 @@ mod tests {
             wall: Some(&wall),
             floor: Some(2),
             first: None,
+            ranges: None,
         };
         // from the south, level: the point at column 6, slot 2
         let hit = cube3d::walk(&voxels, &paint, [6.25, 20.0, 2.5], [1e-6, -1.0, 1e-6]).unwrap();
