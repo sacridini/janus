@@ -61,7 +61,7 @@ pub fn r2(values: &[f32], elevation: &[f32]) -> Option<(f64, usize)> {
         ee += (e - me) * (e - me);
         ve += (v - mv) * (e - me);
     }
-    (vv > 0.0 && ee > 0.0).then(|| (ve * ve / (vv * ee), n))
+    (vv > 0.0 && ee > 0.0).then_some((ve * ve / (vv * ee), n))
 }
 
 /// A band of elevation: from, to, its most common class, that class's share and the pixels of the band.

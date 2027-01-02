@@ -356,13 +356,13 @@ impl State {
             (d.stats, d.job, d.season) = (None, None, s.season_applied);
         }
         let mut sent = 0;
-        for t in 0..ov.t {
-            if !d.uploaded[t]
+        for (t, uploaded) in d.uploaded.iter_mut().enumerate().take(ov.t) {
+            if !*uploaded
                 && sent < FRAME_BYTES
                 && let Some(layer) = ov.layer(t)
             {
                 cube.upload_layer(t as u32, layer);
-                d.uploaded[t] = true;
+                *uploaded = true;
                 sent += layer.len() * 4;
             }
         }

@@ -262,7 +262,7 @@ pub fn undone(s: &Sample) -> Option<(f64, u64)> {
             (a, b) = (b, c);
         }
     }
-    (all > 0).then(|| (back as f64 / all as f64, all))
+    (all > 0).then_some((back as f64 / all as f64, all))
 }
 
 /// Why a date of classes is suspect.

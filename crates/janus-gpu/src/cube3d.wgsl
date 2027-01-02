@@ -688,6 +688,9 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
     var checked = vec3<i32>(-1);
     let size = last - first;
     let limit = size.x + size.y + size.z + 3;
+    // (the voxel met is coloured after the loop: within it, Windows' software adapter, WARP, reads the slots of
+    // another one)
+    var met = false;
     for (var it = 0; it < limit; it++) {
         if (u.flags.z == 1u) {
             let brick = cell / BRICK;
@@ -726,9 +729,8 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
             }
         }
         if (solid(cell)) {
-            let tin = (vec3<f32>(cell) + select(vec3<f32>(1.0), vec3<f32>(0.0), forward) - o) * inv;
-            let into = max(max(tin.x, tin.y), tin.z);
-            return vec4<f32>(voxel_color(cell, axis, max(into - t0, 0.0), o.z + d.z * into), 1.0);
+            met = true;
+            break;
         }
         let a = first_axis((vec3<f32>(cell) + off - o) * inv);
         cell = select(cell, cell + stp, one_axis(a));
@@ -737,7 +739,12 @@ fn trace(o: vec3<f32>) -> vec4<f32> {
         }
         axis = a;
     }
-    return vec4<f32>(0.0);
+    if (!met) {
+        return vec4<f32>(0.0);
+    }
+    let tin = (vec3<f32>(cell) + select(vec3<f32>(1.0), vec3<f32>(0.0), forward) - o) * inv;
+    let into = max(max(tin.x, tin.y), tin.z);
+    return vec4<f32>(voxel_color(cell, axis, max(into - t0, 0.0), o.z + d.z * into), 1.0);
 }
 
 @fragment

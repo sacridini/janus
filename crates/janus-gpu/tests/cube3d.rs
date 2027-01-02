@@ -16,7 +16,12 @@ fn device() -> Option<(std::sync::MutexGuard<'static, ()>, wgpu::Device, wgpu::Q
         descriptor.backends = wgpu::Backends::DX12;
     }
     let instance = wgpu::Instance::new(descriptor);
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    // (JANUS_TEST_SOFTWARE=1: the system's software adapter, which is what the CI's machines have)
+    let options = wgpu::RequestAdapterOptions {
+        force_fallback_adapter: std::env::var_os("JANUS_TEST_SOFTWARE").is_some(),
+        ..Default::default()
+    };
+    let adapter = pollster::block_on(instance.request_adapter(&options)).ok()?;
     let limits = janus_gpu::required_limits(&adapter);
     let (d, q) = pollster::block_on(
         adapter.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() }),
