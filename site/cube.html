@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The 3D cube and Terrain · Janus</title>
+<meta name="description" content="Reading a series before an analysis with Janus's 3D cube and Terrain: what the series is, where the gaps are, what is unusual or changed, land cover over 41 years, and whether the relief is in the data.">
+<meta name="theme-color" content="#0F0F0F">
+<link rel="icon" href="favicon.svg?v=4" type="image/svg+xml">
+<link rel="icon" href="favicon.ico?v=4" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=4">
+<meta property="og:type" content="article">
+<meta property="og:title" content="The 3D cube and Terrain · Janus">
+<meta property="og:description" content="The series as a block: gaps, anomalies, changes, land cover over 41 years and the relief, before any analysis.">
+<meta property="og:image" content="https://sacridini.github.io/janus/assets/img/cube/01-summary.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexMono-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<!-- build:header -->
+<header class="nav" id="top">
+  <div class="nav-in">
+    <a class="brand" href="./" aria-label="Janus, home"><img class="brand-mark" src="assets/img/janus-simbolo.svg?v=4" alt="" width="36" height="36"><img class="brand-name" src="assets/img/janus-nome.svg?v=4" alt="Janus" width="56" height="28"></a>
+    <nav aria-label="Main" id="site-nav">
+      <ul>
+        <li><a href="./methods.html">Methods</a></li>
+        <li><a href="./guides.html" aria-current="page">Guides</a></li>
+        <li><a href="./demo.html">Demo</a></li>
+        <li><a href="./#install">Install</a></li>
+        <li><a href="./docs.html">Docs</a></li>
+        <li><a href="./news.html">News</a></li>
+      </ul>
+    </nav>
+    <button class="nav-search" type="button" data-search aria-label="Search the site" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K /"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 10l4.2 4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="ns-text">Search</span><kbd>Ctrl K</kbd></button>
+    <a class="btn btn-small" href="https://github.com/sacridini/janus">GitHub</a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+  </div>
+</header>
+<!-- /build:header -->
+
+<main id="main">
+
+<section class="guide-hero">
+  <div class="wrap">
+    <p class="crumbs"><a href="./">Janus</a> / <a href="guides.html">Guides</a> / The 3D cube and Terrain</p>
+    <p class="eyebrow">Time series · gaps and changes · relief</p>
+    <h1>The series as a block: the 3D cube and Terrain.</h1>
+    <p class="lede">A series is a stack of images. Drawn as one block, with time upward, it answers the first questions before any analysis: what it holds, where data are missing, what is unusual, and what changed and when. The Terrain tab then asks whether the relief is in the values.</p>
+  </div>
+</section>
+
+<div class="wrap guide">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#data">The examples</a></li>
+      <li><a href="#summary">What is this series?</a></li>
+      <li><a href="#gaps">Where are the gaps?</a></li>
+      <li><a href="#unusual">Unusual, or changed?</a></li>
+      <li><a href="#parts">Looking at a part</a></li>
+      <li><a href="#classes">Land cover, 1985 to 2025</a></li>
+      <li><a href="#shapes">Few dates, spectra, radar</a></li>
+      <li><a href="#terrain">Is the relief in the data?</a></li>
+      <li><a href="#limits">What it cannot do</a></li>
+    </ol>
+  </nav>
+
+  <article class="article">
+
+    <section id="data">
+      <h2><span class="n">01</span>The examples</h2>
+      <p>Before a trend, a break detector or a classifier, it pays to look at what the series holds. <span class="ui">View → Analysis → Cube</span> draws the whole series as one block: east and north as on the map, and time upward, the newest date on top. Left drag turns it, middle drag or Shift and drag moves it, the wheel zooms, a double click goes back to the isometric view. Hovering names the pixel, the date and the value, and a click goes to that voxel's date, which the map then shows.</p>
+      <p>Two series are used here. The first is 25 years of <strong>16-day EVI at 250 m</strong> over western France: 575 dates from 2001-01-01 to 2025-12-19, 677 &times; 680 pixels, one multiband GeoTIFF. The second is a <strong>synthetic</strong> stack of land cover, 41 annual maps from 1985 to 2025, 600 &times; 600 pixels, with 30 classes under MapBiomas-like names and codes. It was made by a script, so its truth is known. No real place is shown by it.</p>
+      <details class="howmade">
+        <summary>How the screenshots were made</summary>
+        <div class="howmade-body">
+          <p><code>EVI.tif</code> is the EVI series, <code>lulc</code> the folder of the 41 synthetic maps, <code>noisy</code> the same maps with 2% of the labels of each year replaced, and <code>five</code> the maps of 1985, 1995, 2005, 2015 and 2025. The panels are crops of the window saved by <code>--screenshot</code>, with the map detached so that the panel is tall.</p>
+          <p class="what">Summary, gaps and the anomaly of 13 August 2022</p>
+          <div class="cmd"><code>janus EVI.tif --detach-map --analysis cube:summary --screenshot summary.png</code><button class="copy" type="button" data-copy="janus EVI.tif --detach-map --analysis cube:summary --screenshot summary.png">Copy</button></div>
+          <div class="cmd"><code>janus EVI.tif --detach-map --analysis cube:gaps --screenshot gaps.png</code><button class="copy" type="button" data-copy="janus EVI.tif --detach-map --analysis cube:gaps --screenshot gaps.png">Copy</button></div>
+          <div class="cmd"><code>janus EVI.tif --detach-map --analysis cube:anomaly,cut,t=498 --screenshot anomaly.png</code><button class="copy" type="button" data-copy="janus EVI.tif --detach-map --analysis cube:anomaly,cut,t=498 --screenshot anomaly.png">Copy</button></div>
+          <p class="what">The curtain along a transect</p>
+          <div class="cmd"><code>janus EVI.tif --detach-map --transect 80,340,600,340 --analysis cube:curtain,az=20,el=25 --screenshot curtain.png</code><button class="copy" type="button" data-copy="janus EVI.tif --detach-map --transect 80,340,600,340 --analysis cube:curtain,az=20,el=25 --screenshot curtain.png">Copy</button></div>
+          <p class="what">Forest to pasture, since 1985</p>
+          <div class="cmd"><code>janus lulc --detach-map --analysis cube:change,first,from=3,to=15 --screenshot change.png</code><button class="copy" type="button" data-copy="janus lulc --detach-map --analysis cube:change,first,from=3,to=15 --screenshot change.png">Copy</button></div>
+          <p class="what">The first change, for one date and for two (the noisy stack)</p>
+          <div class="cmd"><code>janus noisy --detach-map --analysis cube:change,before,firsttime,top --screenshot first1.png</code><button class="copy" type="button" data-copy="janus noisy --detach-map --analysis cube:change,before,firsttime,top --screenshot first1.png">Copy</button></div>
+          <div class="cmd"><code>janus noisy --detach-map --analysis cube:change,before,firsttime=2,top --screenshot first2.png</code><button class="copy" type="button" data-copy="janus noisy --detach-map --analysis cube:change,before,firsttime=2,top --screenshot first2.png">Copy</button></div>
+          <p class="what">Five of the years, as plates</p>
+          <div class="cmd"><code>janus five --detach-map --analysis cube:values --screenshot plates.png</code><button class="copy" type="button" data-copy="janus five --detach-map --analysis cube:values --screenshot plates.png">Copy</button></div>
+          <p class="what">Terrain, on the Copernicus DEM</p>
+          <div class="cmd"><code>janus EVI.tif --detach-map --mode mean --analysis terrain:dem=glo30 --screenshot terrain.png</code><button class="copy" type="button" data-copy="janus EVI.tif --detach-map --mode mean --analysis terrain:dem=glo30 --screenshot terrain.png">Copy</button></div>
+        </div>
+      </details>
+    </section>
+
+    <section id="summary">
+      <h2><span class="n">02</span>What is this series?</h2>
+      <p>Press <span class="ui">Summary</span>, on the corner of the block. A card says what the series is, over the area and the dates of the block. Each line says how it was computed when you rest the pointer on it, and the blue parts take you to the view that shows them.</p>
+      <figure class="fig">
+        <a href="assets/img/cube/01-summary.jpg"><picture><source type="image/webp" srcset="assets/img/cube/01-summary.webp"><img src="assets/img/cube/01-summary.jpg" alt="The Cube tab with the EVI block and, beside it, the summary card: 575 dates, 94.7 percent valid, longest gap, season, trend and suspect dates none." width="826" height="520" loading="lazy"></picture></a>
+        <figcaption><b>The card</b> of the EVI series, beside the block.</figcaption>
+      </figure>
+      <dl class="terms">
+        <dt>Dates</dt><dd>575, from 2001-01-01 to 2025-12-19, usually 16 days apart. Where one interval is much longer than usual, a link goes to the date after it.</dd>
+        <dt>Valid</dt><dd>94.7% of the values are there, over the pixels that have one at some date. The link is the worst date, 2001-03-06 with 26.1%, and opens it in <span class="ui">Gaps</span>.</dd>
+        <dt>Longest gap</dt><dd>Of each pixel, its longest stretch without a value: 48 days at the median, and over 64 days for 5% of the pixels. The link opens <span class="ui">Gaps</span>.</dd>
+        <dt>Season</dt><dd>The mean of each calendar month explains 45.4% of a pixel's variance (median). The link opens <span class="ui">Cycles</span>.</dd>
+        <dt>Trend</dt><dd>+0.00084 EVI a year at the median, with 46.0% of the pixels going up and 9.73% down by a simple t value over 2, after removing each month's mean. It is a screening, not a test; the link opens <span class="ui">Trend test</span>.</dd>
+        <dt>Suspect dates</dt><dd>None here. A date is listed when its median over the pixels is far from the others for its month: a spoilt image, or an event. Its link opens it in <span class="ui">Anomaly</span>.</dd>
+      </dl>
+      <p>The card counts on a sample of the pixels when the area is large: here 34,782 of them. A line with nothing to say is left out, such as <span class="ui">Valid</span> when nothing is missing. In a low panel or with a large font the card goes to the column of controls, and you scroll to it.</p>
+    </section>
+
+    <section id="gaps">
+      <h2><span class="n">03</span>Where and when are the gaps?</h2>
+      <p>Choose <span class="ui">Gaps</span>. The block now shows only the missing values of the pixels that have a value at some date. Bright means missing on that face; dim means a value there and a gap further inside. The line above says how much: here 5.29% of the values are missing, and 21.5% of the pixels have no value at any date, which are left see-through and not counted. The strip beside the block is the share missing at each date; a click on it goes to the date.</p>
+      <figure class="fig">
+        <a href="assets/img/cube/02-gaps.jpg"><picture><source type="image/webp" srcset="assets/img/cube/02-gaps.webp"><img src="assets/img/cube/02-gaps.jpg" alt="The block in Gaps: orange where values are missing, dark elsewhere, and a strip of the share missing at each date." width="826" height="882" loading="lazy"></picture></a>
+        <figcaption><b>Gaps.</b> A gap that is the same at every date is a patch of the map; one that crosses the block is a date.</figcaption>
+      </figure>
+      <p>Gaps that come back each winter, or a few dates that are mostly empty, say that a method has to work with irregular data, or that the series needs <a href="data-preparation.html#interpolate">interpolation</a> first.</p>
+    </section>
+
+    <section id="unusual">
+      <h2><span class="n">04</span>Is a value unusual, and what changed?</h2>
+      <p><span class="ui">Anomaly</span> shows each value less what is usual for it. In a dated series of several years the usual value is the mean of the same calendar month over every year (<span class="ui">from</span> <span class="ui">the same time of year</span>), so the season cancels out; or choose <span class="ui">the pixel's mean</span>. Brown is lower, green higher. The strip beside the block is the mean of the scene at each date.</p>
+      <figure class="fig">
+        <a href="assets/img/cube/03-anomaly.jpg"><picture><source type="image/webp" srcset="assets/img/cube/03-anomaly.webp"><img src="assets/img/cube/03-anomaly.jpg" alt="The block in Anomaly, cut at 2022-08-13, the top face mostly brown, with the scene mean beside it." width="826" height="882" loading="lazy"></picture></a>
+        <figcaption><b>Anomaly,</b> the block cut at 2022-08-13: the top face is that date.</figcaption>
+      </figure>
+      <p>The date with the lowest mean anomaly over the scene is <strong>2022-08-13</strong>, at &minus;0.094 EVI (checked against the file with NumPy). Here <span class="ui">Cut at the date</span> hides everything above it, so that the top of the block is that date's image.</p>
+      <p><span class="ui">Change</span> shows where values fell or rose: each value less the one <span class="ui">a year before</span> (the season cancels out) or less the one at <span class="ui">the date before</span>. In both views the histogram filters the differences, and the two buttons under it show only the 2% at each end (<span class="ui">Low</span> and <span class="ui">High</span> for anomalies, <span class="ui">Falls</span> and <span class="ui">Rises</span> for changes).</p>
+    </section>
+
+    <section id="parts">
+      <h2><span class="n">05</span>How do I look at only part of it?</h2>
+      <p>The front faces of a block hide what is inside. Five ways to take pieces away:</p>
+      <ul>
+        <li><strong>Filter.</strong> Drag a handle of the histogram, or between the handles. Values outside the range are dimmed, as the map draws them, or see-through with <span class="ui">Hide the others</span>. A long series starts dimmed, because hiding leaves a solid lump.</li>
+        <li><strong>Cut.</strong> <span class="ui">Cut at the date</span> hides the dates above the one on the map. Step through the dates and the block is sliced.</li>
+        <li><strong>Crop.</strong> <span class="ui">Crop</span> puts a handle on each face. <span class="ui">Fill</span> draws the piece as a block of its own, <span class="ui">Whole</span> takes the crop off. A right click on a voxel crops from it up or down. <span class="ui">From ROI</span> crops to the ROI's box and <span class="ui">To ROI</span> draws it from the crop.</li>
+        <li><strong>Full resolution.</strong> The block is drawn from the overview. With a smaller area cropped, <span class="ui">Full resolution</span> reads those columns and rows from the files, a voxel a pixel, at every date. It is greyed when the overview already has every pixel.</li>
+        <li><strong>Curtain.</strong> Draw a transect on the map (Ctrl and drag) and press <span class="ui">Curtain</span>: the block becomes a wall along the line, with time upward. Values, gaps, anomaly and change work in it.</li>
+      </ul>
+      <figure class="fig">
+        <a href="assets/img/cube/04-curtain.jpg"><picture><source type="image/webp" srcset="assets/img/cube/04-curtain.webp"><img src="assets/img/cube/04-curtain.jpg" alt="A wall standing along a west to east line of the EVI series, its ends marked A and B, the image of one date on the floor." width="826" height="882" loading="lazy"></picture></a>
+        <figcaption><b>Curtain.</b> A west to east line through 25 years; the floor shows the date on the map.</figcaption>
+      </figure>
+    </section>
+
+    <section id="classes">
+      <h2><span class="n">06</span>Land cover, 1985 to 2025</h2>
+      <p>With a categorical series the cube keeps the map's classes. Under the controls is the list of classes with their share of the voxels: untick one to make it see-through here and on the map, click its name to leave it alone. Beside the block is the <strong>area by class</strong> at each date, and no code is ever averaged.</p>
+      <p>Choose <span class="ui">Change</span>. <span class="ui">since</span> <span class="ui">the date before</span> shows a voxel only where the class differs from the one before, in the new class's colour: a clearing front becomes a sloping surface whose height is the year. <span class="ui">since</span> <span class="ui">the first date</span> shows everything that has been converted. <span class="ui">From</span> and <span class="ui">To</span> pick the change, the three commonest are buttons with their share of all changes, and the line under them says how many pixels changed at least once.</p>
+      <figure class="fig">
+        <a href="assets/img/cube/05-change.jpg"><picture><source type="image/webp" srcset="assets/img/cube/05-change.webp"><img src="assets/img/cube/05-change.jpg" alt="Change since the first date from Forest Formation to Pasture: a solid volume that grows upward, and beside it the area changed at each date." width="826" height="882" loading="lazy"></picture></a>
+        <figcaption><b>Forest to pasture</b> since 1985: the volume already converted. 59.0% of the pixels went through it.</figcaption>
+      </figure>
+      <h3>When: first time only</h3>
+      <p><span class="ui">First time only</span> leaves of each pixel the first date where what you ask holds, coloured by that date. Seen from <span class="ui">Top</span> it is a map of when: with From forest To pasture, 59.0% of the pixels got there, with a median of 2008.</p>
+      <p>Then it asks how many dates in a row the new class has to last (<span class="ui">for</span> <em>N</em> <span class="ui">dates in a row</span>). Why two? Take the same stack with 2% of the labels of each year replaced, as a classification with errors would have. A single wrong year is a change and a change back, so almost every pixel seems to change:</p>
+      <div class="fig-pair">
+        <figure class="fig">
+        <a href="assets/img/cube/06-first-1.jpg"><picture><source type="image/webp" srcset="assets/img/cube/06-first-1.webp"><img src="assets/img/cube/06-first-1.jpg" alt="The first change since the date before for one date on the noisy stack: a speckled map, 91.3 percent of the pixels." width="826" height="844" loading="lazy"></picture></a>
+        <figcaption><b>One date:</b> 91.3% of the pixels, median 2001.</figcaption>
+      </figure>
+        <figure class="fig">
+        <a href="assets/img/cube/07-first-2.jpg"><picture><source type="image/webp" srcset="assets/img/cube/07-first-2.webp"><img src="assets/img/cube/07-first-2.jpg" alt="The same asking for two dates in a row: a clean map of fronts, 79.2 percent of the pixels." width="826" height="844" loading="lazy"></picture></a>
+        <figcaption><b>Two dates:</b> 79.2%, median 2006.</figcaption>
+      </figure>
+      </div>
+      <p>The stack without the errors gives 80.0% of the pixels, median 2006. Asking for two dates comes close to it, and the map is the clean one again. The count is of a change from a class that lasted as long to one that does.</p>
+      <h3>How much of the change is error</h3>
+      <p>In <span class="ui">Summary</span>, a class series gets <span class="ui">Changed</span>, <span class="ui">Undone</span> and <span class="ui">Suspect dates</span>. Undone is the share of changes that go back at the next date (A, B, A). It is 0.00% on the clean stack and <strong>28.8%</strong> on the noisy one, which is a sign of classification errors rather than of change. A suspect date is one where far more pixels changed than usual, or where a class appears only then. On the noisy stack it names Palm Oil, a class with few pixels, in 1989, 1997 and 2003: that is noise, not an event.</p>
+    </section>
+
+    <section id="shapes">
+      <h2><span class="n">07</span>Few dates, spectra, radar</h2>
+      <p>With 2 to 12 dates, <span class="ui">Plates</span> draws each date as a plate of its own, apart from the others, so that the inner dates can be seen. It is on by default up to 8 dates.</p>
+      <figure class="fig">
+        <a href="assets/img/cube/08-plates.jpg"><picture><source type="image/webp" srcset="assets/img/cube/08-plates.webp"><img src="assets/img/cube/08-plates.jpg" alt="Five land cover maps as separate plates, 1985 at the bottom and 2025 at the top, with the area by class of each." width="826" height="882" loading="lazy"></picture></a>
+        <figcaption><b>Plates:</b> the synthetic maps of 1985, 1995, 2005, 2015 and 2025.</figcaption>
+      </figure>
+      <p>A <strong>spectrum</strong> (a hyperspectral scene) is a block too: the bands are stacked by wavelength, the shortest on top, with a break where wavelengths are missing. In the <span class="ui">RGB composite</span> mode the top face shows that composite. It has no dates, so <span class="ui">Anomaly</span>, <span class="ui">Change</span>, <span class="ui">First time only</span> and <span class="ui">Summary</span> are not offered.</p>
+      <p>A <strong>radar</strong> series opens in decibels (see <a href="docs-usage.html#using-the-window">Using the window</a>), and the cube writes dB on its values.</p>
+    </section>
+
+    <section id="terrain">
+      <h2><span class="n">08</span>Is the relief in the data?</h2>
+      <p>The <span class="ui">Terrain</span> tab drapes the map's image on an elevation model. Use it before a topographic correction, or when a pattern might follow the slopes. The elevation is the <span class="ui">Copernicus DEM</span> (GLO-30, or GLO-90 where the image's pixels are too large for it), downloaded only when you press the button, or a <span class="ui">File...</span> of yours.</p>
+      <figure class="fig">
+        <a href="assets/img/cube/09-terrain.jpg"><picture><source type="image/webp" srcset="assets/img/cube/09-terrain.webp"><img src="assets/img/cube/09-terrain.jpg" alt="The EVI mean draped on the relief of western France, exaggerated, with the value by aspect beside it." width="826" height="882" loading="lazy"></picture></a>
+        <figcaption><b>Terrain.</b> The colours are the map's (the mean over 25 years here); the numbers beside it are of the date shown.</figcaption>
+      </figure>
+      <p>This area is nearly flat: heights from 0 to 548 m, drawn 46.3 times taller than to scale (<span class="ui">Auto</span>; <span class="ui">True</span> puts them to scale). Beside it, <span class="ui">Value by aspect</span> gives the mean of the date shown where the slope is over 5 degrees. On 2001-01-01 it is 0.36 on slopes facing south and 0.229 on those facing north, but on only 109 to 199 pixels per direction, and the R&sup2; of value and elevation is 0.12. A difference between aspects that large says to look into a topographic correction; with so few pixels it does not prove one is needed. With classes the panel shows the commonest class in each fifth of the heights instead.</p>
+    </section>
+
+    <!-- EXPORT -->
+
+    <section id="limits">
+      <h2><span class="n">09</span>What it cannot do</h2>
+      <ul>
+        <li><strong>It is a picture to look with, not a test.</strong> The block shows where and when; a method has to say whether it matters.</li>
+        <li><strong>The summary's trend is a screening.</strong> Neighbouring dates are alike, which makes the t value look larger than it is. For a test that takes that into account, see <a href="trend-test.html">the trend test guide</a>.</li>
+        <li><strong>Noisy values decide a first time.</strong> On EVI a single noisy date can be the first in a range. Asking for more dates helps less than with classes, and the map from above is then easier to read than the block.</li>
+        <li><strong>Large scenes use the overview.</strong> The block is the reduced copy of the series that the map uses, unless you crop and turn on Full resolution.</li>
+        <li><strong>Faces hide the inside.</strong> Use the filter, the cut, the crop or the curtain.</li>
+        <li><strong>The land cover here is synthetic.</strong> A real classification has errors of other shapes than a random 2%.</li>
+      </ul>
+    </section>
+
+  </article>
+</div>
+
+</main>
+
+<!-- build:footer -->
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <img class="coin" src="assets/img/janus-icone.svg?v=4" alt="" width="96" height="96">
+    <div>
+      <p class="foot-name"><img src="assets/img/janus-nome.svg?v=4" alt="Janus" width="60" height="30"></p>
+      <p>Built in Rust with egui, wgpu and GDAL. Direct3D 12 on Windows, Vulkan on Linux, Metal on macOS.</p>
+    </div>
+    <ul>
+      <li><a href="./methods.html">Methods</a></li>
+      <li><a href="./guides.html">Guides</a></li>
+      <li><a href="./docs.html">Docs</a></li>
+      <li><a href="./news.html">News</a></li>
+      <li><a href="./#cite">Cite</a></li>
+      <li><a href="https://github.com/sacridini/janus/blob/main/LICENSE">License</a></li>
+      <li><a href="https://github.com/sacridini/janus">Source</a></li>
+      <li><a href="https://github.com/sacridini/janus/releases">Releases</a></li>
+      <li><a href="https://github.com/sacridini/janus/issues">Issues</a></li>
+      <li><a href="https://github.com/sacridini/zeit-cdts">Zeit</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="assets/search.js" defer></script>
+<!-- /build:footer -->
+<script src="assets/main.js" defer></script>
+</body>
+</html>

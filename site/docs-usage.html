@@ -83,6 +83,7 @@
       <li><a href="#analysis-ready-data-force">Analysis-ready data (FORCE)</a></li>
       <li><a href="#classification-random-forest-twdtw-embeddings-som-k-means-networks">Classification (Random Forest, TWDTW, embeddings, SOM, k-means, networks)</a></li>
       <li><a href="#field-delineation-parcels">Field delineation (parcels)</a></li>
+      <li><a href="#3d-cube-and-terrain">3D cube and Terrain</a></li>
       <li><a href="#spectra-hyperspectral">Spectra (hyperspectral)</a></li>
       <li><a href="#embeddings">Embeddings</a></li>
       <li><a href="#vector-layers">Vector layers</a></li>
@@ -1795,6 +1796,56 @@ scores are those of PyTorch's segmentation_models_pytorch within 1e-3
 (<code>tools/fieldnet_reference.py</code>, <code>crates/janus-ml/tests/fieldnet.rs</code>). The
 watershed finds more whole fields than the interiors (object recall 36, 49
 and 44 % against 25, 35 and 36 %). The guide: <code>site/fields.html</code>.</p>
+    </section>
+
+    <section>
+<h2 id="3d-cube-and-terrain">3D cube and Terrain<a class="anchor" href="#3d-cube-and-terrain" aria-label="Link to this section"></a></h2>
+<p><strong>View → Analysis → Cube</strong> draws the active series as a block: the map below
+(east, north), time upward, the newest date on top. It is a way of reading a
+series before analysing it; the guide is
+<a href="cube.html">the 3D cube and Terrain</a>.</p>
+<ul>
+<li><strong>Camera</strong>: left drag turns, middle drag or Shift + drag moves, the wheel
+zooms, a double click goes back to the isometric view; <em>Isometric</em>, <em>Top</em>,
+<em>South</em>, <em>East</em>, <em>Height</em> and <em>Own window</em>. Hovering names the pixel, date and
+value; a click goes to that voxel's date (the date's grip or outline can be
+dragged); a right click: go to the date, crop from there up or down, pin the
+pixel.</li>
+<li><strong>Views</strong>: <em>Values</em> (the map's colours; no data is see-through), <em>Gaps</em> (only
+the missing values of the pixels that have one at some date), <em>Anomaly</em> (less
+the mean of the same calendar month over every year, or less the pixel's mean)
+and <em>Change</em> (less the value a year before, or at the date before). Beside the
+block, the scene's mean (or share missing) at each date; a click goes to the
+date.</li>
+<li><strong>Classes</strong>: the legend hides classes (here and on the map) and the area by
+class at each date is beside the block. <em>Change</em> is <em>since</em> the date before or
+the first date, with <em>From</em>, <em>To</em>, the three commonest changes and <em>Hide the
+others</em>.</li>
+<li><strong>Parts</strong>: the histogram's handles filter (<em>Hide the others</em>: see-through
+rather than dimmed; <em>Low</em>/<em>High</em> or <em>Falls</em>/<em>Rises</em>: the 2% at each end of a
+difference), <em>Cut at the date</em>, <em>Crop</em> (with <em>Fill</em>, <em>Whole</em>, <em>From ROI</em>,
+<em>To ROI</em> and <em>Full resolution</em>, which reads the cropped columns and rows from
+the files) and <em>Curtain</em> (a wall along the map's transect).</li>
+<li><strong>First time only</strong>: of each pixel, the first date where the filter, the
+classes shown or the change holds, coloured by its date, <em>for N dates in a
+row</em> (1 for classes, 2 for numbers, unless changed).</li>
+<li><strong>Plates</strong> (2 to 12 dates, on by default up to 8): each date apart from the
+others.</li>
+<li><strong>Summary</strong> (on the block's corner): what the series is over the block's area
+and dates: dates, share of valid values, longest gap, season, a screening of
+the trend and suspect dates; for classes the share that changed, the changes
+undone at the next date and suspect dates. The blue parts open the view that
+shows them.</li>
+<li>A spectrum is a block of its bands by wavelength, without <em>Anomaly</em>,
+<em>Change</em>, <em>First time only</em> or <em>Summary</em>.</li>
+</ul>
+<p><strong>View → Analysis → Terrain</strong> drapes the map's image (values, classes or
+composite) on an elevation model: the <em>Copernicus DEM</em> (GLO-30, or GLO-90 where
+the image's pixels are too large for it; downloaded only when asked for, and
+kept) or a <em>File...</em> (metres, warped to the image). <em>Vertical exaggeration</em>
+(<em>Auto</em>, <em>True</em> for to scale), <em>Shading</em>, the cube's camera, a right click to
+pin. Beside it: the mean of the date shown by slope aspect and the R² with the
+elevation, or, for classes, the commonest class in each fifth of the heights.</p>
     </section>
 
     <section>

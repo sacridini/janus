@@ -1752,6 +1752,55 @@ scores are those of PyTorch's segmentation_models_pytorch within 1e-3
 watershed finds more whole fields than the interiors (object recall 36, 49
 and 44 % against 25, 35 and 36 %). The guide: `site/fields.html`.
 
+## 3D cube and Terrain
+
+**View → Analysis → Cube** draws the active series as a block: the map below
+(east, north), time upward, the newest date on top. It is a way of reading a
+series before analysing it; the guide is
+[the 3D cube and Terrain](https://sacridini.github.io/janus/cube.html).
+
+- **Camera**: left drag turns, middle drag or Shift + drag moves, the wheel
+  zooms, a double click goes back to the isometric view; *Isometric*, *Top*,
+  *South*, *East*, *Height* and *Own window*. Hovering names the pixel, date and
+  value; a click goes to that voxel's date (the date's grip or outline can be
+  dragged); a right click: go to the date, crop from there up or down, pin the
+  pixel.
+- **Views**: *Values* (the map's colours; no data is see-through), *Gaps* (only
+  the missing values of the pixels that have one at some date), *Anomaly* (less
+  the mean of the same calendar month over every year, or less the pixel's mean)
+  and *Change* (less the value a year before, or at the date before). Beside the
+  block, the scene's mean (or share missing) at each date; a click goes to the
+  date.
+- **Classes**: the legend hides classes (here and on the map) and the area by
+  class at each date is beside the block. *Change* is *since* the date before or
+  the first date, with *From*, *To*, the three commonest changes and *Hide the
+  others*.
+- **Parts**: the histogram's handles filter (*Hide the others*: see-through
+  rather than dimmed; *Low*/*High* or *Falls*/*Rises*: the 2% at each end of a
+  difference), *Cut at the date*, *Crop* (with *Fill*, *Whole*, *From ROI*,
+  *To ROI* and *Full resolution*, which reads the cropped columns and rows from
+  the files) and *Curtain* (a wall along the map's transect).
+- **First time only**: of each pixel, the first date where the filter, the
+  classes shown or the change holds, coloured by its date, *for N dates in a
+  row* (1 for classes, 2 for numbers, unless changed).
+- **Plates** (2 to 12 dates, on by default up to 8): each date apart from the
+  others.
+- **Summary** (on the block's corner): what the series is over the block's area
+  and dates: dates, share of valid values, longest gap, season, a screening of
+  the trend and suspect dates; for classes the share that changed, the changes
+  undone at the next date and suspect dates. The blue parts open the view that
+  shows them.
+- A spectrum is a block of its bands by wavelength, without *Anomaly*,
+  *Change*, *First time only* or *Summary*.
+
+**View → Analysis → Terrain** drapes the map's image (values, classes or
+composite) on an elevation model: the *Copernicus DEM* (GLO-30, or GLO-90 where
+the image's pixels are too large for it; downloaded only when asked for, and
+kept) or a *File...* (metres, warped to the image). *Vertical exaggeration*
+(*Auto*, *True* for to scale), *Shading*, the cube's camera, a right click to
+pin. Beside it: the mean of the date shown by slope aspect and the R² with the
+elevation, or, for classes, the commonest class in each fifth of the heights.
+
 ## Spectra (hyperspectral)
 
 A file whose bands carry their wavelength opens as a **spectrum** instead of a

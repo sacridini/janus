@@ -401,6 +401,16 @@ Areas). `NAME-run` also runs it, and the screenshot waits for its result.
 with `gdal_translate -of JPEG -b 1 -b 2 -b 3 -co QUALITY=90`, because without
 `-b` GDAL writes a 4-band JPEG that is read as CMYK.
 
+The screenshots of the cube guide (`cube.html`) are taken with `--screenshot` too, from a release build, with
+`--detach-map` so that the panel is tall (window 1600 x 950, font 13, Modern dark). `EVI.tif` is the EVI series of the
+bfast and phenology guides; `lulc` is a synthetic stack of 41 annual land cover maps (600 x 600, 1985-2025, 30
+classes, made by a script that is not in the repository), `noisy` the same with 2% of the labels of each year
+replaced, and `five` its years 1985, 1995, 2005, 2015 and 2025. The commands are in the guide's *How the
+screenshots were made*. The images are crops of each window: (342, 286, 1168, 806) of `summary` (landscape, as it is the guide's thumbnail), (342, 36, 1168, 918) of `gaps`, `anomaly`
+(2022-08-13 is date 498), `curtain`, `change`, `plates` and `terrain`, and (342, 72, 1168, 916) of the two
+`first` ones, saved as JPEG (quality 90, 4:4:4). The anomaly's lowest date and the counts of the noisy stack were
+checked with NumPy.
+
 The workspace guide's screenshots are taken with `--screenshot` (window 1600 ×
 950, `--threads 2`). The data is the trend test's medoid series, as VRTs with
 0 as no data, in a folder named `215_067`:

@@ -462,6 +462,23 @@
     "thumb": "assets/img/visualize/01-similarity.jpg"
   },
   {
+    "slug": "cube",
+    "title": "The 3D cube and Terrain",
+    "label": "The series as a block",
+    "summary": "Read a series before analysing it: gaps, anomalies, changes, 41 years of land cover and the relief, on one block in 3D.",
+    "track": "explore",
+    "minutes": 10,
+    "data": null,
+    "learn": [
+      "What is this series?",
+      "Where are the gaps?",
+      "Unusual, or changed?",
+      "Looking at a part"
+    ],
+    "figures": 9,
+    "thumb": "assets/img/cube/01-summary.jpg"
+  },
+  {
     "slug": "workspace",
     "title": "The workspace",
     "label": "Interface",
