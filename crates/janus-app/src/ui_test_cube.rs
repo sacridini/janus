@@ -773,6 +773,227 @@ impl State {
                 self.roi_edit.test_pointer = false;
                 self.map.dirty = true;
                 println!("[{:5.1} s] the cube's selection", t0.elapsed().as_secs_f64());
+                st.stage = 450;
+                st.since = Some(Instant::now());
+            }
+        }
+        None
+    }
+
+    /// Stages 450 and 451: the cube of few dates and of classes. 450: 5 of B's dates are plates, a plate each; a
+    /// click on one goes to its date; "Plates" joins them into the block and parts them again; the top face dragged
+    /// down keeps a date, and the crop keeps its dates as they are joined. 451: D's classes are listed with their
+    /// shares; one hidden from the list is hidden on the map; a name clicked leaves that class alone, and again all.
+    pub(super) fn test_cube_data(
+        &mut self,
+        st: &mut UiTest,
+        input: &dyn Fn(usize) -> Option<String>,
+        t0: Instant,
+        ctx: &egui::Context,
+    ) -> Option<i32> {
+        let stage = st.stage;
+        let fail = |what: &str| {
+            println!("FAIL (stage {stage}): {what}");
+            Some(1)
+        };
+        ctx.request_repaint();
+        let mut at = AT.lock().unwrap();
+        // (449 left the steps at their end)
+        if at.0 < 500 {
+            *at = (500, 0, 0, [0.0; 2]);
+        }
+        let (step, wait, expected, point) = *at;
+        if wait > 0 {
+            at.1 -= 1;
+            return None;
+        }
+        if step == 500 {
+            let dir = std::path::PathBuf::from(input(0)?);
+            let files = (2000..2005).map(|y| dir.join(format!("v_{y}.tif")).to_string_lossy().into_owned()).collect();
+            self.open_inputs(files, false, ctx);
+            (self.analysis.show, self.analysis.tab, self.analysis.focus) = (true, crate::cube_view::TAB, true);
+            (self.cube_view.view, self.cube_view.camera) = (View::Values, Camera::isometric());
+            self.roi_edit.test_pointer = true;
+            *at = (501, 8, 0, [0.0; 2]);
+            return None;
+        }
+        // (the layout was reset: the panel shown again before the cube can settle)
+        if step == 519 {
+            (self.analysis.show, self.analysis.tab, self.analysis.focus) = (true, crate::cube_view::TAB, true);
+            *at = (520, 8, 0, [0.0; 2]);
+            return None;
+        }
+        if self.opening.is_some() || !self.cube_settled() {
+            return None;
+        }
+        let point = pos2(point[0], point[1]);
+        let t = self.display.t;
+        match step {
+            501 => {
+                let (plates, slots, height, dates) = self.cube_test_plates(ctx)?;
+                if !plates || slots != 25 || dates != 5 || (height - 2.0).abs() > 1e-6 {
+                    return fail(&format!("5 dates: plates {plates}, {slots} slots, {dates} dates, height {height}"));
+                }
+                println!("    5 dates are plates: {slots} slots, height {height}");
+                let (p, date) = self.cube_test_plate(ctx, t)?;
+                self.roi_edit.events.extend(click(p));
+                *at = (502, 6, date, [p.x, p.y]);
+            }
+            502 => {
+                if t != expected {
+                    return fail(&format!("a click on a plate: date {t}, expected {expected}"));
+                }
+                println!("    a click on a plate: date {}", t + 1);
+                self.roi_edit.events.extend(click(self.cube_view.seen_plates.center()));
+                *at = (503, 8, expected, [0.0; 2]);
+            }
+            503 => {
+                let (plates, slots, height, _) = self.cube_test_plates(ctx)?;
+                if plates || slots != 5 || (height - 0.7).abs() > 1e-6 || t != expected {
+                    return fail(&format!("\"Plates\" off: {plates}, {slots} slots, height {height}"));
+                }
+                self.roi_edit.events.extend(click(self.cube_view.seen_plates.center()));
+                *at = (504, 8, expected, [0.0; 2]);
+            }
+            504 => {
+                let (plates, slots, ..) = self.cube_test_plates(ctx)?;
+                if !plates || slots != 25 {
+                    return fail(&format!("\"Plates\" on again: {plates}, {slots} slots"));
+                }
+                println!("    \"Plates\" off and on: 5 slots and 25");
+                self.cube_view.place.handles = true;
+                *at = (505, 8, 0, [0.0; 2]);
+            }
+            // the top face's handle down to the bottom: the lowest plate stays
+            505 => {
+                let (p, per) = self.cube_test_handle(ctx, 2, true)?;
+                let to = p - per * 40.0;
+                self.roi_edit.events.extend(vec![Event::PointerMoved(p), press(p, true)]);
+                *at = (506, 2, 0, [to.x, to.y]);
+            }
+            506 => {
+                self.roi_edit.events.extend(vec![Event::PointerMoved(point)]);
+                *at = (507, 3, 0, [point.x, point.y]);
+            }
+            507 => {
+                self.roi_edit.events.extend(vec![press(point, false)]);
+                *at = (508, 8, 0, [0.0; 2]);
+            }
+            508 => {
+                let (crop, whole) = self.cube_test_crop(ctx)?;
+                if (crop.lo[2], crop.hi[2], whole.hi[2]) != (0, 1, 25) {
+                    return fail(&format!("the top face dragged to the bottom: {crop:?} of {whole:?}"));
+                }
+                // three plates, then the block: the same three dates
+                self.cube_view.place.crop = Some(Crop { lo: [0, 0, 4], hi: [whole.hi[0], whole.hi[1], 20] });
+                *at = (509, 8, 0, [0.0; 2]);
+            }
+            509 => {
+                self.cube_view.plates = Some(false);
+                *at = (510, 8, 0, [0.0; 2]);
+            }
+            510 => {
+                let (crop, _) = self.cube_test_crop(ctx)?;
+                if (crop.lo[2], crop.hi[2]) != (1, 4) {
+                    return fail(&format!("the plates' crop in the block: {crop:?}, expected slots 1 to 4"));
+                }
+                println!("    cropped with plates: a date kept at least, the same dates in the block");
+                self.cube_view.plates = None;
+                self.cube_view.place = Default::default();
+                let Some(d) = input(2) else {
+                    *at = (530, 0, 0, [0.0; 2]);
+                    return None;
+                };
+                drop(at);
+                println!("[{:5.1} s] the cube's plates", t0.elapsed().as_secs_f64());
+                st.stage = 451;
+                st.since = Some(Instant::now());
+                *AT.lock().unwrap() = (519, 8, 0, [0.0; 2]);
+                self.open_inputs(vec![d], false, ctx);
+                // (the panels as they come, by "Reset layout"'s keys: an earlier stage left the Analysis panel too low
+                // for the list of classes)
+                let keys = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+                self.roi_edit.events.push(Event::Key {
+                    key: egui::Key::R,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: keys,
+                });
+            }
+            520 => {
+                if !self.classes.on() || !self.classes.complete {
+                    return None;
+                }
+                let seen = &self.cube_view.classes.seen;
+                let values: Vec<i32> = seen.iter().map(|s| s.0).collect();
+                let shares: Option<Vec<f64>> = values.iter().map(|&v| self.cube_view.classes.share(v)).collect();
+                let total: f64 = shares?.iter().sum();
+                if values != [3, 15, 24, 33] || (total - 1.0).abs() > 1e-9 {
+                    return fail(&format!("the list of classes: {values:?}, shares adding up to {total}"));
+                }
+                println!("    the classes listed, their shares adding up to 100 %");
+                // (the layout settled before the pointer is used)
+                *at = (526, 20, 0, [0.0; 2]);
+            }
+            526 => {
+                let p = self.cube_view.classes.seen.first()?.1.center();
+                self.roi_edit.events.extend(click(p));
+                *at = (521, 10, 0, [0.0; 2]);
+            }
+            521 => {
+                if self.classes.find(3).is_none_or(|c| c.visible) {
+                    return fail("the box of class 3 clicked in the cube: still shown");
+                }
+                // the map too: a pixel of class 3 is the background
+                self.display.mode = Mode::Value;
+                self.test_fit();
+                let (x, y) = self.test_class_pixel(3)?;
+                let colour = self.test_map_pixel(x, y)?;
+                let bg = crate::theme::map_background().map(|v| (v * 255.0).round() as u8);
+                if colour != [bg[0], bg[1], bg[2]] {
+                    return fail(&format!("class 3 hidden in the cube: {colour:?} on the map at {x},{y}"));
+                }
+                println!("    class 3 hidden from the cube's list: hidden on the map");
+                let name = self.cube_view.classes.seen.iter().find(|s| s.0 == 15)?.2.center();
+                self.roi_edit.events.extend(click(name));
+                *at = (522, 10, 0, [0.0; 2]);
+            }
+            522 | 523 => {
+                let shown: Vec<i32> = self.classes.list.iter().filter(|c| c.visible).map(|c| c.value).collect();
+                let want: &[i32] = if step == 522 { &[15] } else { &[3, 15, 24, 33] };
+                if shown != want {
+                    return fail(&format!("the name of class 15 clicked: {shown:?} shown, expected {want:?}"));
+                }
+                let name = self.cube_view.classes.seen.iter().find(|s| s.0 == 15)?.2.center();
+                if step == 522 {
+                    // (egui would take two quick clicks for a double one: the same either way)
+                    self.roi_edit.events.extend(click(name));
+                    *at = (523, 10, 0, [0.0; 2]);
+                } else {
+                    println!("    a name clicked: that class alone, and again: all");
+                    self.roi_edit.events.extend(click(self.cube_view.classes.seen.first()?.1.center()));
+                    *at = (524, 10, 0, [0.0; 2]);
+                }
+            }
+            524 => {
+                self.roi_edit.events.extend(click(self.cube_view.classes.seen_all?.center()));
+                *at = (525, 10, 0, [0.0; 2]);
+            }
+            525 => {
+                if self.classes.list.iter().any(|c| !c.visible) {
+                    return fail("\"All\": a class is still hidden");
+                }
+                *at = (530, 0, 0, [0.0; 2]);
+            }
+            _ => {
+                drop(at);
+                self.cube_view.place = Default::default();
+                self.cube_view.plates = None;
+                self.analysis.show = false;
+                self.roi_edit.test_pointer = false;
+                self.map.dirty = true;
+                println!("[{:5.1} s] the cube's plates and classes", t0.elapsed().as_secs_f64());
                 st.stage = 299;
             }
         }

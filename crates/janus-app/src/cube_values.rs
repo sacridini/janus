@@ -165,28 +165,43 @@ fn step_of(sorted: &[f32]) -> Option<f32> {
     (far * 100 <= n).then_some(least)
 }
 
-/// The values, ready or being taken.
-#[derive(Default)]
-pub struct ValuesJob {
-    /// what the values were taken from
-    key: u64,
-    rx: Option<Receiver<Values>>,
-    ready: Option<Arc<Values>>,
+/// The unit written after the numbers of a series: "dB" for a radar's powers in decibels.
+pub fn unit(info: &janus_cube::CubeInfo) -> &'static str {
+    if info.power_db() { " dB" } else { "" }
 }
 
-impl ValuesJob {
+/// The values (or what else is counted over the dates), ready or being taken.
+pub struct ValuesJob<T = Values> {
+    /// what the values were taken from
+    key: u64,
+    rx: Option<Receiver<T>>,
+    ready: Option<Arc<T>>,
+}
+
+impl<T> Default for ValuesJob<T> {
+    fn default() -> Self {
+        ValuesJob { key: 0, rx: None, ready: None }
+    }
+}
+
+impl<T: Send + 'static> ValuesJob<T> {
+    /// The values last taken.
+    pub fn ready(&self) -> Option<&Arc<T>> {
+        self.ready.as_ref()
+    }
+
     /// Values are being taken.
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
 
     /// The values that `take` takes, taken again when `key` changes (in a thread; the old ones stay until then).
-    pub fn get<F: FnOnce() -> Values + Send + 'static>(
+    pub fn get<F: FnOnce() -> T + Send + 'static>(
         &mut self,
         ctx: &egui::Context,
         key: u64,
         take: impl FnOnce() -> F,
-    ) -> Option<Arc<Values>> {
+    ) -> Option<Arc<T>> {
         if let Some(v) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.ready = Some(Arc::new(v));
             self.rx = None;
@@ -261,7 +276,11 @@ impl State {
         let Some(info) = self.session.as_ref().map(|s| s.info.clone()) else { return Asked::Nothing };
         let mut asked = Asked::Nothing;
         let [lo, hi] = filter.unwrap_or(values.span);
-        let label = |v: f64| if style.signed { signed(v) } else { range_label(Mode::Value, v as f32, &info) };
+        let db = unit(&info);
+        let label = |v: f64| {
+            let number = if style.signed { signed(v) } else { range_label(Mode::Value, v as f32, &info) };
+            number + db
+        };
         let speed = f64::from(values.domain[1] - values.domain[0]) / 400.0;
         let (mut a, mut b) = (lo, hi);
         ui.horizontal_wrapped(|ui| {

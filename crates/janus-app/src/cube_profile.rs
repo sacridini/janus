@@ -14,7 +14,7 @@ use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, TextStyle, Ui, pos2, vec
 use janus_cache::Overview;
 use janus_cube::CubeInfo;
 use janus_cube::multidim::format_g;
-use janus_gpu::cube3d::{Quantity, WARM};
+use janus_gpu::cube3d::{PLATE_GAP, Quantity, WARM};
 use janus_gpu::{Mode, colormaps};
 
 use crate::analysis::percent;
@@ -135,13 +135,15 @@ pub struct Row {
 }
 
 /// The ends of the bars' scale: from the values of the rows that are not sparse (of all, if every one is). Means of
-/// differences either side of 0; shares from 0; other means from 0, or from their least where one is below it.
+/// differences either side of 0; shares from 0; other means from 0, or from their least where one is below it, or,
+/// all of them below 0 (a radar's dB), from a little under the least to the largest.
 fn scale(rows: &[Row], differences: bool) -> [f64; 2] {
     let ends = |sparse: bool| {
         rows.iter()
             .filter(|r| r.value.is_finite() && (sparse || !r.sparse))
             .fold((0.0f64, 0.0f64), |(lo, hi), r| (lo.min(r.value), hi.max(r.value)))
     };
+    let most = rows.iter().filter(|r| r.value.is_finite() && !r.sparse).map(|r| r.value).reduce(f64::max);
     let (mut lo, mut hi) = ends(false);
     if (lo, hi) == (0.0, 0.0) {
         (lo, hi) = ends(true);
@@ -149,6 +151,8 @@ fn scale(rows: &[Row], differences: bool) -> [f64; 2] {
     if differences {
         let most = (-lo).max(hi);
         (lo, hi) = (-most, most);
+    } else if let Some(most) = most.filter(|&m| m < 0.0 && lo < m) {
+        (lo, hi) = (lo - 0.15 * (most - lo), most);
     }
     if hi - lo <= 0.0 {
         hi = lo + 1.0;
@@ -240,6 +244,13 @@ impl Profile {
             })
             .expect("thread");
         self.rx = Some(rx);
+    }
+
+    /// The chart is not drawn (classes, a narrow room): a sample under way is let go, taken again when it is.
+    pub fn hidden(&mut self) {
+        if self.rx.take().is_some() {
+            self.key = 0;
+        }
     }
 
     /// A sample is being taken.
@@ -389,7 +400,12 @@ impl Profile {
         if let Some(p) = resp.hover_pos()
             && bars.contains(p)
         {
-            let z = (height(p) as usize).min(shown.end.saturating_sub(1));
+            let mut z = (height(p) as usize).min(shown.end.saturating_sub(1));
+            // (between two plates: the nearest date's)
+            if input.slots.get(z) == Some(&PLATE_GAP) {
+                let near = shown.clone().filter(|&k| input.axis[k].is_some()).min_by_key(|&k| k.abs_diff(z));
+                z = near.unwrap_or(z);
+            }
             let row = rows.iter().find(|r| r.first <= z && z < r.end);
             let (first, end) = row.map_or((z, z + 1), |r| (r.first, r.end));
             let mut dates = input.axis.get(first..end).unwrap_or(&[]).iter().flatten();
@@ -461,6 +477,10 @@ mod tests {
         assert!(rows[3].sparse);
         assert_eq!(scale(&rows, false), [0.0, 3.0]);
         assert_eq!(scale(&rows, true), [-3.0, 3.0]);
+        // every mean below 0: the chart is of their differences, not of how far from 0 they are
+        let db = |v: f64| Row { value: v, sparse: false, ..rows[0] };
+        assert_eq!(scale(&[db(-20.0), db(-10.0)], false), [-21.5, -10.0]);
+        assert_eq!(scale(&[db(-20.0), db(-20.0)], false), [-20.0, 0.0]);
         // two rows of two slots: 80 ones alone (the break has no date); 40 threes and 2 hundreds
         let rows = s.rows(What::Mean, 0..4, 2);
         assert_eq!((rows[0].first, rows[0].end, rows[0].value), (0, 2, 1.0));

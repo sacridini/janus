@@ -27,8 +27,12 @@ const LINE_SLOTS: usize = 12;
 const LINE_LIGHT: f32 = 0.55;
 /// The voxels of a slab of bricks where the caller does not time them.
 const SLAB: u64 = 16_000_000;
-/// How many slots back the value before a voxel is looked for (Quantity::SinceBefore).
+/// How many slots back the value before a voxel is looked for (Quantity::SinceBefore), not counting those between
+/// plates.
 pub const LOOK_BACK: usize = 8;
+/// A slot between two plates (the dates parted from each other): nothing there, as -1, but it is not a break of the
+/// data, so it is not counted in looking back and casts no shadow on the plate under it.
+pub const PLATE_GAP: i32 = -2;
 /// The most stretches of the line of a curtain.
 pub const MAX_WALL: usize = 64;
 /// The light of the image on the floor under a curtain.
@@ -328,7 +332,30 @@ pub fn axis_slots(runs: &[(usize, usize)], first_on_top: bool, gap: usize) -> Ve
     out
 }
 
-/// The data on the CPU as the shader reads it: the overview's dates and the slots (-1: nothing there).
+/// The slots of a block of plates: each date a slot of its own, `gap` empty ones between two dates and `break_gap`
+/// between two runs (a spectrum's breaks). `runs` and `first_on_top` as axis_slots.
+pub fn plate_slots(runs: &[(usize, usize)], first_on_top: bool, gap: usize, break_gap: usize) -> Vec<Option<usize>> {
+    let mut out = Vec::new();
+    for &(a, b) in runs {
+        for date in a..b {
+            if !out.is_empty() {
+                out.extend(std::iter::repeat_n(None, if date == a { break_gap } else { gap }));
+            }
+            out.push(Some(date));
+        }
+    }
+    if first_on_top {
+        out.reverse();
+    }
+    out
+}
+
+/// Whether the boundary under slot `line` parts a plate from the space between two.
+fn parts_plates(slots: &[i32], line: usize) -> bool {
+    slots[line] == PLATE_GAP || slots[line - 1] == PLATE_GAP
+}
+
+/// The data on the CPU as the shader reads it: the overview's dates and the slots (-1 or PLATE_GAP: nothing there).
 pub struct Voxels<'a> {
     pub w: usize,
     pub h: usize,
@@ -358,8 +385,12 @@ impl Voxels<'_> {
             Quantity::FromMonth => ((self.base)(y * self.w + x, usize::try_from(of_ref()).unwrap_or(0)), None),
             Quantity::FromMean => ((self.base)(y * self.w + x, 0), None),
             Quantity::SinceSlot => usize::try_from(of_ref()).map_or(none, at),
-            Quantity::SinceBefore => (1..=LOOK_BACK.min(z))
-                .filter_map(|k| usize::try_from(self.slots[z - k]).ok())
+            Quantity::SinceBefore => self.slots[..z]
+                .iter()
+                .rev()
+                .filter(|&&t| t != PLATE_GAP)
+                .take(LOOK_BACK)
+                .filter_map(|&t| usize::try_from(t).ok())
                 .map(at)
                 .find(|(v, _)| !v.is_nan())
                 .unwrap_or(none),
@@ -706,7 +737,11 @@ fn wall_color(
     let (tall, wide) = (up(p.dx).max(up(p.dy)), on(p.dx).max(on(p.dy)));
     if top - lo[2] <= LINE_SLOTS && tall < 0.25 {
         let line = (hit.at + 0.5).floor();
-        if line >= lo[2] as f32 + 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+        if line >= lo[2] as f32 + 1.0
+            && line <= top as f32 - 1.0
+            && (hit.at - line).abs() < 0.5 * tall
+            && !parts_plates(v.slots, line as usize)
+        {
             shade *= LINE_LIGHT;
         }
     }
@@ -803,22 +838,30 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
         wide = along(p.dx, m).max(along(p.dy, m));
         if top - lo[2] <= LINE_SLOTS && tall < 0.25 {
             let line = (hit.at + 0.5).floor();
-            if line >= lo[2] as f32 + 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+            if line >= lo[2] as f32 + 1.0
+                && line <= top as f32 - 1.0
+                && (hit.at - line).abs() < 0.5 * tall
+                && !parts_plates(v.slots, line as usize)
+            {
                 shade *= LINE_LIGHT;
             }
         }
     }
+    // a plate's own face, met from the space beside it: lit as a face of the box, however far inside it is
+    let from = if p.d[2] < 0.0 { Some(hit.z + 1) } else { hit.z.checked_sub(1) };
+    let open = hit.axis == 2 && from.is_some_and(|z| z >= lo[2] && z < top && v.slots[z] == PLATE_GAP);
+    let depth = if open { 0.0 } else { hit.depth };
     if paint.show == Show::Gaps {
-        let shade = shade * gap_light(hit.depth);
+        let shade = shade * gap_light(depth);
         return WARM.map(|c| f32::from(c) / 255.0 * shade);
     }
     // the top of the slab under a break (an empty slot), seen through it: in its shadow, so the break reads as a
     // gap and not as a bright line (nodata's holes are left lit: a rotated footprint is seen inside the box too)
-    let inside = hit.axis == 2 && hit.depth > 1e-4;
+    let inside = hit.axis == 2 && depth > 1e-4;
     let shade = if inside && hit.z + 1 < top && v.slots[hit.z + 1] < 0 {
         shade * SHADOW
-    } else if paint.hides() && hit.depth > 1e-4 {
-        shade * filtered_light(hit.depth, paint.of)
+    } else if paint.hides() && depth > 1e-4 {
+        shade * filtered_light(depth, paint.of)
     } else if inside && paint.cut.is_some_and(|c| c <= paint.crop.map_or(u32::MAX, |b| b.hi[2])) {
         shade * CUT_SHADOW
     } else {
@@ -941,7 +984,7 @@ struct Params {
 /// One picture of the cube.
 pub struct Picture<'a> {
     pub projection: Projection,
-    /// the date of each slot, bottom to top (-1: nothing there): as many as the projection's shape has
+    /// the date of each slot, bottom to top (-1 or PLATE_GAP: nothing there): as many as the projection's shape has
     pub slots: &'a [i32],
     pub show: Show,
     /// what Values shows of a voxel (the classes and the composite are of Value only)
@@ -1716,5 +1759,15 @@ mod tests {
         assert_eq!(axis_slots(&[(0, 3)], false, 2), [Some(0), Some(1), Some(2)]);
         // the shortest wavelength (the first band) on top, the break between the runs
         assert_eq!(axis_slots(&[(0, 2), (2, 3)], true, 1), [Some(2), None, Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn plates_part_every_date() {
+        let (a, b, c) = (Some(0), Some(1), Some(2));
+        assert_eq!(plate_slots(&[(0, 3)], false, 2, 4), [a, None, None, b, None, None, c]);
+        // a spectrum: the first band on top, a wider space at its break
+        assert_eq!(plate_slots(&[(0, 2), (2, 3)], true, 1, 2), [c, None, None, b, None, a]);
+        assert_eq!(plate_slots(&[(0, 1)], false, 2, 4), [a]);
+        assert!(plate_slots(&[(0, 0)], false, 2, 4).is_empty());
     }
 }

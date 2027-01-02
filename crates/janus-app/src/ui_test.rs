@@ -238,6 +238,27 @@ impl State {
         Some(px)
     }
 
+    /// A pixel of the series' image of class `value` at the date shown, away from its border.
+    fn test_class_pixel(&self, value: i32) -> Option<(usize, usize)> {
+        let ov = &self.session.as_ref()?.s.overview;
+        let layer = ov.layer(self.display.t)?;
+        let info = &self.session.as_ref()?.info;
+        let at = (0..layer.len()).find(|&p| {
+            let (x, y) = (p % ov.w, p / ov.w);
+            let inside = x > 0 && y > 0 && x + 1 < ov.w && y + 1 < ov.h;
+            inside && [p, p - 1, p + 1, p - ov.w, p + ov.w].iter().all(|&q| layer[q] == value as f32)
+        })?;
+        Some(((at % ov.w) * info.width / ov.w, (at / ov.w) * info.height / ov.h))
+    }
+
+    /// The map's colour at source pixel (ix, iy), drawn offscreen.
+    fn test_map_pixel(&mut self, ix: usize, iy: usize) -> Option<[u8; 3]> {
+        let img = self.test_render()?;
+        let (cx, cy) = self.test_pixel_of(ix, iy)?;
+        let p = &img[(cy * SIZE[0] as usize + cx) * 4..][..3];
+        Some([p[0], p[1], p[2]])
+    }
+
     fn test_fit(&mut self) {
         let Some(g) = self.grid() else { return };
         let scale = 0.98 * (f64::from(SIZE[0]) / g.ow).min(f64::from(SIZE[1]) / g.oh);
@@ -1131,6 +1152,7 @@ impl State {
             434..=439 => return self.test_window_limits(st, t0, ctx),
             440..=446 => return self.test_paste(st, t0, ctx),
             447..=449 => return self.test_cube(st, &input, t0, ctx),
+            450..=451 => return self.test_cube_data(st, &input, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),

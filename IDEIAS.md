@@ -3352,7 +3352,7 @@ Ele monta o volume na memória com o PyVista, e os exemplos recortam pedaços pe
 - **Falhas:** onde e quando faltam dados? Só nuvem e nodata ficam sólidos; aparecem estações chuvosas, faixas de órbita e anos ruins.
 - **Anomalia:** o que foge do normal? Cada pixel contra a própria média ou contra o mesmo mês dos outros anos. Uma seca vira uma camada; um salto de sensor, uma camada reta na cena toda.
 - **Mudança:** onde caiu ou subiu de uma data para a outra? Com filtro, sobram só as quedas fortes.
-- **Primeira vez:** quando cada pixel passou de um limite? Uma superfície cuja altura é a data: a frente do desmatamento ou da queimada em relevo.
+- **Primeira vez:** quando cada pixel passou de um limite? Com classes, quando virou a classe escolhida? Uma superfície cuja altura é a data: a frente do desmatamento ou da queimada em relevo.
 - **Anos lado a lado:** os anos se repetem? Um bloco por ano, alinhados por mês.
 - **Cortina:** o que acontece ao longo de uma linha? O transecto do mapa como parede dentro do cubo.
 - **Terreno:** o relevo afeta os valores? A imagem da data sobre o modelo de elevação, com exagero vertical ajustável. Ajuda a decidir se a correção topográfica é necessária.
@@ -3383,7 +3383,10 @@ Um cartão ao lado do cubo: observações válidas por pixel, maior intervalo se
 - **65, seleção:** plano de corte ligado à data, histograma e filtro, destaque no mapa.
 - **66, vistas rápidas:** Anomalia pela média e Mudança (a média e o desvio de cada pixel já estão na GPU).
 - **67, lugar:** recorte, ROI, pinos e Cortina; em área pequena, leitura em resolução total (antes, usa a visão reduzida do mapa).
-- **68, adaptação:** placas, bandas de uma data, classes e radar.
+- **68, adaptação:** placas, bandas de uma data, classes e radar, em três partes:
+  - **68a:** placas para 2 a 12 datas, a lista de classes como filtro, dB no radar.
+  - **68b, uso e cobertura do solo no tempo** (pedido do usuário em 2027-01-02: séries como 1985 a 2025): Mudança para classes (desde a data anterior ou desde a primeira, de uma classe para outra), a área por classe em cada data ao lado do bloco, e desde quando cada voxel é daquela classe.
+  - **68c:** as bandas de uma data.
 - **69, vistas de tempo e resumo:** Primeira vez, Anos lado a lado e o cartão.
 - **70, Terreno:** elevação do Copernicus (o Janus já baixa) ou de um arquivo seu.
 - **71, acabamento:** animações, PNG, janela separada, guia no site e autoteste.
@@ -3403,6 +3406,8 @@ Um cartão ao lado do cubo: observações válidas por pixel, maior intervalo se
 **Fase 67b, Cortina:** "Curtain" troca o bloco pelo transecto do mapa em pé dentro dele: uma parede com a linha na horizontal e o tempo na vertical. Valores, Falhas, Anomalia e Mudança valem nela, com filtro, corte e recorte. No chão fica a imagem da data do mapa, mais escura, com a linha e as pontas A e B como no mapa (de cima, a parede some e fica só a linha), e um traço branco marca a data na parede. Clicar na parede vai para a data; clicar no chão não muda nada. Cada trecho da linha é um plano, sem degraus; uma linha com mais de 64 trechos é simplificada. Desenhar o transecto com o cubo aberto deixa o cubo na frente. DX12, linha diagonal na série da França: 1,5 ms parado e 0,8 ms girando (o bloco inteiro: 11 ms parado). Uma linha de noroeste a sudeste fica de quina na vista isométrica: é preciso girar. Com o filtro muito estreito e o resto escondido, sobram pontos difíceis de ver; desmarcar "Hide the others" resolve.
 
 **Fase 67c, resolução total:** "Full resolution", entre os controles do recorte, lê dos arquivos as colunas e linhas recortadas, todas as datas, um voxel por pixel. O bloco continua o da imagem reduzida enquanto lê e troca de uma vez quando os valores e as estatísticas estão prontos; as datas do recorte ficam, as cores continuam as do mapa. "Whole", "From ROI", outra série ou o próprio botão voltam à imagem reduzida, com o mesmo recorte. A janela ocupa no máximo 256 MB na GPU (ou o orçamento da imagem reduzida, se for menor), contando as estatísticas: 575 datas dão cerca de 340 x 340 pixels, 20 datas cerca de 1400 x 1400; acima disso o botão fica desabilitado e diz o tamanho que cabe. Leitura, com o cache do sistema provavelmente quente: 160 x 160 x 575 em 0,7 a 1,0 s; 195 x 195 x 224 (EnMAP) em 0,1 a 0,2 s; 142 x 142 x 125 de um arquivo intercalado por pixel em 0,5 s. Ao juntar com a main, ligar a leitura de todas as bandas de uma vez (EMIT, Tanager) em `start_window`.
+
+**Fase 68a, o cubo se adapta aos dados:** com 2 a 12 datas aparece "Plates": cada data é uma placa separada das outras. Até 8 datas vêm ligadas; com 6 ainda se reconhece a imagem de cada uma, com 12 só a de cima aparece inteira e vê-se a variação, não cada imagem. Com a Cortina as datas ficam juntas. Com classes, o histograma dá lugar à lista delas: a mesma visibilidade da legenda e do mapa, a parte de cada uma nos voxels do bloco, e um clique no nome deixa só aquela. Conferido numa série sintética de uso do solo, 41 anos e 30 classes: mostrando só o pasto, vê-se a frente dele avançar sobre a floresta ano a ano. Nenhum caminho do cubo tira média de códigos de classe (há teste). Radar: "dB" escrito nos valores, e o perfil da cena deixa de medir a partir do zero quando tudo é negativo. DX12, 12 datas, 1920 x 1080: placas 13,7 ms paradas e 3,7 girando, o bloco 5,2 e 1,5. Como no modo Anomaly do mapa, a anomalia do radar usa a média dos dB.
 
 **Riscos:** o bloco pode ficar bonito e pouco útil (por isso a parada na 64); vistas demais confundem (cada uma só entra se responder à pergunta nos dados reais); cubo muito filtrado exige mais da GPU; o número de datas segue o limite de camadas da placa.
 

@@ -40,8 +40,13 @@ fn shown(p: vec2<u32>, z: u32, v: f32) -> f32 {
             r = textureLoad(cube, p, s.y, 0).r;
         }
     } else {
-        for (var k = 1u; k <= min(z, 8u); k++) {
-            let lay = slots[z - k].x;
+        // (the slots between plates not counted)
+        var left = 8;
+        for (var k = i32(z) - 1; k >= 0 && left > 0; k--) {
+            let lay = slots[k].x;
+            if (lay != -2) {
+                left--;
+            }
             if (lay >= 0) {
                 let before = textureLoad(cube, p, lay, 0).r;
                 if (!is_nan(before)) {
