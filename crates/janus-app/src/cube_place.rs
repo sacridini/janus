@@ -37,6 +37,8 @@ pub struct Place {
     of: Option<u64>,
     /// the box as it was when no handle was being dragged
     still: Option<Crop>,
+    /// the date of each slot of the block the box is in (None: the block in one piece)
+    axis: Option<Vec<Option<usize>>>,
     drag: Option<Drag>,
     menu: Option<Menu>,
     /// where the buttons and the menu's pin entry were drawn last (the self-test's pointer)
@@ -55,6 +57,7 @@ impl Default for Place {
             wants_roi: false,
             of: None,
             still: None,
+            axis: None,
             drag: None,
             menu: None,
             seen_whole: Rect::NOTHING,
@@ -125,8 +128,16 @@ impl Shown {
 }
 
 impl Place {
-    /// The box for data of `voxels`, put back whole when the image or the series' length is another.
-    pub fn shown(&mut self, info: &CubeInfo, voxels: [u32; 3]) -> Shown {
+    /// The box for data of `voxels`, put back whole when the image or the series' length is another. `axis`: the
+    /// date of each slot; `solid`: the block's in one piece, which the command line's crop is in. Parting the dates
+    /// into plates or joining them, the box keeps its dates; it always has one.
+    pub fn shown(
+        &mut self,
+        info: &CubeInfo,
+        voxels: [u32; 3],
+        axis: &[Option<usize>],
+        solid: &[Option<usize>],
+    ) -> Shown {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -134,11 +145,17 @@ impl Place {
             h.finish()
         };
         if self.of.is_some_and(|of| of != key) {
-            (self.crop, self.still, self.drag, self.menu) = (None, None, None, None);
+            (self.crop, self.still, self.drag, self.menu, self.axis) = (None, None, None, None, None);
         }
         self.of = Some(key);
+        let old = self.axis.as_deref().unwrap_or(solid);
+        if old != axis {
+            self.crop = self.crop.map(|c| moved(c, old, axis));
+            (self.still, self.drag, self.menu) = (None, None, None);
+        }
+        self.axis = Some(axis.to_vec());
         let whole = Crop::whole(voxels);
-        let crop = self.crop.map_or(whole, |c| c.clamped(voxels));
+        let crop = self.crop.map_or(whole, |c| with_a_date(c.clamped(voxels), axis));
         if self.drag.is_none() {
             self.still = Some(crop);
         }
@@ -232,15 +249,49 @@ impl Grid {
     }
 }
 
-/// The box with the face of `drag` where the pointer at `p` takes it: at least a voxel stays.
-fn dragged(mut crop: Crop, drag: &Drag, p: Pos2, voxels: [u32; 3]) -> Crop {
+/// The box with the face of `drag` where the pointer at `p` takes it: at least a voxel stays, and along the slots
+/// (`axis`: their dates) a date.
+fn dragged(mut crop: Crop, drag: &Drag, p: Pos2, voxels: [u32; 3], axis: &[Option<usize>]) -> Crop {
     let a = drag.axis;
     let by = (p - drag.from).dot(drag.per) / drag.per.length_sq().max(1e-12);
     let to = (drag.start as f32 + by).round().max(0.0) as u32;
+    let dated = |k: &u32| axis.get(*k as usize).is_some_and(Option::is_some);
     if drag.high {
-        crop.hi[a] = to.clamp(crop.lo[a] + 1, voxels[a]);
+        let least = (crop.lo[a]..crop.hi[a]).find(dated).filter(|_| a == 2).unwrap_or(crop.lo[a]);
+        crop.hi[a] = to.clamp(least + 1, voxels[a]);
     } else {
-        crop.lo[a] = to.min(crop.hi[a] - 1);
+        let most = (crop.lo[a]..crop.hi[a]).rev().find(dated).filter(|_| a == 2).unwrap_or(crop.hi[a] - 1);
+        crop.lo[a] = to.min(most);
+    }
+    crop
+}
+
+/// A box of the block whose slots are `old` in the block whose slots are `new`: the same columns, rows and dates.
+fn moved(crop: Crop, old: &[Option<usize>], new: &[Option<usize>]) -> Crop {
+    let [lo, hi] = [crop.lo[2] as usize, (crop.hi[2] as usize).min(old.len())];
+    let dates = || old.get(lo..hi).unwrap_or_default().iter().flatten().copied();
+    let slot = |date: usize| new.iter().position(|&d| d == Some(date));
+    // (an end at the block's stays there)
+    let bottom = if lo == 0 { Some(0) } else { dates().next().and_then(slot) };
+    let top = if hi == old.len() { Some(new.len()) } else { dates().next_back().and_then(slot).map(|k| k + 1) };
+    let (bottom, top) = bottom.zip(top).unwrap_or((0, new.len()));
+    Crop { lo: [crop.lo[0], crop.lo[1], bottom as u32], hi: [crop.hi[0], crop.hi[1], top as u32] }
+}
+
+/// The box with a date in it: one whose slots are all between dates takes the nearest.
+fn with_a_date(mut crop: Crop, axis: &[Option<usize>]) -> Crop {
+    let (lo, hi) = (crop.lo[2] as usize, crop.hi[2] as usize);
+    let dated = |k: &usize| axis.get(*k).is_some_and(Option::is_some);
+    if (lo..hi).any(|k| dated(&k)) {
+        return crop;
+    }
+    let below = (0..lo).rev().find(dated);
+    let above = (hi..axis.len()).find(dated);
+    match (below, above) {
+        (Some(b), Some(a)) if a + 1 - hi < lo - b => crop.hi[2] = a as u32 + 1,
+        (Some(b), _) => crop.lo[2] = b as u32,
+        (None, Some(a)) => crop.hi[2] = a as u32 + 1,
+        (None, None) => {}
     }
     crop
 }
@@ -371,8 +422,9 @@ fn side_text(scene: &Scene, crop: &Crop, h: &Handle) -> String {
     let info = &scene.info;
     if h.axis == 2 {
         let end = if h.high { crop.hi[2] - 1 } else { crop.lo[2] } as usize;
-        // (the nearest slot with a date: a break of a spectrum has none)
-        let date = (0..scene.axis.len()).filter_map(|k| scene.axis[k].map(|d| (k.abs_diff(end), d))).min();
+        // (the nearest slot with a date in the box: a break of a spectrum has none, nor the space between plates)
+        let within = crop.lo[2] as usize..(crop.hi[2] as usize).min(scene.axis.len());
+        let date = within.filter_map(|k| scene.axis[k].map(|d| (k.abs_diff(end), d))).min();
         let what = date.map_or_else(String::new, |(_, d)| {
             if info.spectral { format!("{:.1} nm", info.layers[d].time) } else { info.layers[d].label.clone() }
         });
@@ -487,7 +539,7 @@ impl State {
         }
         if let Some(drag) = place.drag {
             if let Some(p) = resp.interact_pointer_pos() {
-                let next = dragged(scene.place.crop, &drag, p, scene.voxels);
+                let next = dragged(scene.place.crop, &drag, p, scene.voxels, &scene.axis);
                 if next != scene.place.crop {
                     place.crop = (next != Crop::whole(scene.voxels)).then_some(next);
                     self.cube_view.moved = Some(Instant::now());
@@ -709,13 +761,48 @@ mod tests {
         let drag = |high| Drag { axis: 0, high, start: if high { 40 } else { 10 }, from: pos2(100.0, 100.0), per };
         let at = |by: f32| pos2(100.0, 100.0) + per * by;
         let voxels = [50, 30, 12];
-        assert_eq!(dragged(crop, &drag(true), at(5.2), voxels).hi[0], 45);
-        assert_eq!(dragged(crop, &drag(true), at(99.0), voxels).hi[0], 50);
-        assert_eq!(dragged(crop, &drag(true), at(-99.0), voxels).hi[0], 11);
-        assert_eq!(dragged(crop, &drag(false), at(-3.0), voxels).lo[0], 7);
-        assert_eq!(dragged(crop, &drag(false), at(99.0), voxels).lo[0], 39);
+        let axis: Vec<Option<usize>> = (0..12).map(Some).collect();
+        let drag_to = |drag: Drag, p| dragged(crop, &drag, p, voxels, &axis);
+        assert_eq!(drag_to(drag(true), at(5.2)).hi[0], 45);
+        assert_eq!(drag_to(drag(true), at(99.0)).hi[0], 50);
+        assert_eq!(drag_to(drag(true), at(-99.0)).hi[0], 11);
+        assert_eq!(drag_to(drag(false), at(-3.0)).lo[0], 7);
+        assert_eq!(drag_to(drag(false), at(99.0)).lo[0], 39);
         // across the axis: nothing
-        assert_eq!(dragged(crop, &drag(true), pos2(88.0, 116.0), voxels), crop);
+        assert_eq!(drag_to(drag(true), pos2(88.0, 116.0)), crop);
+    }
+
+    #[test]
+    fn a_face_between_two_plates() {
+        // 3 dates, 2 empty slots between them
+        let plates = [Some(0), None, None, Some(1), None, None, Some(2)];
+        let voxels = [10, 8, 7];
+        let drag = |high, start| Drag { axis: 2, high, start, from: pos2(0.0, 0.0), per: vec2(0.0, -10.0) };
+        let to = |slots: f32| pos2(0.0, -10.0 * slots);
+        // the top face down: it stops between two plates, and at last over the lowest date
+        let whole = Crop::whole(voxels);
+        assert_eq!(dragged(whole, &drag(true, 7), to(-2.0), voxels, &plates).hi[2], 5);
+        assert_eq!(dragged(whole, &drag(true, 7), to(-99.0), voxels, &plates).hi[2], 1);
+        // the bottom face up: at most under the highest date
+        assert_eq!(dragged(whole, &drag(false, 0), to(2.0), voxels, &plates).lo[2], 2);
+        assert_eq!(dragged(whole, &drag(false, 0), to(99.0), voxels, &plates).lo[2], 6);
+        // from a bottom face between plates, the top one leaves the date over it
+        let c = Crop { lo: [0, 0, 1], ..whole };
+        assert_eq!(dragged(c, &drag(true, 7), to(-99.0), voxels, &plates).hi[2], 4);
+        // a box with no date (a command line's): the nearest taken
+        let z = |lo, hi| Crop { lo: [0, 0, lo], hi: [10, 8, hi] };
+        assert_eq!(with_a_date(z(1, 2), &plates), z(0, 2));
+        assert_eq!(with_a_date(z(2, 3), &plates), z(2, 4));
+        assert_eq!(with_a_date(z(1, 5), &plates), z(1, 5));
+        // parted into plates and joined again, the same dates
+        let solid = [Some(0), Some(1), Some(2)];
+        let second = Crop { lo: [2, 1, 1], hi: [9, 8, 2] };
+        let parted = moved(second, &solid, &plates);
+        assert_eq!((parted.lo, parted.hi), ([2, 1, 3], [9, 8, 4]));
+        assert_eq!(moved(parted, &plates, &solid), second);
+        assert_eq!(moved(z(2, 5), &plates, &solid), z(1, 2));
+        assert_eq!(moved(Crop::whole([10, 8, 3]), &solid, &plates), Crop::whole(voxels));
+        assert_eq!(moved(z(1, u32::MAX), &solid, &plates), z(3, 7));
     }
 
     #[test]

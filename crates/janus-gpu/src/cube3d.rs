@@ -27,8 +27,12 @@ const LINE_SLOTS: usize = 12;
 const LINE_LIGHT: f32 = 0.55;
 /// The voxels of a slab of bricks where the caller does not time them.
 const SLAB: u64 = 16_000_000;
-/// How many slots back the value before a voxel is looked for (Quantity::SinceBefore).
+/// How many slots back the value before a voxel is looked for (Quantity::SinceBefore), not counting those between
+/// plates.
 pub const LOOK_BACK: usize = 8;
+/// A slot between two plates (the dates parted from each other): nothing there, as -1, but it is not a break of the
+/// data, so it is not counted in looking back and casts no shadow on the plate under it.
+pub const PLATE_GAP: i32 = -2;
 /// The most stretches of the line of a curtain.
 pub const MAX_WALL: usize = 64;
 /// The light of the image on the floor under a curtain.
@@ -60,6 +64,23 @@ pub enum Quantity {
     SinceSlot = 3,
     /// less the pixel's valid value before, at most LOOK_BACK slots back
     SinceBefore = 4,
+    /// classes: the voxel's class where it is not the pixel's valid class before (as far back as SinceBefore), from
+    /// the one and to the other of Voxels::pair
+    ClassBefore = 5,
+    /// classes: where it is not the pixel's first valid class, from the slot of `refs` up
+    ClassFirst = 6,
+}
+
+impl Quantity {
+    /// Whether what shows is the class of a voxel that changed, not a number.
+    pub fn is_change(self) -> bool {
+        matches!(self, Quantity::ClassBefore | Quantity::ClassFirst)
+    }
+}
+
+/// A class's code, as the shaders take it.
+fn code(v: f32) -> i32 {
+    (v + 0.5).floor() as i32
 }
 
 /// The box: its voxels (columns, rows, slots) and its size in the world (x east, y north, z up), the longer side
@@ -328,7 +349,30 @@ pub fn axis_slots(runs: &[(usize, usize)], first_on_top: bool, gap: usize) -> Ve
     out
 }
 
-/// The data on the CPU as the shader reads it: the overview's dates and the slots (-1: nothing there).
+/// The slots of a block of plates: each date a slot of its own, `gap` empty ones between two dates and `break_gap`
+/// between two runs (a spectrum's breaks). `runs` and `first_on_top` as axis_slots.
+pub fn plate_slots(runs: &[(usize, usize)], first_on_top: bool, gap: usize, break_gap: usize) -> Vec<Option<usize>> {
+    let mut out = Vec::new();
+    for &(a, b) in runs {
+        for date in a..b {
+            if !out.is_empty() {
+                out.extend(std::iter::repeat_n(None, if date == a { break_gap } else { gap }));
+            }
+            out.push(Some(date));
+        }
+    }
+    if first_on_top {
+        out.reverse();
+    }
+    out
+}
+
+/// Whether the boundary under slot `line` parts a plate from the space between two.
+fn parts_plates(slots: &[i32], line: usize) -> bool {
+    slots[line] == PLATE_GAP || slots[line - 1] == PLATE_GAP
+}
+
+/// The data on the CPU as the shader reads it: the overview's dates and the slots (-1 or PLATE_GAP: nothing there).
 pub struct Voxels<'a> {
     pub w: usize,
     pub h: usize,
@@ -336,8 +380,10 @@ pub struct Voxels<'a> {
     /// by date (a date without data: an empty slice, never in a slot)
     pub layers: &'a [&'a [f32]],
     /// per slot, what the quantity needs: the calendar month (FromMonth, 0 to 11) or the date compared with
-    /// (SinceSlot, -1: none); empty for the others
+    /// (SinceSlot, -1: none) or the lowest slot looked at (ClassFirst); empty for the others
     pub refs: &'a [i32],
+    /// of the changes of class, the ones asked for: from this class to that one (-1: any)
+    pub pair: [i32; 2],
     /// of a pixel (row * width + column): its mean of a calendar month (FromMonth), or its mean over time
     /// (FromMean, the month not used)
     pub base: &'a dyn Fn(usize, usize) -> f32,
@@ -358,8 +404,17 @@ impl Voxels<'_> {
             Quantity::FromMonth => ((self.base)(y * self.w + x, usize::try_from(of_ref()).unwrap_or(0)), None),
             Quantity::FromMean => ((self.base)(y * self.w + x, 0), None),
             Quantity::SinceSlot => usize::try_from(of_ref()).map_or(none, at),
-            Quantity::SinceBefore => (1..=LOOK_BACK.min(z))
-                .filter_map(|k| usize::try_from(self.slots[z - k]).ok())
+            Quantity::ClassFirst => {
+                let lowest = usize::try_from(of_ref()).unwrap_or(0).min(z);
+                let first = self.slots[lowest..=z].iter().filter_map(|&t| usize::try_from(t).ok());
+                first.map(at).find(|(v, _)| !v.is_nan()).unwrap_or(none)
+            }
+            Quantity::SinceBefore | Quantity::ClassBefore => self.slots[..z]
+                .iter()
+                .rev()
+                .filter(|&&t| t != PLATE_GAP)
+                .take(LOOK_BACK)
+                .filter_map(|&t| usize::try_from(t).ok())
                 .map(at)
                 .find(|(v, _)| !v.is_nan())
                 .unwrap_or(none),
@@ -373,7 +428,19 @@ impl Voxels<'_> {
         if of == Quantity::Value || v.is_nan() {
             return v;
         }
-        v - self.reference(of, x, y, z).0
+        let r = self.reference(of, x, y, z).0;
+        if !of.is_change() {
+            return v - r;
+        }
+        let (from, to) = (code(r), code(v));
+        let [was, now] = self.pair;
+        let asked = (was < 0 || from == was) && (now < 0 || to == now);
+        if !r.is_nan() && from != to && asked { v } else { f32::NAN }
+    }
+
+    /// Of a voxel shown: whether it is one of the changes asked for (true where `of` is not a change).
+    fn changed(&self, of: Quantity, x: usize, y: usize, z: usize) -> bool {
+        !of.is_change() || !self.quantity(of, x, y, z).is_nan()
     }
 
     /// Whether the pixel has a value at some shown date.
@@ -400,7 +467,8 @@ pub struct Paint<'a> {
     pub crop: Option<Crop>,
     /// in Values, the values from the first to the second are the ones asked for (not for classes)
     pub filter: Option<[f32; 2]>,
-    /// the others then drawn dimmed, as the map draws them, the block staying whole; else they are see-through
+    /// the others then drawn dimmed, as the map draws them, the block staying whole; else they are see-through. Of
+    /// classes' changes: the voxels that did not change, grey
     pub dim: bool,
     /// the curtain: instead of the block, a wall along this line on the ground (vertices in voxels, column and row;
     /// MAX_WALL stretches at most are drawn), each voxel of it as the block's
@@ -483,10 +551,13 @@ fn cross(a: [f32; 2], b: [f32; 2]) -> f32 {
 /// The date and the value of the voxel at slot `z`, where it is shown.
 fn solid(v: &Voxels, paint: &Paint, x: usize, y: usize, z: usize) -> Option<(usize, f32)> {
     let date = usize::try_from(v.slots[z]).ok()?;
-    let value = match paint.show {
+    let mut value = match paint.show {
         Show::Gaps => v.at(date, x, y),
         Show::Values => v.quantity(paint.of, x, y, z),
     };
+    if value.is_nan() && paint.show == Show::Values && paint.of.is_change() && paint.dim {
+        value = v.at(date, x, y);
+    }
     let solid = match paint.show {
         Show::Gaps => value.is_nan() && v.ever_valid(x, y),
         Show::Values => {
@@ -545,8 +616,8 @@ fn walk_curtain(v: &Voxels, paint: &Paint, wall: &[[f32; 2]], o: [f32; 3], d: [f
     let (x, y) = (cell(at[0], 0), cell(at[1], 1));
     // (under the gaps, the image's values)
     let value = match paint.show {
-        Show::Gaps => v.at(date, x, y),
-        Show::Values => v.quantity(paint.of, x, y, z),
+        Show::Values if !paint.of.is_change() => v.quantity(paint.of, x, y, z),
+        _ => v.at(date, x, y),
     };
     if value.is_nan() || paint.classes.is_some_and(|t| class_color(t, value)[3] == 0.0) {
         return None;
@@ -562,6 +633,13 @@ fn class_color(table: &[u8], v: f32) -> [f32; 4] {
     } else {
         [0.5, 0.5, 0.5, 1.0]
     }
+}
+
+/// A class's colour in the light `shade`; grey where its voxel is not one of the changes asked for.
+fn class_light(table: &[u8], v: f32, changed: bool, shade: f32) -> [f32; 3] {
+    let c = class_color(table, v);
+    let c = [c[0], c[1], c[2]];
+    if changed { c.map(|c| c * shade) } else { dimmed(c).map(|c| c * shade) }
 }
 
 /// The first voxel shown along the ray from `o` (in voxels, Projection::origin).
@@ -706,7 +784,11 @@ fn wall_color(
     let (tall, wide) = (up(p.dx).max(up(p.dy)), on(p.dx).max(on(p.dy)));
     if top - lo[2] <= LINE_SLOTS && tall < 0.25 {
         let line = (hit.at + 0.5).floor();
-        if line >= lo[2] as f32 + 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+        if line >= lo[2] as f32 + 1.0
+            && line <= top as f32 - 1.0
+            && (hit.at - line).abs() < 0.5 * tall
+            && !parts_plates(v.slots, line as usize)
+        {
             shade *= LINE_LIGHT;
         }
     }
@@ -715,8 +797,7 @@ fn wall_color(
     }
     let mut value = hit.value;
     if let Some(table) = paint.classes {
-        let c = class_color(table, value);
-        return [c[0] * shade, c[1] * shade, c[2] * shade];
+        return class_light(table, value, v.changed(paint.of, hit.x, hit.y, hit.z), shade);
     }
     // the mean of the dates within the pixel, and once still of the voxels along the stretch (as on a side face)
     let n = rays.max(1) as f32;
@@ -803,22 +884,30 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
         wide = along(p.dx, m).max(along(p.dy, m));
         if top - lo[2] <= LINE_SLOTS && tall < 0.25 {
             let line = (hit.at + 0.5).floor();
-            if line >= lo[2] as f32 + 1.0 && line <= top as f32 - 1.0 && (hit.at - line).abs() < 0.5 * tall {
+            if line >= lo[2] as f32 + 1.0
+                && line <= top as f32 - 1.0
+                && (hit.at - line).abs() < 0.5 * tall
+                && !parts_plates(v.slots, line as usize)
+            {
                 shade *= LINE_LIGHT;
             }
         }
     }
+    // a plate's own face, met from the space beside it: lit as a face of the box, however far inside it is
+    let from = if p.d[2] < 0.0 { Some(hit.z + 1) } else { hit.z.checked_sub(1) };
+    let open = hit.axis == 2 && from.is_some_and(|z| z >= lo[2] && z < top && v.slots[z] == PLATE_GAP);
+    let depth = if open { 0.0 } else { hit.depth };
     if paint.show == Show::Gaps {
-        let shade = shade * gap_light(hit.depth);
+        let shade = shade * gap_light(depth);
         return WARM.map(|c| f32::from(c) / 255.0 * shade);
     }
     // the top of the slab under a break (an empty slot), seen through it: in its shadow, so the break reads as a
     // gap and not as a bright line (nodata's holes are left lit: a rotated footprint is seen inside the box too)
-    let inside = hit.axis == 2 && hit.depth > 1e-4;
+    let inside = hit.axis == 2 && depth > 1e-4;
     let shade = if inside && hit.z + 1 < top && v.slots[hit.z + 1] < 0 {
         shade * SHADOW
-    } else if paint.hides() && hit.depth > 1e-4 {
-        shade * filtered_light(hit.depth, paint.of)
+    } else if (paint.hides() || paint.of.is_change() && !paint.dim) && depth > 1e-4 {
+        shade * filtered_light(depth, paint.of)
     } else if inside && paint.cut.is_some_and(|c| c <= paint.crop.map_or(u32::MAX, |b| b.hi[2])) {
         shade * CUT_SHADOW
     } else {
@@ -826,8 +915,7 @@ pub fn color(v: &Voxels, paint: &Paint, p: &Projection, hit: &Hit, rays: u32) ->
     };
     let mut value = hit.value;
     if let Some(table) = paint.classes {
-        let c = class_color(table, value);
-        return [c[0] * shade, c[1] * shade, c[2] * shade];
+        return class_light(table, value, v.changed(paint.of, hit.x, hit.y, hit.z), shade);
     }
     // where several dates fall within a pixel (and, once still, several columns): their mean around the hit, so
     // that dense series neither shimmer nor streak. The rays of a pixel share it between them.
@@ -934,6 +1022,8 @@ struct Params {
     wall: [u32; 4],
     /// a voxel's size on the ground (x, y), for the wall's light
     ground: [f32; 4],
+    /// classes' changes: from, to (-1: any), and 0: not changes, 1: the changes alone, 2: the rest grey
+    pair: [i32; 4],
     /// the ends of the curtain's stretches, in voxels
     stretches: [[f32; 4]; MAX_WALL],
 }
@@ -941,13 +1031,16 @@ struct Params {
 /// One picture of the cube.
 pub struct Picture<'a> {
     pub projection: Projection,
-    /// the date of each slot, bottom to top (-1: nothing there): as many as the projection's shape has
+    /// the date of each slot, bottom to top (-1 or PLATE_GAP: nothing there): as many as the projection's shape has
     pub slots: &'a [i32],
     pub show: Show,
     /// what Values shows of a voxel (the classes and the composite are of Value only)
     pub of: Quantity,
-    /// per slot, the calendar month (FromMonth) or the date compared with (SinceSlot, -1: none); else empty
+    /// per slot, the calendar month (FromMonth), the date compared with (SinceSlot, -1: none) or the lowest slot
+    /// looked at (ClassFirst); else empty
     pub refs: &'a [i32],
+    /// of the changes of class, from this one to that one (-1: any)
+    pub pair: [i32; 2],
     pub range: [f32; 2],
     pub cmap: usize,
     pub classes: Option<&'a GpuTexture>,
@@ -987,7 +1080,7 @@ struct Bricks {
 /// The bricks' key: what they are made from.
 fn brick_key(cube: &GpuCube, p: &Picture) -> (u64, u64) {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (p.slots, p.refs, p.of).hash(&mut h);
+    (p.slots, p.refs, p.of, p.pair).hash(&mut h);
     p.span.map(f32::to_bits).hash(&mut h);
     (cube.id, h.finish())
 }
@@ -1329,6 +1422,7 @@ impl Renderer {
         let key = brick_key(cube, p);
         // (a curtain reads none)
         p.wall.is_some()
+            || p.of.is_change() && p.dim
             || !brick_count(gpu, cube, p.slots).1
             || self.bricks.as_ref().is_some_and(|b| b.key == key && b.made == b.count[2])
     }
@@ -1431,7 +1525,12 @@ impl Renderer {
     /// voxels it reads (0: nothing left to make, or the monthly means are not made yet).
     pub fn make_bricks(&mut self, gpu: &Gpu, cube: &GpuCube, p: &Picture, voxels: u64) -> u64 {
         let (count, has) = brick_count(gpu, cube, p.slots);
-        if !has || p.wall.is_some() || p.slots.iter().any(|&t| t >= cube.t as i32) || !self.means_ready(cube, p) {
+        if !has
+            || p.wall.is_some()
+            || p.of.is_change() && p.dim
+            || p.slots.iter().any(|&t| t >= cube.t as i32)
+            || !self.means_ready(cube, p)
+        {
             return 0;
         }
         let d = &gpu.device;
@@ -1458,8 +1557,8 @@ impl Renderer {
                 crate::NAN_BITS,
                 lo.to_bits(),
                 hi.to_bits(),
-                0,
-                0,
+                p.pair[0] as u32,
+                p.pair[1] as u32,
             ]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
@@ -1550,7 +1649,9 @@ impl Renderer {
         });
         let stats = cube.stats[0].create_view(&Default::default());
         let key = brick_key(cube, p);
-        let bricks = self.bricks.as_ref().filter(|b| p.bricks && b.key == key && b.made == b.count[2]);
+        // (with the unchanged grey every voxel is there: nothing to skip)
+        let skips = p.bricks && !(p.of.is_change() && p.dim);
+        let bricks = self.bricks.as_ref().filter(|b| skips && b.key == key && b.made == b.count[2]);
         let pr = &p.projection;
         let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
         let fix = |r: [f32; 2]| [r[0], if r[1] > r[0] { r[1] } else { r[0] + 1e-6 }];
@@ -1597,6 +1698,7 @@ impl Renderer {
             hi: [part.hi[0], part.hi[1], part.hi[2], 0],
             wall: [count, u32::from(p.wall.is_some()), floor, 0],
             ground: [voxel[0], voxel[1], 0.0, 0.0],
+            pair: [p.pair[0], p.pair[1], if p.of.is_change() { 1 + i32::from(p.dim) } else { 0 }, 0],
             stretches,
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
@@ -1716,5 +1818,39 @@ mod tests {
         assert_eq!(axis_slots(&[(0, 3)], false, 2), [Some(0), Some(1), Some(2)]);
         // the shortest wavelength (the first band) on top, the break between the runs
         assert_eq!(axis_slots(&[(0, 2), (2, 3)], true, 1), [Some(2), None, Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn changes_of_class_skip_gaps() {
+        // one pixel: class 3, a gap, 3, 15, a plate's space, a gap, 15, 24
+        let values = [3.0, f32::NAN, 3.0, 15.0, f32::NAN, 15.0, 24.0];
+        let layers: Vec<[f32; 1]> = values.iter().map(|&v| [v]).collect();
+        let refs: Vec<&[f32]> = layers.iter().map(|l| l.as_slice()).collect();
+        let slots = [0, 1, 2, 3, PLATE_GAP, 4, 5, 6];
+        let found = |of, needed: &[i32], pair| {
+            let v = Voxels { w: 1, h: 1, slots: &slots, layers: &refs, refs: needed, pair, base: &|_, _| f32::NAN };
+            let at = |z| (v.quantity(of, 0, 0, z), z);
+            (0..slots.len()).map(at).filter(|q| !q.0.is_nan()).map(|(q, z)| (z, q)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(Quantity::ClassBefore, &[], [-1; 2]), [(3, 15.0), (7, 24.0)]);
+        assert_eq!(found(Quantity::ClassBefore, &[], [15, -1]), [(7, 24.0)]);
+        assert_eq!(found(Quantity::ClassBefore, &[], [-1, 15]), [(3, 15.0)]);
+        assert!(found(Quantity::ClassBefore, &[], [24, 3]).is_empty());
+        // since the first: everything that is not class 3
+        assert_eq!(found(Quantity::ClassFirst, &[0; 8], [-1; 2]), [(3, 15.0), (6, 15.0), (7, 24.0)]);
+        // from slot 1, a gap: the first valid one is slot 2's
+        assert_eq!(found(Quantity::ClassFirst, &[1; 8], [3, 24]), [(7, 24.0)]);
+        // from slot 5, a gap: 15 is the first
+        assert_eq!(found(Quantity::ClassFirst, &[5; 8], [-1; 2]), [(7, 24.0)]);
+    }
+
+    #[test]
+    fn plates_part_every_date() {
+        let (a, b, c) = (Some(0), Some(1), Some(2));
+        assert_eq!(plate_slots(&[(0, 3)], false, 2, 4), [a, None, None, b, None, None, c]);
+        // a spectrum: the first band on top, a wider space at its break
+        assert_eq!(plate_slots(&[(0, 2), (2, 3)], true, 1, 2), [c, None, None, b, None, a]);
+        assert_eq!(plate_slots(&[(0, 1)], false, 2, 4), [a]);
+        assert!(plate_slots(&[(0, 0)], false, 2, 4).is_empty());
     }
 }

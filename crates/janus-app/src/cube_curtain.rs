@@ -168,7 +168,8 @@ mod tests {
         let layers: Vec<Vec<f32>> = (0..4).map(|t| (0..80).map(|p| (t * 100 + p) as f32).collect()).collect();
         let layers: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
         let slots = [0, 1, 2, 3];
-        let voxels = Voxels { w: 10, h: 8, slots: &slots, layers: &layers, refs: &[], base: &|_, _| f32::NAN };
+        let voxels =
+            Voxels { w: 10, h: 8, slots: &slots, layers: &layers, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
         let lut = [[0u8; 4]; 256];
         // a line of the image's pixels 0.5 to 9.5 along row 3.5, an overview of the same size
         let wall = [[0.5, 3.5], [9.5, 3.5]];

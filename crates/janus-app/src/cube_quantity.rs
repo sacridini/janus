@@ -102,6 +102,7 @@ pub fn with_voxels<R>(
     slots: &[i32],
     refs: &[i32],
     of: Quantity,
+    pair: [i32; 2],
     f: impl FnOnce(&Voxels) -> R,
 ) -> R {
     let last: Cell<Option<(usize, [f32; 13])>> = Cell::new(None);
@@ -117,7 +118,7 @@ pub fn with_voxels<R>(
         };
         means[if of == Quantity::FromMean { 12 } else { month.min(11) }]
     };
-    f(&Voxels { w, h, slots, layers, refs, base: &base })
+    f(&Voxels { w, h, slots, layers, refs, pair, base: &base })
 }
 
 /// About `pixels` of the pixels of `area` (columns and rows: from, from, to, to) of an image `w` wide, spread as
@@ -150,7 +151,7 @@ pub fn sample(
     let dates = slots.iter().filter(|&&t| t >= 0).count().max(1);
     let pixels = (most / dates).clamp(1, (w * h).max(1));
     let mut out = Vec::with_capacity(pixels * dates);
-    with_voxels([w, h], layers, slots, refs, of, |voxels| {
+    with_voxels([w, h], layers, slots, refs, of, [-1; 2], |voxels| {
         for p in spread_in(w, area, pixels) {
             let values = (0..slots.len()).map(|z| voxels.quantity(of, p % w, p / w, z));
             out.extend(values.filter(|v| v.is_finite()));

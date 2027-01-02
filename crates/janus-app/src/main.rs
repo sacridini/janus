@@ -266,9 +266,10 @@ Developer options:
   --analysis seasonal|cycles|atlas|dates|cube|terrain|bands|radar|classes|scatter|trend|areas|zonal  the Analysis panel
                       at that tab
                       (cube:gaps,az=40,el=30: values|gaps|anomaly|change, az=, el=, zoom=, height=,
-                      iso|top|south|east, cut, t=N the date from 1, range=LO:HI the values shown,
-                      hide|dim the others, window, crop=X0:X1:Y0:Y1[:T0:T1] in overview voxels from 1, roi (cropped to
-                      the ROI), fill|nofill, handles, curtain (the --transect as a wall), full (the crop's
+                      iso|top|south|east, plates|solid (a few dates parted, or one block), cut,
+                      t=N the date from 1, range=LO:HI the values shown, hide|dim the others, window,
+                      crop=X0:X1:Y0:Y1[:T0:T1] in overview voxels from 1, roi (cropped to the ROI),
+                      fill|nofill, handles, curtain (the --transect as a wall), full (the crop's
                       columns and rows read at full resolution);
                       cube:anomaly,month|mean (from the same time of year or the pixel's mean),
                       cube:change,year|before (since a year or a date before); low|falls, high|rises: the 2 % at that
