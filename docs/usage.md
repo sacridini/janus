@@ -1805,6 +1805,11 @@ kept) or a *File...* (metres, warped to the image). *Vertical exaggeration*
 pin. Beside it: the mean of the date shown by slope aspect and the R² with the
 elevation, or, for classes, the commonest class in each fifth of the heights.
 
+**Export** (beside *Own window*, in both tabs) writes the view as it is: a PNG,
+or an animation (GIF; MP4 and WebM with ffmpeg) of the block turning, of the
+dates one after another, or of both. Size (the screen's or a fixed one),
+background (the map's or white), legend and title are chosen in its window.
+
 ## Spectra (hyperspectral)
 
 A file whose bands carry their wavelength opens as a **spectrum** instead of a

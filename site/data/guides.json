@@ -467,7 +467,7 @@
     "label": "The series as a block",
     "summary": "Read a series before analysing it: gaps, anomalies, changes, 41 years of land cover and the relief, on one block in 3D.",
     "track": "explore",
-    "minutes": 11,
+    "minutes": 12,
     "data": null,
     "learn": [
       "What is this series?",
@@ -475,7 +475,7 @@
       "Unusual, or changed?",
       "Looking at a part"
     ],
-    "figures": 9,
+    "figures": 10,
     "thumb": "assets/img/cube/01-summary.jpg"
   },
   {

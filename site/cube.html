@@ -67,6 +67,7 @@
       <li><a href="#classes">Land cover, 1985 to 2025</a></li>
       <li><a href="#shapes">Few dates, spectra, radar</a></li>
       <li><a href="#terrain">Is the relief in the data?</a></li>
+      <li><a href="#export">Taking it to a figure or a talk</a></li>
       <li><a href="#limits">What it cannot do</a></li>
     </ol>
   </nav>
@@ -203,10 +204,23 @@
       <p>This area is nearly flat: heights from 0 to 548 m, drawn 46.3 times taller than to scale (<span class="ui">Auto</span>; <span class="ui">True</span> puts them to scale). Beside it, <span class="ui">Value by aspect</span> gives the mean of the date shown where the slope is over 5 degrees. On 2001-01-01 it is 0.36 on slopes facing south and 0.229 on those facing north, but on only 109 to 199 pixels per direction, and the R&sup2; of value and elevation is 0.12. A difference between aspects that large says to look into a topographic correction; with so few pixels it does not prove one is needed. With classes the panel shows the commonest class in each fifth of the heights instead.</p>
     </section>
 
-    <!-- EXPORT -->
+    <section id="export">
+      <h2><span class="n">09</span>Taking it to a figure or a talk</h2>
+      <p><span class="ui">Export</span>, beside <span class="ui">Own window</span> in both tabs, writes the view as it is on the screen, with its filter, crop, cut and camera. <span class="ui">Picture (PNG)</span> is for a paper, and the white background is there for that. <span class="ui">Animation</span> is a GIF, or an MP4 or WebM where <a href="docs-usage.html#animation-gif-mp4-webm">ffmpeg</a> is found, of one of three motions:</p>
+      <ul>
+        <li><span class="ui">Turn</span>: the block goes once around, so the faces at the back are seen too.</li>
+        <li><span class="ui">Dates</span>: the block grows from the first date to the last, its top the map of each date. On land cover this shows where the clearing starts and which way it goes.</li>
+        <li><span class="ui">Turn and dates</span>: both at once.</li>
+      </ul>
+      <figure class="fig">
+        <a href="assets/img/cube/10-export.jpg"><picture><source type="image/webp" srcset="assets/img/cube/10-export.webp"><img src="assets/img/cube/10-export.jpg" alt="The land cover block exported as a picture, with its years on the left edge and the list of classes on the right." width="1280" height="720" loading="lazy"></picture></a>
+        <figcaption><b>Export:</b> the synthetic land cover as a 1280 x 720 PNG, the classes in a column of their own.</figcaption>
+      </figure>
+      <p>A GIF of a noisy block is large: 120 frames of 1280 x 720 take 34 MB on the EVI series and 5 to 7 MB on the land cover. Choose MP4, a smaller size or fewer frames for the first kind.</p>
+    </section>
 
     <section id="limits">
-      <h2><span class="n">09</span>What it cannot do</h2>
+      <h2><span class="n">10</span>What it cannot do</h2>
       <ul>
         <li><strong>It is a picture to look with, not a test.</strong> The block shows where and when; a method has to say whether it matters.</li>
         <li><strong>The summary's trend is a screening.</strong> Neighbouring dates are alike, which makes the t value look larger than it is. For a test that takes that into account, see <a href="trend-test.html">the trend test guide</a>.</li>
