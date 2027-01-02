@@ -1152,7 +1152,7 @@ impl State {
             434..=439 => return self.test_window_limits(st, t0, ctx),
             440..=446 => return self.test_paste(st, t0, ctx),
             447..=449 => return self.test_cube(st, &input, t0, ctx),
-            450..=451 => return self.test_cube_data(st, &input, t0, ctx),
+            450..=452 => return self.test_cube_data(st, &input, t0, ctx),
             421 => return self.test_measure(st, t0, ctx),
             422 => return self.test_properties(st, t0, ctx),
             423 => return self.test_stretch(st, t0, ctx),

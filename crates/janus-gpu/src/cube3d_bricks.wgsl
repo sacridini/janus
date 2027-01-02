@@ -12,7 +12,7 @@
 struct Slab {
     // x: the slab's first layer of bricks, y: how many, z: the quantity, w: the bits of a NaN
     layers: vec4<u32>,
-    // x, y: the values' range over every date
+    // x, y: the values' range over every date; z, w: the bits of the change of class asked for, from and to (-1: any)
     range: vec4<f32>,
 };
 @group(0) @binding(4) var<uniform> slab: Slab;
@@ -39,6 +39,17 @@ fn shown(p: vec2<u32>, z: u32, v: f32) -> f32 {
         if (s.y >= 0) {
             r = textureLoad(cube, p, s.y, 0).r;
         }
+    } else if (what == 6u) {
+        for (var k = min(s.y, i32(z)); k <= i32(z); k++) {
+            let lay = slots[k].x;
+            if (lay >= 0) {
+                let first = textureLoad(cube, p, lay, 0).r;
+                if (!is_nan(first)) {
+                    r = first;
+                    break;
+                }
+            }
+        }
     } else {
         // (the slots between plates not counted)
         var left = 8;
@@ -58,6 +69,16 @@ fn shown(p: vec2<u32>, z: u32, v: f32) -> f32 {
     }
     if (is_nan(r)) {
         return r;
+    }
+    if (what >= 5u) {
+        let before = i32(floor(r + 0.5));
+        let after = i32(floor(v + 0.5));
+        let first = bitcast<i32>(slab.range.z);
+        let second = bitcast<i32>(slab.range.w);
+        if (before == after || (first >= 0 && before != first) || (second >= 0 && after != second)) {
+            return bitcast<f32>(slab.layers.w);
+        }
+        return v;
     }
     return v - r;
 }

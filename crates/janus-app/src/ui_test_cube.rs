@@ -404,7 +404,7 @@ impl State {
                         }
                         println!("    a click on the time profile: date {}", t + 1);
                         self.display.highlight = None;
-                        self.cube_view.filters = [None; 5];
+                        self.cube_view.filters = [None; 7];
                         self.cube_view.camera = Camera::isometric();
                         self.cube_view.place.handles = true;
                         // (the low panel's column scrolled down for the histogram: up again, the crop's buttons there)
@@ -761,7 +761,7 @@ impl State {
             }
             _ => {
                 self.display.highlight = None;
-                (self.cube_view.view, self.cube_view.filters) = (View::Values, [None; 5]);
+                (self.cube_view.view, self.cube_view.filters) = (View::Values, [None; 7]);
                 (self.cube_view.from_mean, self.cube_view.since_before) = (None, None);
                 self.cube_view.camera = Camera::isometric();
                 self.cube_view.place = Default::default();
@@ -784,6 +784,37 @@ impl State {
     /// click on one goes to its date; "Plates" joins them into the block and parts them again; the top face dragged
     /// down keeps a date, and the crop keeps its dates as they are joined. 451: D's classes are listed with their
     /// shares; one hidden from the list is hidden on the map; a name clicked leaves that class alone, and again all.
+    /// 452: D's changes of class, as counted from the overview; the first suggested is chosen by its button; the ends
+    /// of the area chart go to the ends of the series; a changed voxel's tooltip.
+    /// The changes from `pair[0]` to `pair[1]` counted from the overview, date by date, gaps skipped: how many, the
+    /// share of the pixels with one, and the most common with its number.
+    fn cube_test_changes(&self, pair: [i32; 2]) -> Option<(u64, f64, ([i32; 2], u64))> {
+        let s = self.session.as_ref()?;
+        let ov = &s.s.overview;
+        let mut of = std::collections::BTreeMap::new();
+        let (mut events, mut pixels, mut changed) = (0, 0, 0);
+        for p in 0..ov.w * ov.h {
+            let classes: Vec<i32> = (0..s.info.t())
+                .filter_map(|t| ov.layer(t)?.get(p).copied().filter(|v| !v.is_nan()))
+                .map(|v| v.round() as i32)
+                .collect();
+            let found = classes
+                .windows(2)
+                .filter(|c| c[0] != c[1] && (pair[0] < 0 || c[0] == pair[0]) && (pair[1] < 0 || c[1] == pair[1]));
+            let mut n = 0;
+            for c in found {
+                *of.entry([c[0], c[1]]).or_insert(0u64) += 1;
+                n += 1;
+            }
+            events += n;
+            pixels += u64::from(!classes.is_empty());
+            changed += u64::from(n > 0);
+        }
+        // (ties: the smallest pair, as the list ranks them)
+        let top = of.into_iter().fold(([0; 2], 0), |best, x| if x.1 > best.1 { x } else { best });
+        Some((events, changed as f64 / pixels.max(1) as f64, top))
+    }
+
     pub(super) fn test_cube_data(
         &mut self,
         st: &mut UiTest,
@@ -984,6 +1015,77 @@ impl State {
                 if self.classes.list.iter().any(|c| !c.visible) {
                     return fail("\"All\": a class is still hidden");
                 }
+                drop(at);
+                println!("[{:5.1} s] the cube's plates and classes", t0.elapsed().as_secs_f64());
+                st.stage = 452;
+                st.since = Some(Instant::now());
+                (self.cube_view.view, self.cube_view.since_first) = (View::Change, false);
+                *AT.lock().unwrap() = (540, 8, 0, [0.0; 2]);
+            }
+            // stage 452: the changes of class, counted here from the overview too
+            540 => {
+                let (events, share, top) = self.cube_test_changes([-1; 2])?;
+                let (got_share, got) = self.cube_view.classes.changes_of([-1; 2])?;
+                if events == 0 || got != events || (got_share - share).abs() > 1e-9 {
+                    return fail(&format!("the changes: {got} ({got_share}), counted {events} ({share})"));
+                }
+                println!("    {events} changes of class, {:.1} % of the pixels", share * 100.0);
+                self.roi_edit.events.extend(click(self.cube_view.seen_pair[2].center()));
+                *at = (541, 10, top.1 as usize, [top.0[0] as f32, top.0[1] as f32]);
+            }
+            541 => {
+                let pair = [point.x as i32, point.y as i32];
+                if self.cube_view.pair != pair {
+                    return fail(&format!("the first change suggested: {:?}, expected {pair:?}", self.cube_view.pair));
+                }
+                let (events, share, _) = self.cube_test_changes(pair)?;
+                let (got_share, got) = self.cube_view.classes.changes_of(pair)?;
+                if got != events || events != expected as u64 || (got_share - share).abs() > 1e-9 {
+                    return fail(&format!("{pair:?}: {got} ({got_share}), counted {events} ({share})"));
+                }
+                println!("    From {} To {} suggested: {events} changes, {:.1} %", pair[0], pair[1], share * 100.0);
+                self.cube_view.pair = [-1; 2];
+                *at = (542, 8, 0, [0.0; 2]);
+            }
+            542 => {
+                let bars = self.cube_view.seen_areas;
+                if !bars.is_positive() {
+                    return fail("no area chart beside the block");
+                }
+                self.roi_edit.events.extend(click(pos2(bars.center().x, bars.bottom() - 2.0)));
+                *at = (544, 8, 0, [0.0; 2]);
+            }
+            544 => {
+                // (the bottom clicked: one end of the series; then the top, the other)
+                let last = self.session.as_ref()?.info.t() - 1;
+                if t != 0 && t != last {
+                    return fail(&format!("a click at an end of the area chart: date {t} of {last}"));
+                }
+                let bars = self.cube_view.seen_areas;
+                self.roi_edit.events.extend(click(pos2(bars.center().x, bars.top() + 2.0)));
+                *at = (545, 8, last - t, [0.0; 2]);
+            }
+            545 => {
+                if t != expected {
+                    return fail(&format!("a click at the other end of the area chart: date {t}, expected {expected}"));
+                }
+                println!("    the ends of the area chart clicked: the first date and the last");
+                // (from above: the changes are few, and thin)
+                self.cube_view.camera = Camera::top();
+                *at = (546, 8, 0, [0.0; 2]);
+            }
+            546 => {
+                let rect = self.cube_view.seen_canvas;
+                let found = (1..80).flat_map(|i| (1..80).map(move |j| (i, j))).find_map(|(i, j)| {
+                    let p = rect.min + egui::vec2(rect.width() * i as f32 / 80.0, rect.height() * j as f32 / 80.0);
+                    let (_, _, lines) = self.cube_test_voxel(ctx, p)?;
+                    lines.iter().any(|l| l.contains(" -> ")).then_some(lines)
+                });
+                let Some(lines) = found else { return fail("no voxel of a change on the block") };
+                if !lines.iter().any(|l| l.starts_with("since ") && l.contains("before: ")) {
+                    return fail(&format!("the tooltip of a change: {lines:?}"));
+                }
+                println!("    the tooltip of a change: {}", lines.join(" | "));
                 *at = (530, 0, 0, [0.0; 2]);
             }
             _ => {
@@ -993,7 +1095,7 @@ impl State {
                 self.analysis.show = false;
                 self.roi_edit.test_pointer = false;
                 self.map.dirty = true;
-                println!("[{:5.1} s] the cube's plates and classes", t0.elapsed().as_secs_f64());
+                println!("[{:5.1} s] the cube's changes of class", t0.elapsed().as_secs_f64());
                 st.stage = 299;
             }
         }

@@ -113,7 +113,7 @@ fn the_shader_draws_what_the_cpu_walks() {
         let runs = [(0, t / 3), (t / 3, t)];
         let slots = if spectrum { slots(&runs, true) } else { slots(&[(0, t)], false) };
         let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
-        let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], base: &|_, _| f32::NAN };
+        let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
         let shape = Shape::new([w as u32, h as u32, slots.len() as u32], [240.0, 180.0], 0.7);
         let range = if categorical { [0.0, 3.0] } else { [0.0, 1.0] };
         let span = span_of(&layers);
@@ -161,6 +161,7 @@ fn the_shader_draws_what_the_cpu_walks() {
                             show,
                             of: Quantity::Value,
                             refs: &[],
+                            pair: [-1; 2],
                             range,
                             cmap: colormaps::VIRIDIS,
                             classes: categorical.then_some(&classes),
@@ -232,6 +233,7 @@ fn the_top_has_the_map_colours() {
             show: Show::Values,
             of: Quantity::Value,
             refs: &[],
+            pair: [-1; 2],
             range,
             cmap,
             classes: None,
@@ -290,6 +292,7 @@ fn bands_and_slabs_give_the_same_picture() {
             show,
             of: Quantity::Value,
             refs: &[],
+            pair: [-1; 2],
             range: [0.0, 1.0],
             cmap: colormaps::VIRIDIS,
             classes: None,
@@ -383,7 +386,7 @@ fn anomalies_and_changes_are_the_same_on_both() {
             let needed = needs(of, &slots);
             let base =
                 |p: usize, month: usize| mean_of(&layers, &slots, p, |t| of == Quantity::FromMean || t % 12 == month);
-            let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &needed, base: &base };
+            let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &needed, pair: [-1; 2], base: &base };
             let range = [-0.3, 0.3];
             let cut = Some(slots.len() as u32 * 3 / 4);
             let filter = Some([-1.0, -0.1]);
@@ -419,6 +422,7 @@ fn anomalies_and_changes_are_the_same_on_both() {
                             show: Show::Values,
                             of,
                             refs: &needed,
+                            pair: [-1; 2],
                             range,
                             cmap: colormaps::BRBG,
                             classes: None,
@@ -478,6 +482,7 @@ fn means_in_bands_give_the_same_picture() {
         show: Show::Values,
         of: Quantity::FromMonth,
         refs: &months,
+        pair: [-1; 2],
         range: [-0.3, 0.3],
         cmap: colormaps::BRBG,
         classes: None,
@@ -552,7 +557,15 @@ fn a_cropped_box_is_the_same_on_both() {
         let needed = needs(of, &slots);
         let base =
             |p: usize, month: usize| mean_of(&layers, &slots, p, |t| of == Quantity::FromMean || t % 12 == month);
-        let voxels = Voxels { w: w as usize, h: h as usize, slots: &slots, layers: &refs, refs: &needed, base: &base };
+        let voxels = Voxels {
+            w: w as usize,
+            h: h as usize,
+            slots: &slots,
+            layers: &refs,
+            refs: &needed,
+            pair: [-1; 2],
+            base: &base,
+        };
         let (range, span, filter) = if of == Quantity::Value {
             ([0.0, 1.2], span_of(&layers), Some([0.75, 1.5]))
         } else {
@@ -606,6 +619,7 @@ fn a_cropped_box_is_the_same_on_both() {
                                 show,
                                 of,
                                 refs: &needed,
+                                pair: [-1; 2],
                                 range,
                                 cmap: colormaps::BRBG,
                                 classes: None,
@@ -693,7 +707,7 @@ fn a_curtain_is_the_same_on_both() {
             let needed = needs(of, &slots);
             let base =
                 |p: usize, month: usize| mean_of(&layers, &slots, p, |t| of == Quantity::FromMean || t % 12 == month);
-            let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &needed, base: &base };
+            let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &needed, pair: [-1; 2], base: &base };
             let (range, span, filter) = if categorical {
                 ([0.0, 3.0], [0.0, 3.0], None)
             } else if of == Quantity::Value {
@@ -745,6 +759,7 @@ fn a_curtain_is_the_same_on_both() {
                             show,
                             of,
                             refs: &needed,
+                            pair: [-1; 2],
                             range,
                             cmap: colormaps::BRBG,
                             classes: categorical.then_some(&classes),
@@ -804,7 +819,7 @@ fn the_date_before_is_the_same_with_plates() {
     for list in [&mut solid, &mut parted] {
         *list.iter_mut().find(|s| **s == 15).unwrap() = -1;
     }
-    let block = |slots| Voxels { w, h, slots, layers: &refs, refs: &[], base: &|_, _| f32::NAN };
+    let block = |slots| Voxels { w, h, slots, layers: &refs, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
     let (a, b) = (block(&solid), block(&parted));
     let (mut some, mut none) = (0, 0);
     for (z, &date) in solid.iter().enumerate().filter(|(_, d)| **d >= 0) {
@@ -850,7 +865,7 @@ fn plates_are_the_same_on_both() {
         let slots = if spectrum { plates(&[(0, t / 3), (t / 3, t)], true) } else { plates(&[(0, t)], false) };
         let n = slots.len() as u32;
         let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
-        let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], base: &|_, _| f32::NAN };
+        let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
         let means = |p: usize, _: usize| mean_of(&layers, &slots, p, |_| true);
         let (w, h) = (w as u32, h as u32);
         let shape = Shape::new([w, h, n], [240.0, 180.0], 1.2);
@@ -865,7 +880,7 @@ fn plates_are_the_same_on_both() {
             &[Quantity::Value, Quantity::FromMean, Quantity::SinceBefore]
         };
         for &of in quantities {
-            let voxels = Voxels { base: &means, ..voxels };
+            let voxels = Voxels { pair: [-1; 2], base: &means, ..voxels };
             let (range, span, filter) = if categorical {
                 ([0.0, 3.0], [0.0, 3.0], None)
             } else if of == Quantity::Value {
@@ -913,6 +928,7 @@ fn plates_are_the_same_on_both() {
                             show,
                             of,
                             refs: &[],
+                            pair: [-1; 2],
                             range,
                             cmap: colormaps::BRBG,
                             classes: categorical.then_some(&classes),
@@ -983,7 +999,8 @@ fn every_plate_is_lit_as_a_face() {
         // the colour of the box's middle seen from above, and the date it is of
         let colour = |top: &[f32]| {
             let refs: Vec<&[f32]> = vec![&layer, &layer, top];
-            let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], base: &|_, _| f32::NAN };
+            let voxels =
+                Voxels { w, h, slots: &slots, layers: &refs, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
             let hit = cube3d::walk(&voxels, &paint, p.origin([40.5, 40.5]), p.d).unwrap();
             (hit.date, cube3d::color(&voxels, &paint, &p, &hit, 1))
         };
@@ -1022,7 +1039,7 @@ fn classes_are_never_mixed() {
     let (c, layers) = cube(&gpu, [w, h, t], code);
     let slots = slots(&[(0, t)], false);
     let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
-    let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], base: &|_, _| f32::NAN };
+    let voxels = Voxels { w, h, slots: &slots, layers: &refs, refs: &[], pair: [-1; 2], base: &|_, _| f32::NAN };
     let shape = Shape::new([w as u32, h as u32, t as u32], [240.0, 180.0], 0.7);
     let image = [80u32, 60];
     let wall = [[3.0, 5.0], [w as f32 - 2.0, h as f32 - 9.0]];
@@ -1052,6 +1069,7 @@ fn classes_are_never_mixed() {
                 show: Show::Values,
                 of: Quantity::Value,
                 refs: &[],
+                pair: [-1; 2],
                 range: paint.range,
                 cmap: colormaps::VIRIDIS,
                 classes: Some(&classes),
@@ -1093,4 +1111,125 @@ fn a_crop_within_the_data() {
     let c = Crop { lo: [3, 9, 2], hi: [99, 99, 2] }.clamped(voxels);
     assert_eq!(c, Crop { lo: [3, 7, 2], hi: [10, 8, 3] });
     assert_eq!(c.size(), [7, 1, 1]);
+}
+
+/// Land cover that changes in patches, with gaps: some at the first dates, some longer than the value before is
+/// looked for.
+fn cover(t: usize, x: usize, y: usize) -> f32 {
+    if (x < 4 && y < 4) || (x < 8 && t < 3) || ((2..14).contains(&t) && (30..34).contains(&x)) {
+        return f32::NAN;
+    }
+    if (x + 3 * y + 5 * t).is_multiple_of(29) {
+        return f32::NAN;
+    }
+    ((x / 7 + (t + y) / 6 + t / 9) % 4) as f32
+}
+
+/// The changes of class, since the date before and since the first date shown, any and from one class to another,
+/// alone and with the rest grey, cut, cropped, with plates and on a curtain.
+#[test]
+fn the_changes_of_class_are_the_same_on_both() {
+    let Some((_one, device, queue, backend)) = device() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let mut gpu = Gpu::new(&device, &queue);
+    gpu.set_backend(backend);
+    let mut renderer = Renderer::new(&gpu);
+    let lut = colormaps::all()[colormaps::VIRIDIS].lut();
+    // class 2 hidden
+    let mut table = [128u8, 128, 128, 255].repeat(CLASS_LUT_SIZE as usize);
+    for (k, c) in [[200u8, 30, 30, 255], [30, 200, 30, 255], [30, 30, 200, 0], [220, 220, 40, 255]].iter().enumerate() {
+        table[k * 4..k * 4 + 4].copy_from_slice(c);
+    }
+    let classes = gpu.create_class_lut(&table);
+    let (w, h, t) = (2 * W, 2 * H, 24);
+    let (c, layers) = cube(&gpu, [w, h, t], cover);
+    let refs: Vec<&[f32]> = layers.iter().map(Vec::as_slice).collect();
+    // a block (some dates out of season), and the same dates as plates
+    let block: Vec<i32> = slots(&[(0, t)], false).into_iter().map(|d| if d == 11 { -1 } else { d }).collect();
+    let mut drawn = 0;
+    let wall = [[2.0, 3.0], [w as f32 - 3.0, h as f32 - 5.0], [4.0, h as f32 - 2.0]];
+    for slots in [block, plates(&[(0, t)], false)] {
+        let n = slots.len() as u32;
+        let shape = Shape::new([w as u32, h as u32, n], [240.0, 180.0], 0.7);
+        let crop = Crop { lo: [3, 2, 4], hi: [w as u32 - 5, h as u32 - 1, n - 2] };
+        for of in [Quantity::ClassBefore, Quantity::ClassFirst] {
+            for (crop, cut, curtain) in [
+                (None, None, false),
+                (Some(crop), None, false),
+                (None, Some(n * 2 / 3), false),
+                (Some(crop), None, true),
+            ] {
+                let lowest = crop.map_or(0, |c: Crop| c.lo[2] as i32);
+                let needed = if of == Quantity::ClassFirst { vec![lowest; slots.len()] } else { Vec::new() };
+                for pair in [[-1, -1], [0, 3], [1, -1]] {
+                    for dim in [false, true] {
+                        let voxels =
+                            Voxels { w, h, slots: &slots, layers: &refs, refs: &needed, pair, base: &|_, _| f32::NAN };
+                        let paint = Paint {
+                            show: Show::Values,
+                            of,
+                            range: [0.0, 3.0],
+                            lut: &lut,
+                            classes: Some(&table),
+                            rgb: None,
+                            bg: BG,
+                            cut,
+                            crop,
+                            filter: None,
+                            dim,
+                            wall: curtain.then_some(wall.as_slice()),
+                            floor: curtain.then_some(5),
+                        };
+                        for (k, (az, el)) in ANGLES.into_iter().enumerate() {
+                            let camera = Camera::looking_from(az, el);
+                            let projection = Projection::new(&camera, &shape, [160.0, 120.0]);
+                            let mut picture = Picture {
+                                projection,
+                                slots: &slots,
+                                show: Show::Values,
+                                of,
+                                refs: &needed,
+                                pair,
+                                range: paint.range,
+                                cmap: colormaps::VIRIDIS,
+                                classes: Some(&classes),
+                                rgb: None,
+                                bg: BG,
+                                cut,
+                                crop,
+                                filter: None,
+                                dim,
+                                wall: paint.wall,
+                                floor: paint.floor,
+                                span: [0.0, 3.0],
+                                rays: 1 + (k as u32 & 1),
+                                bricks: false,
+                            };
+                            renderer.draw(&mut gpu, 0, [160, 120], &c, &picture);
+                            let (_, _, plain) = gpu.read_target(0).unwrap();
+                            picture.bricks = true;
+                            renderer.draw(&mut gpu, 0, [160, 120], &c, &picture);
+                            let (_, _, skipped) = gpu.read_target(0).unwrap();
+                            let what = format!(
+                                "{of:?}, {pair:?}, crop {crop:?}, cut {cut:?}, curtain {curtain}, dim {dim}, \
+                                 {n} slots, {az}/{el}"
+                            );
+                            assert!(
+                                plain == skipped,
+                                "bricks changed the picture: {what}, {}",
+                                differing(&plain, &skipped)
+                            );
+                            let cpu = cube3d::render(&voxels, &paint, &projection, picture.rays);
+                            let share = differing(&plain, &cpu);
+                            assert!(share < 0.01, "GPU and CPU differ in {:.2} % of the pixels: {what}", share * 100.0);
+                            drawn += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(drawn > 500, "{drawn}");
 }

@@ -18,12 +18,15 @@ struct Params {
     flags: vec4<u32>,  // x 0 values, 1 gaps; y classes; z bricks; w rays a pixel along each side
     shown: vec4<f32>,  // x, y the values shown; z, w the same in the bricks' steps
     // x cut; y the filter: 0 none, 1 the others hidden, 2 dimmed; z the quantity: 0 the value, 1 less its month's
-    // mean, 2 less the pixel's mean, 3 less a date's, 4 less the one before
+    // mean, 2 less the pixel's mean, 3 less a date's, 4 less the one before; of classes, the class where it changed:
+    // 5 since the date before, 6 since the first
     more: vec4<u32>,
     lo: vec4<u32>,     // the box as it is cropped and cut: its first voxel
     hi: vec4<u32>,     // and the one past its last
     wall: vec4<u32>,   // the curtain: x its stretches, y 1: on; z the floor's slot from 1 (0: no floor)
     ground: vec4<f32>, // x, y a voxel's size on the ground
+    // the changes of class: x from, y to (-1: any); z 0: not changes, 1: the changes alone, 2: the rest grey
+    pair: vec4<i32>,
     stretches: array<vec4<f32>, 64>, // the ends of the curtain's stretches, in voxels
 };
 
@@ -32,7 +35,7 @@ struct Params {
 @group(0) @binding(2) var stats0: texture_2d<f32>;
 // per slot, bottom to top: x its date (-1: nothing there, a break of the spectrum, a date not read or out of the
 // season; -2: the space between two plates, not counted in looking back and casting no shadow); y what the
-// quantity needs: the calendar month (0 to 11), or the date compared with (-1: none)
+// quantity needs: the calendar month (0 to 11), the date compared with (-1: none) or the lowest slot looked at
 @group(0) @binding(3) var<storage, read> slots: array<vec2<i32>>;
 // per brick of 4 x 4 x 4 voxels: x, y its least and largest value in 255 steps of the cube's range (rounded
 // outwards); z has nodata, w has a value
@@ -100,6 +103,18 @@ fn quantity_at(p: vec2<i32>, z: i32) -> f32 {
         if (s.y >= 0) {
             r = value_at(p, s.y);
         }
+    } else if (what == 6u) {
+        // the pixel's first valid value from the lowest slot up
+        for (var k = min(s.y, z); k <= z; k++) {
+            let lay = slots[k].x;
+            if (lay >= 0) {
+                let first = value_at(p, lay);
+                if (!is_nan(first)) {
+                    r = first;
+                    break;
+                }
+            }
+        }
     } else {
         // the pixel's valid value before, past gaps
         var left = 8;
@@ -119,6 +134,14 @@ fn quantity_at(p: vec2<i32>, z: i32) -> f32 {
     }
     if (is_nan(r)) {
         return r;
+    }
+    if (what >= 5u) {
+        let was = i32(floor(r + 0.5));
+        let now = i32(floor(v + 0.5));
+        if (was == now || (u.pair.x >= 0 && was != u.pair.x) || (u.pair.y >= 0 && now != u.pair.y)) {
+            return bitcast<f32>(u.size.w);
+        }
+        return v;
     }
     return v - r;
 }
@@ -148,7 +171,10 @@ fn solid(cell: vec3<i32>) -> bool {
         // a gap of a pixel that has a value at some date
         return is_nan(value_at(cell.xy, lay)) && textureLoad(stats0, cell.xy, 0).w > 0.0;
     }
-    let v = quantity_at(cell.xy, cell.z);
+    var v = quantity_at(cell.xy, cell.z);
+    if (is_nan(v) && u.pair.z == 2) {
+        v = value_at(cell.xy, lay);
+    }
     if (is_nan(v)) {
         return false;
     }
@@ -206,6 +232,14 @@ fn parts_plates(line: i32) -> bool {
     return slots[line].x == -2 || slots[line - 1].x == -2;
 }
 
+// A class's colour in the light `light`; grey where the voxel is not one of the changes asked for (`v` NaN).
+fn class_light(v: f32, cell: vec3<i32>, light: f32) -> vec3<f32> {
+    if (u.pair.z != 0 && is_nan(v)) {
+        return dimmed(class_color(value_at(cell.xy, slots[cell.z].x)).rgb) * light;
+    }
+    return class_color(v).rgb * light;
+}
+
 // The colour of a shown voxel entered through a face across `axis`, `inward` inside the box, at the height `at`
 // (slots from the bottom).
 fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
@@ -250,7 +284,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
         }
         if (under) {
             light = shade * SHADOW;
-        } else if (u.more.y == 1u) {
+        } else if (u.more.y == 1u || u.pair.z == 1) {
             light = shade * filtered_light(depth);
         } else if (axis == 2 && u.more.x == 1u) {
             light = shade * CUT_SHADOW;
@@ -258,7 +292,7 @@ fn voxel_color(cell: vec3<i32>, axis: i32, inward: f32, at: f32) -> vec3<f32> {
     }
     var v = quantity_at(cell.xy, cell.z);
     if (u.flags.y == 1u) {
-        return class_color(v).rgb * light;
+        return class_light(v, cell, light);
     }
     // where the others are dimmed: how much of what the pixel covers is in the range, and the mean of all of it
     var share = select(0.0, 1.0, passes(v));
@@ -385,7 +419,7 @@ fn wall_color(cell: vec3<i32>, k: i32, along: f32, at: f32) -> vec3<f32> {
     }
     var v = quantity_at(cell.xy, cell.z);
     if (u.flags.y == 1u) {
-        return class_color(v).rgb * shade;
+        return class_light(v, cell, shade);
     }
     // the mean of the dates within the pixel, and once still of the voxels along the stretch (as on a side face)
     var share = select(0.0, 1.0, passes(v));
@@ -490,7 +524,7 @@ fn curtain(o: vec3<f32>) -> vec4<f32> {
     }
     // (under the gaps, the image's values)
     var v = value_at(p, lay);
-    if (u.flags.x != 1u) {
+    if (u.flags.x != 1u && u.pair.z == 0) {
         v = quantity_at(p, z);
     }
     if (is_nan(v)) {

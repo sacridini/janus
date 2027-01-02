@@ -57,7 +57,7 @@ impl Samples {
     ) -> Samples {
         let mut values: Vec<Vec<f32>> = vec![Vec::new(); slots.len()];
         let mut ever = 0;
-        cube_quantity::with_voxels([w, h], layers, slots, refs, of, |voxels| {
+        cube_quantity::with_voxels([w, h], layers, slots, refs, of, [-1; 2], |voxels| {
             for p in cube_quantity::spread_in(w, area, pixels) {
                 let (x, y) = (p % w, p / w);
                 if !voxels.ever_valid(x, y) {
